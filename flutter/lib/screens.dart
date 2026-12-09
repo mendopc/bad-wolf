@@ -293,6 +293,12 @@ List<RowSpec> homeRows() {
   for (final a in authors) {
     rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await OL.byAuthor(a)).map(Item.e).toList()));
   }
+  // Rows from addons you installed, in the order they are listed in Settings, Addons.
+  for (final a in Addons.enabled()) {
+    for (final c in a.catalogs) {
+      rows.add(RowSpec(c.name, 'x:${a.id}:${c.type}:${c.id}', () async => (await Addons.catalog(a, c)).map((x) => Item.e(x.$2)).toList()));
+    }
+  }
   rows.add(RowSpec('Trending today', 'o:trending', () async => (await OL.trending('daily')).map(Item.e).toList()));
   rows.add(RowSpec('Popular this month', 'o:monthly', () async => (await OL.trending('monthly')).map(Item.e).toList()));
   const subjects = [

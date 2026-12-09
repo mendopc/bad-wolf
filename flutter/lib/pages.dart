@@ -60,13 +60,21 @@ class _SearchScreenState extends State<SearchScreen> {
       return out;
     }
 
+    final addons = Addons.enabled().where((a) => a.search).toList();
     final r = await Future.wait([
       safe('TorBox', torbox()),
       safe('Open Library', OL.search(q).then((l) => l.map(Item.e).toList())),
       safe('LibriVox', IA.search(q).then((l) => l.map(Item.a).toList())),
       safe('Project Gutenberg', Gutenberg.search(q).then((l) => l.map(Item.e).toList())),
+      for (final a in addons) safe(a.name, Addons.search(a, q).then((l) => l.map((x) => Item.e(x.$2)).toList())),
     ]);
-    lastResults = [('In your TorBox', r[0]), ('Books', r[1]), ('Free audiobooks', r[2]), ('Free ebooks', r[3])];
+    lastResults = [
+      ('In your TorBox', r[0]),
+      ('Books', r[1]),
+      for (var i = 0; i < addons.length; i++) ('From ${addons[i].name}', r[4 + i]),
+      ('Free audiobooks', r[2]),
+      ('Free ebooks', r[3]),
+    ];
     if (mounted) {
       setState(() {
         busy = false;
@@ -285,6 +293,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ]),
       _group('Your stuff', [
         _row(Icons.bar_chart, C.pink, 'Stats', 'Time read, pages, streaks', const StatsScreen()),
+        _row(Icons.extension_outlined, C.purple, 'Addons',
+            Addons.all().isEmpty ? 'Add catalogs by link, like Nuvio' : '${Addons.enabled().length} on  ·  ${Addons.all().length} installed', const AddonSettings()),
         _row(Icons.view_agenda_outlined, C.blue, 'Home screen', 'Choose which rows show on Home', const HomeRowSettings()),
         _row(Icons.cloud_outlined, const Color(0xFF2DD4BF), 'TorBox', Store.apiKey.isEmpty ? 'Not connected' : 'Connected', const TorBoxSettings()),
         _row(Icons.folder_outlined, C.muted, 'Library & storage', 'Space used, reading history', const StorageSettings()),
@@ -648,6 +658,134 @@ class _HomeRowSettingsState extends State<HomeRowSettings> {
   }
 }
 
+// ---------- Addons ----------
+
+class AddonSettings extends StatefulWidget {
+  const AddonSettings({super.key});
+  @override
+  State<AddonSettings> createState() => _AddonSettingsState();
+}
+
+class _AddonSettingsState extends State<AddonSettings> {
+  final link = TextEditingController();
+  bool busy = false;
+
+  void _changed() {
+    rowCache.clear();
+    refreshApp();
+    setState(() {});
+  }
+
+  Future<void> _install() async {
+    final url = link.text.trim();
+    if (url.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    setState(() => busy = true);
+    try {
+      final a = await Addons.install(url);
+      link.clear();
+      if (mounted) toast(context, 'Installed ${a.name}. Its rows are on Home now.');
+      _changed();
+    } catch (x) {
+      if (mounted) toast(context, x.toString().replaceFirst('Exception: ', ''));
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  Widget _card(Addon a, int i, int count) => Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 8),
+        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: a.on ? C.accent.withValues(alpha: 0.5) : C.stroke)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.extension, color: C.purple, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('${a.name}${a.version.isEmpty ? '' : '  v${a.version}'}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
+            Switch(
+              value: a.on,
+              onChanged: (v) {
+                Addons.setOn(a.id, v);
+                _changed();
+              },
+            ),
+          ]),
+          if (a.description.isNotEmpty) Text(a.description, style: const TextStyle(color: C.muted, fontSize: 13)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final c in a.catalogs)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
+                child: Text('${c.name}  ·  ${c.type == 'audiobook' ? 'audio' : 'books'}', style: const TextStyle(color: Colors.white, fontSize: 12)),
+              ),
+            if (a.search)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
+                child: const Text('Search', style: TextStyle(color: Colors.white, fontSize: 12)),
+              ),
+          ]),
+          Row(children: [
+            IconButton(
+                tooltip: 'Move up',
+                icon: const Icon(Icons.arrow_upward, color: C.muted, size: 20),
+                onPressed: i == 0
+                    ? null
+                    : () {
+                        Addons.move(a.id, -1);
+                        _changed();
+                      }),
+            IconButton(
+                tooltip: 'Move down',
+                icon: const Icon(Icons.arrow_downward, color: C.muted, size: 20),
+                onPressed: i == count - 1
+                    ? null
+                    : () {
+                        Addons.move(a.id, 1);
+                        _changed();
+                      }),
+            const Spacer(),
+            TextButton(
+              onPressed: () async {
+                if (await confirm(context, 'Remove ${a.name}?', 'Its rows leave Home. You can add it again with its link.')) {
+                  Addons.remove(a.id);
+                  _changed();
+                }
+              },
+              child: const Text('Remove', style: TextStyle(color: C.red)),
+            ),
+          ]),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final list = Addons.all();
+    return _page('Addons', [
+      _head('Add an addon', "Paste the addon's link (its manifest.json, or the folder it's in). Each catalog becomes a row on Home, and addons with search show up in Search."),
+      TextField(
+        controller: link,
+        keyboardType: TextInputType.url,
+        autocorrect: false,
+        decoration: const InputDecoration(hintText: 'https://…/manifest.json'),
+        onSubmitted: (_) => _install(),
+      ),
+      const SizedBox(height: 10),
+      PillButton(busy ? 'Installing…' : 'Install', primary: true, onTap: () {
+        if (!busy) _install();
+      }),
+      _head('Installed', list.isEmpty ? 'Nothing yet.' : 'Turn addons on or off, and move them to change the order of their rows on Home.'),
+      for (var i = 0; i < list.length; i++) _card(list[i], i, list.length),
+      const SizedBox(height: 8),
+      const Text('Addons add catalogs and search results. Opening a book from an addon shows where you can read or listen to it, the same as any other book.',
+          style: TextStyle(color: C.muted, fontSize: 13)),
+    ]);
+  }
+}
+
 // ---------- TorBox ----------
 
 class TorBoxSettings extends StatefulWidget {
@@ -809,6 +947,7 @@ class _EbookDetailState extends State<EbookDetail> {
   Future<List<Book>>? audioMatches;
 
   Ebook get e => widget.book;
+  bool get catalog => e.url.startsWith('ol:') || e.url.startsWith('addon:');
 
   @override
   void initState() {
@@ -817,7 +956,7 @@ class _EbookDetailState extends State<EbookDetail> {
       matches = TorBox.files(Store.apiKey).then((fs) =>
           fs.where((f) => !isAudio(f.name) && (TorBox.matches(e.title, f.name) || TorBox.matches(e.title, f.downloadName))).toList());
     }
-    if (Store.apiKey.isNotEmpty && e.url.startsWith('ol:')) {
+    if (Store.apiKey.isNotEmpty && catalog) {
       audioMatches = TorBox.files(Store.apiKey).then((fs) {
         final seen = <String>{};
         return [
@@ -828,14 +967,15 @@ class _EbookDetailState extends State<EbookDetail> {
       }).catchError((_) => <Book>[]);
       matches = matches?.catchError((_) => <TbFile>[]);
     }
-    if (e.url.startsWith('ol:')) {
-      // A catalog book: look for copies the user can read for free.
-      about = OL.description(e.url.substring(3)).catchError((_) => '');
+    if (catalog) {
+      // A catalog book (Open Library or an addon): look for copies the user can read or listen to.
+      final work = e.url.startsWith('ol:') ? Future.value(e.url.substring(3)) : OL.findWork(Meta.clean(e.title), e.author).catchError((_) => '');
+      about = work.then((k) => k.isEmpty ? '' : OL.description(k)).catchError((_) => '');
       // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts.
       bool same(String a) => Meta.similar(a, e.title) || Meta.similar(e.title, a);
       final short = e.title.split(RegExp(r'[:;(]')).first.trim();
       freeCopies = OL
-          .gutenbergCopies(e.url.substring(3), e.title, e.author)
+          .gutenbergCopies(e.url.startsWith('ol:') ? e.url.substring(3) : '', e.title, e.author)
           .timeout(const Duration(seconds: 25))
           .catchError((_) => <Ebook>[])
           .then((l) async => l.isNotEmpty
@@ -868,6 +1008,8 @@ class _EbookDetailState extends State<EbookDetail> {
                 ? 'Ebook  ·  in your TorBox'
                 : e.url.startsWith('ol:')
                     ? 'Book  ·  Open Library'
+                    : e.url.startsWith('addon:')
+                    ? 'Book  ·  ${Addons.find(e.url.split(':')[1])?.name ?? 'Addon'}'
                     : 'Ebook  ·  Project Gutenberg';
     final pct = (Store.progress(e.id) * 100).round();
     final buttons = <Widget>[];
@@ -882,7 +1024,7 @@ class _EbookDetailState extends State<EbookDetail> {
       buttons.add(PillButton('Download from your TorBox', primary: true, onTap: () {
         addAndOpen(context, () => _fromTorBox(parts[1], int.parse(parts[2]), int.parse(parts[3]), e.title), 'Downloading from TorBox…');
       }));
-    } else if (e.url.startsWith('ol:')) {
+    } else if (catalog) {
       // Copies are listed below as they are found.
     } else {
       buttons.add(PillButton('Read online (Project Gutenberg)', primary: true, onTap: () => openReader(context, e)));
@@ -907,7 +1049,7 @@ class _EbookDetailState extends State<EbookDetail> {
                     child: Text(s.data!.split('\n').first, maxLines: 8, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
                   ),
           ),
-        if (e.url.startsWith('ol:'))
+        if (catalog)
           FutureBuilder<List<Object>>(
             future: Future.wait<Object>([
               freeCopies ?? Future.value(<Ebook>[]),
@@ -928,7 +1070,7 @@ class _EbookDetailState extends State<EbookDetail> {
               ]);
             },
           ),
-        if (matches != null && !e.url.startsWith('ol:'))
+        if (matches != null && !catalog)
           FutureBuilder<List<TbFile>>(
             future: matches,
             builder: (_, s) {

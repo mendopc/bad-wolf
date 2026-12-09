@@ -383,6 +383,141 @@ String fmtDuration(int ms) {
   return '${m ~/ 60}h ${m % 60}m';
 }
 
+// ---------- addons (catalogs you add by link, like Nuvio) ----------
+
+class AddonCatalog {
+  final String id, name, type;
+  const AddonCatalog(this.id, this.name, this.type);
+}
+
+class Addon {
+  final String url, id, name, description, version;
+  final List<AddonCatalog> catalogs;
+  final bool search, on;
+  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on);
+  String get base => url.substring(0, url.lastIndexOf('/') + 1);
+}
+
+class Addons {
+  static List<Map<String, dynamic>> _saved() {
+    try {
+      return (jsonDecode(Store.p.getString('addons') ?? '[]') as List).cast<Map<String, dynamic>>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static void _save(List<Map<String, dynamic>> l) => Store.p.setString('addons', jsonEncode(l));
+
+  static Addon _parse(String url, Map<String, dynamic> j, bool on) {
+    final cats = <AddonCatalog>[];
+    for (final c in ((j['catalogs'] ?? []) as List)) {
+      if (c is! Map || c['id'] == null) continue;
+      final id = c['id'].toString();
+      final type = (c['type'] ?? 'ebook').toString();
+      cats.add(AddonCatalog(id, (c['name'] ?? id).toString(), type == 'audiobook' ? 'audiobook' : 'ebook'));
+    }
+    final id = j['id'].toString();
+    return Addon(url, id, (j['name'] ?? id).toString(), (j['description'] ?? '').toString(), (j['version'] ?? '').toString(), cats,
+        j['search'] == true, on);
+  }
+
+  static List<Addon> all() {
+    final out = <Addon>[];
+    for (final o in _saved()) {
+      try {
+        out.add(_parse(o['url'] as String, (o['manifest'] as Map).cast<String, dynamic>(), o['on'] != false));
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  static List<Addon> enabled() => all().where((a) => a.on).toList();
+  static Addon? find(String id) => all().where((a) => a.id == id).firstOrNull;
+
+  /// Reads the addon's manifest.json and keeps it. Accepts the manifest link or the folder that holds it.
+  static Future<Addon> install(String raw) async {
+    var url = raw.trim();
+    if (url.startsWith('badwolf://')) url = 'https://${url.substring(10)}';
+    if (url.startsWith('stremio://')) url = 'https://${url.substring(10)}';
+    if (!url.startsWith('http')) url = 'https://$url';
+    if (!url.endsWith('.json')) url = '${url.replaceAll(RegExp(r'/+$'), '')}/manifest.json';
+    Map<String, dynamic> j;
+    try {
+      j = (jsonDecode(await Net.text(url)) as Map).cast<String, dynamic>();
+    } catch (_) {
+      throw Exception("Couldn't read an addon at that link");
+    }
+    if (j['id'] == null) throw Exception("That link isn't a Bad Wolf addon (its manifest has no id)");
+    final a = _parse(url, j, true);
+    if (a.catalogs.isEmpty && !a.search) throw Exception('That addon has no catalogs to show');
+    final l = _saved().where((o) => o['url'] != url && (o['manifest'] as Map?)?['id'] != a.id).toList()
+      ..add({'url': url, 'manifest': j, 'on': true});
+    _save(l);
+    return a;
+  }
+
+  static void setOn(String id, bool on) {
+    final l = _saved();
+    for (final o in l) {
+      if ((o['manifest'] as Map?)?['id'] == id) o['on'] = on;
+    }
+    _save(l);
+  }
+
+  static void remove(String id) => _save(_saved().where((o) => (o['manifest'] as Map?)?['id'] != id).toList());
+
+  /// Moves an addon up or down, which changes where its rows sit on Home.
+  static void move(String id, int by) {
+    final l = _saved();
+    final i = l.indexWhere((o) => (o['manifest'] as Map?)?['id'] == id);
+    final j = i + by;
+    if (i < 0 || j < 0 || j >= l.length) return;
+    final x = l.removeAt(i);
+    l.insert(j, x);
+    _save(l);
+  }
+
+  // Stable number for an addon item, so progress and the library remember it.
+  static int _num(String s) {
+    var h = 0x811c9dc5;
+    for (final c in s.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0x7fffffff;
+    }
+    return 1700000000 + h % 300000000;
+  }
+
+  static List<(String, Ebook)> _items(Addon a, String body) {
+    final j = jsonDecode(body);
+    final list = (j is Map ? (j['items'] ?? j['metas'] ?? []) : j) as List;
+    final out = <(String, Ebook)>[];
+    for (final o in list) {
+      if (o is! Map || o['id'] == null) continue;
+      final id = o['id'].toString();
+      final type = (o['type'] ?? 'ebook').toString();
+      out.add((
+        type,
+        Ebook(_num('${a.id}:$id'), (o['title'] ?? o['name'] ?? '').toString(), (o['author'] ?? '').toString(),
+            (o['cover'] ?? o['poster'] ?? '').toString(), 'addon:${a.id}:$id')
+      ));
+    }
+    return out;
+  }
+
+  static Future<List<(String, Ebook)>> catalog(Addon a, AddonCatalog c) async =>
+      _items(a, await Net.text('${a.base}catalog/${Uri.encodeComponent(c.type)}/${Uri.encodeComponent(c.id)}.json'));
+
+  static Future<List<(String, Ebook)>> search(Addon a, String q) async {
+    final out = <(String, Ebook)>[];
+    for (final type in ['ebook', 'audiobook']) {
+      try {
+        out.addAll(_items(a, await Net.text('${a.base}search/$type.json?q=${Uri.encodeQueryComponent(q)}')));
+      } catch (_) {}
+    }
+    return out;
+  }
+}
+
 // ---------- network ----------
 
 class Net {
@@ -586,6 +721,15 @@ class OL {
       if (n > 20) return n.toInt();
     }
     return 0;
+  }
+
+  /// The Open Library work for a title and author ("" when not found).
+  static Future<String> findWork(String title, String author) async {
+    final params = {'title': title, 'fields': 'key', 'limit': '1'};
+    if (author.isNotEmpty) params['author'] = author;
+    final j = jsonDecode(await Net.text(Uri.https('openlibrary.org', '/search.json', params).toString())) as Map<String, dynamic>;
+    final docs = (j['docs'] ?? []) as List;
+    return docs.isEmpty ? '' : (docs.first['key'] ?? '').toString();
   }
 
   static Future<String> description(String workKey) async {

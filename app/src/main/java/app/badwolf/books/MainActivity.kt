@@ -1,6 +1,7 @@
 package app.badwolf.books
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +20,7 @@ import android.os.ParcelFileDescriptor
 import android.text.InputType
 import android.util.LruCache
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -66,7 +68,9 @@ private const val WRAP = -2
 
 class MainActivity : ComponentActivity() {
     private class Item(val title: String, val author: String, val cover: String, val audio: Book?, val ebook: Ebook?, val extra: AddonItem? = null)
-    private class Row(val title: String, val subtitle: String, val cover: String?, val onClick: (() -> Unit)?)
+    private class Row(val title: String, val subtitle: String, val cover: String?, val onClick: (() -> Unit)?) {
+        var item: Item? = null
+    }
     private class Results(val audio: List<Book>, val ebooks: List<Ebook>, val scans: List<Ebook>, val extra: List<AddonItem> = emptyList())
 
     private lateinit var store: Store
@@ -376,6 +380,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6), 0, dp(6), 0)
             setOnClickListener { openItem(item) }
+            setOnLongClickListener {
+                bookMenu(item)
+                true
+            }
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -428,15 +436,15 @@ class MainActivity : ComponentActivity() {
             val rows = ArrayList<Row>()
             if (r.audio.isNotEmpty()) {
                 rows.add(Row("Audiobooks", "", null, null))
-                r.audio.forEach { b -> rows.add(Row(b.title, b.author, b.cover) { openItem(itemOf(b)) }) }
+                r.audio.forEach { b -> rows.add(Row(b.title, b.author, b.cover) { openItem(itemOf(b)) }.apply { item = itemOf(b) }) }
             }
             if (r.ebooks.isNotEmpty()) {
                 rows.add(Row("Ebooks", "", null, null))
-                r.ebooks.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Project Gutenberg", e.cover) { openItem(itemOf(e)) }) }
+                r.ebooks.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Project Gutenberg", e.cover) { openItem(itemOf(e)) }.apply { item = itemOf(e) }) }
             }
             if (r.scans.isNotEmpty()) {
                 rows.add(Row("Scanned books", "", null, null))
-                r.scans.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Internet Archive", e.cover) { openItem(itemOf(e)) }) }
+                r.scans.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Internet Archive", e.cover) { openItem(itemOf(e)) }.apply { item = itemOf(e) }) }
             }
             if (r.extra.isNotEmpty()) {
                 rows.add(Row("From your addons", "", null, null))
@@ -508,14 +516,14 @@ class MainActivity : ComponentActivity() {
         if (onDevice.isEmpty()) {
             rows.add(Row("Nothing downloaded yet", "Import an EPUB, or open a book and choose Download.", "") {})
         }
-        onDevice.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }) }
+        onDevice.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }.apply { item = itemOf(e) }) }
         if (online.isNotEmpty()) {
             rows.add(Row("Reading online", "", null, null))
-            online.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }) }
+            online.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }.apply { item = itemOf(e) }) }
         }
         if (audio.isNotEmpty()) {
             rows.add(Row("Audiobooks", "", null, null))
-            audio.forEach { b -> rows.add(Row(b.title, progressLabel(b), b.cover) { openItem(itemOf(b)) }) }
+            audio.forEach { b -> rows.add(Row(b.title, progressLabel(b), b.cover) { openItem(itemOf(b)) }.apply { item = itemOf(b) }) }
         }
         col.addView(rowList(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
         return col
@@ -1067,6 +1075,84 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------- long-press book menu ----------
+
+    private fun bookMenu(item: Item) {
+        val e = item.ebook
+        val b = item.audio
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        fun opt(label: String, action: () -> Unit) {
+            labels.add(label)
+            actions.add(action)
+        }
+        if (e != null) {
+            val pct = (Shelf.progress(this, e.id) * 100).toInt()
+            val online = e.url.startsWith("ia:")
+            opt(if (pct > 0) "Resume (" + pct + "%)" else "Open") { if (online) openItem(item) else push { readerScreen(e) } }
+            if (!online) {
+                opt("Start from the beginning") {
+                    Shelf.setProgress(this, e.id, 0f)
+                    push { readerScreen(e) }
+                }
+                opt("Mark as finished") {
+                    Shelf.setProgress(this, e.id, 1f)
+                    toast("Marked as finished")
+                    render()
+                }
+            }
+            opt("Book details") { push { ebookDetail(e) } }
+            if (Shelf.list(this).any { it.id == e.id }) {
+                val local = isLocal(e)
+                opt(if (local) "Delete from this device" else "Remove from Library") {
+                    confirmRemove(e.title, local) {
+                        Shelf.remove(this, e)
+                        toast(if (local) "Deleted" else "Removed")
+                        render()
+                    }
+                }
+            }
+        } else if (b != null) {
+            val p = store.progress(b.id)
+            opt(if (p != null) "Resume" else "Play") { openItem(item) }
+            if (p != null) {
+                opt("Start from the beginning") {
+                    store.clearProgress(b.id)
+                    toast("Back to the start")
+                    render()
+                }
+            }
+            opt("Book details") { push { audioDetail(b) } }
+            if (store.library().any { it.id == b.id }) {
+                opt("Remove from Library") {
+                    confirmRemove(b.title, false) {
+                        store.removeFromLibrary(b.id)
+                        toast("Removed")
+                        render()
+                    }
+                }
+            }
+        } else {
+            opt("Open") { openItem(item) }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(item.title)
+            .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmRemove(title: String, deletesFile: Boolean, onYes: () -> Unit) {
+        val msg = if (deletesFile) "This deletes the book's file from this phone. You can't undo this."
+        else "It will leave your Library and Continue row, and your place in it will be forgotten."
+        AlertDialog.Builder(this)
+            .setTitle((if (deletesFile) "Delete " else "Remove ") + "“" + title + "”?")
+            .setMessage(msg)
+            .setPositiveButton(if (deletesFile) "Delete" else "Remove") { _, _ -> onYes() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     // ---------- PDF and comic pages ----------
 
     private fun isLocal(e: Ebook): Boolean =
@@ -1083,6 +1169,7 @@ class MainActivity : ComponentActivity() {
         openPdf = null
     }
 
+    // One page fills the screen; swipe or tap the edges to snap to the next or previous page.
     private fun pageBookScreen(e: Ebook): View {
         Shelf.add(this, e)
         val isPdf = e.url.startsWith("pdf:")
@@ -1092,8 +1179,9 @@ class MainActivity : ComponentActivity() {
         openPdf = pdf
         val images = if (isPdf) emptyList() else (File(path).listFiles() ?: emptyArray()).filter { it.isFile }.sortedBy { it.name }
         val count = pdf?.pageCount ?: images.size
+        if (count == 0) return column().apply { addView(text("This book has no pages", 15f, muted)) }
         val screenW = resources.displayMetrics.widthPixels
-        val cache = LruCache<Int, Bitmap>(4)
+        val cache = LruCache<Int, Bitmap>(3)
         val invert = ColorMatrixColorFilter(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
         var dark = Shelf.theme(this) == 0
 
@@ -1102,12 +1190,12 @@ class MainActivity : ComponentActivity() {
             val hit = cache.get(i)
             if (hit != null) return hit
             return try {
-                val page = p.openPage(i)
-                val h = (screenW.toLong() * page.height / page.width).toInt()
+                val pg = p.openPage(i)
+                val h = (screenW.toLong() * pg.height / pg.width).toInt()
                 val bmp = Bitmap.createBitmap(screenW, h, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                page.close()
+                pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                pg.close()
                 cache.put(i, bmp)
                 bmp
             } catch (x: Exception) {
@@ -1115,67 +1203,93 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        frame.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
+        val barColor = Color.parseColor("#EE1E1E1E")
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(2), dp(12), dp(6))
+            setBackgroundColor(barColor)
+            setPadding(dp(16), dp(6), dp(12), dp(6))
         }
-        val label = text(e.title, 13f, muted).apply { maxLines = 1 }
+        val label = text(e.title, 13f, Color.WHITE).apply { maxLines = 1 }
         top.addView(label, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val list = ListView(this).apply {
-            divider = null
-            dividerHeight = 0
-            setBackgroundColor(Color.BLACK)
+        frame.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(barColor)
+            setPadding(dp(12), dp(6), dp(12), dp(10))
         }
-        val adapter = object : BaseAdapter() {
-            override fun getCount(): Int = count
-            override fun getItem(position: Int): Any = position
-            override fun getItemId(position: Int): Long = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                val iv = (convertView as? ImageView) ?: ImageView(this@MainActivity).apply {
-                    adjustViewBounds = true
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    layoutParams = AbsListView.LayoutParams(MATCH, WRAP)
-                    setPadding(0, 0, 0, dp(4))
-                }
-                if (pdf != null) {
-                    iv.setImageBitmap(pageBitmap(position))
-                    if (dark) iv.colorFilter = invert else iv.clearColorFilter()
-                } else {
-                    iv.clearColorFilter()
-                    iv.load(images[position])
-                }
-                return iv
+        val seek = SeekBar(this).apply { max = maxOf(1, count - 1) }
+        bottom.addView(seek, LinearLayout.LayoutParams(MATCH, dp(40)))
+        frame.addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+
+        var page = (Shelf.progress(this, e.id) * (count - 1) + 0.5f).toInt().coerceIn(0, count - 1)
+
+        fun show(i: Int) {
+            page = i.coerceIn(0, count - 1)
+            if (pdf != null) {
+                iv.setImageBitmap(pageBitmap(page))
+                if (dark) iv.colorFilter = invert else iv.clearColorFilter()
+            } else {
+                iv.load(images[page])
             }
+            label.text = "Page " + (page + 1) + " of " + count + "  ·  " + e.title
+            seek.progress = page
+            Shelf.setProgress(this, e.id, if (count > 1) page.toFloat() / (count - 1) else 0f)
         }
+
         if (pdf != null) {
             val themeBtn = button(if (dark) "Dark pages" else "Light pages") {}
             themeBtn.setOnClickListener {
                 dark = !dark
                 Shelf.setTheme(this, if (dark) 0 else 2)
                 themeBtn.text = if (dark) "Dark pages" else "Light pages"
-                adapter.notifyDataSetChanged()
+                show(page)
             }
             top.addView(themeBtn, LinearLayout.LayoutParams(dp(130), dp(40)))
         }
-        col.addView(top)
-        col.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        if (count == 0) {
-            label.text = "This book has no pages"
-            return col
+
+        var downX = 0f
+        var downY = 0f
+        iv.setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_DOWN) {
+                downX = ev.x
+                downY = ev.y
+            } else if (ev.action == MotionEvent.ACTION_UP) {
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (Math.abs(dx) > dp(60) && Math.abs(dx) > Math.abs(dy)) {
+                    show(if (dx < 0) page + 1 else page - 1)
+                } else if (Math.abs(dx) < dp(12) && Math.abs(dy) < dp(12)) {
+                    val x = ev.x / maxOf(1, iv.width)
+                    if (x < 0.3f) {
+                        show(page - 1)
+                    } else if (x > 0.7f) {
+                        show(page + 1)
+                    } else {
+                        val vis = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        top.visibility = vis
+                        bottom.visibility = vis
+                    }
+                }
+            }
+            true
         }
-        list.adapter = adapter
-        val start = (Shelf.progress(this, e.id) * (count - 1) + 0.5f).toInt().coerceIn(0, count - 1)
-        list.setSelection(start)
-        list.setOnScrollListener(object : AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
-            override fun onScroll(view: AbsListView?, first: Int, visible: Int, total: Int) {
-                label.text = "Page " + (first + 1) + " of " + count + "  ·  " + e.title
-                Shelf.setProgress(this@MainActivity, e.id, if (count > 1) first.toFloat() / (count - 1) else 0f)
+
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) label.text = "Page " + (progress + 1) + " of " + count
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {
+                show(seek.progress)
             }
         })
-        return col
+
+        show(page)
+        return frame
     }
 
     // ---------- reader ----------
@@ -1494,6 +1608,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         lv.setOnItemClickListener { _, _, position, _ -> rows[position].onClick?.invoke() }
+        lv.setOnItemLongClickListener { _, _, position, _ ->
+            val held = rows[position].item
+            if (held != null) bookMenu(held)
+            held != null
+        }
         return lv
     }
 

@@ -96,10 +96,13 @@ class MainActivity : ComponentActivity() {
     private var lastResults: Results? = null
     private var sleepMinutes = 0
 
-    private val bg = Color.parseColor("#121212")
-    private val cardColor = Color.parseColor("#262626")
-    private val accent = Color.parseColor("#1DB954")
-    private val muted = Color.parseColor("#A0A0A0")
+    private val bg = Color.parseColor("#0B0F17")
+    private val cardColor = Color.parseColor("#1C2433")
+    private val accent = Color.parseColor("#34D399")
+    private val muted = Color.parseColor("#94A3B8")
+    private val panel = Color.parseColor("#131A26")
+    private val stroke = Color.parseColor("#24324A")
+    private val blue = Color.parseColor("#60A5FA")
 
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importBook(uri)
@@ -258,6 +261,8 @@ class MainActivity : ComponentActivity() {
     private fun homeRows(): List<Pair<String, String>> {
         val specs = ArrayList<Pair<String, String>>()
         specs.add(Pair("Continue reading", "c:"))
+        specs.add(Pair("Recently added", "r:"))
+        if (store.apiKey.isNotBlank()) specs.add(Pair("TorBox downloads", "d:"))
         val authors = recentItems().map { it.author }.filter { it.isNotBlank() && it != "In your TorBox" && it != "From TorBox" }.distinct().take(2)
         authors.forEach { specs.add(Pair("Because you read " + it, "e:author:" + it)) }
         specs.add(Pair("Top ebooks", "e:"))
@@ -294,10 +299,20 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, dp(24))
         }
+        col.addView(dashHeader())
+        col.addView(statTiles())
         val hidden = hiddenRows()
         for ((title, spec) in homeRows()) {
             if (rowKey(spec) in hidden) continue
-            if (spec == "c:") {
+            if (spec == "r:") {
+                val added = Shelf.list(this).sortedByDescending { Shelf.added(this, it.id) }.take(15)
+                if (added.isNotEmpty()) {
+                    val strip = rowViews(col, title).second
+                    added.forEach { strip.addView(coverCard(itemOf(it))) }
+                }
+            } else if (spec == "d:") {
+                addTorBoxCards(col)
+            } else if (spec == "c:") {
                 val cont = recentItems().filter { it.ebook == null || Shelf.progress(this, it.ebook.id) < 0.99f }.take(15)
                 if (cont.isNotEmpty()) {
                     val strip = rowViews(col, title).second
@@ -307,10 +322,236 @@ class MainActivity : ComponentActivity() {
                 addAsyncRow(col, title, spec)
             }
         }
-        if (col.childCount == 0) {
+        if (col.childCount == 2) {
             col.addView(text("All Home rows are switched off. Turn some on in Settings.", 15f, muted).apply { setPadding(dp(16), dp(24), dp(16), 0) })
         }
         return scroll(col)
+    }
+
+    // ---------- dashboard pieces ----------
+
+    private fun panelBg(radius: Int = 18): GradientDrawable = GradientDrawable().apply {
+        setColor(panel)
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1), stroke)
+    }
+
+    private fun boxed(v: View, top: Int = 12): View {
+        v.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(12), dp(top), dp(12), 0) }
+        return v
+    }
+
+    private fun dashHeader(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#17324A"), panel, Color.parseColor("#1A1F33"))).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), stroke)
+            }
+        }
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val greet = if (hour < 5) "Up late?" else if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
+        box.addView(text(greet + ",", 24f, Color.WHITE, true))
+        box.addView(text("ready to read?", 24f, accent, true))
+        val reading = recentItems().count { it.ebook == null || Shelf.progress(this, it.ebook.id) < 0.99f }
+        val base = if (reading == 0) "Nothing in progress yet. Pick something below." else reading.toString() + (if (reading == 1) " book" else " books") + " in progress."
+        val sub = text(base, 14f, muted).apply { setPadding(0, dp(8), 0, 0) }
+        box.addView(sub)
+        val key = store.apiKey
+        if (key.isNotBlank()) {
+            lifecycleScope.launch {
+                val ds = runCatching { TorBoxLibrary.downloads(key) }.getOrNull() ?: return@launch
+                val active = ds.count { !it.finished }
+                if (active > 0) sub.text = base + " " + active + " downloading in TorBox."
+            }
+        }
+        return boxed(box, 8)
+    }
+
+    private fun statTile(label: String, big: String, small: String, color: Int): Pair<View, TextView> {
+        val t = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = panelBg(16)
+        }
+        t.addView(text(label, 13f, color, true))
+        t.addView(text(big, 22f, Color.WHITE, true).apply { setPadding(0, dp(6), 0, 0) })
+        val s = text(small, 12f, muted)
+        t.addView(s)
+        t.layoutParams = LinearLayout.LayoutParams(dp(150), WRAP).apply { setMargins(dp(4), 0, dp(4), 0) }
+        return Pair(t, s)
+    }
+
+    private fun statTiles(): View {
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        val ebooks = Shelf.list(this)
+        val local = ebooks.count { isLocal(it) }
+        val started = ebooks.filter { Shelf.progress(this, it.id) > 0f }
+        val finished = started.count { Shelf.progress(this, it.id) >= 0.99f }
+        val audio = store.library()
+        val marks = ebooks.sumOf { Shelf.bookmarks(this, it.id).size }
+        strip.addView(statTile("On this device", local.toString(), "ebooks", accent).first)
+        strip.addView(statTile("Reading", (started.size - finished).toString(), finished.toString() + " finished", blue).first)
+        strip.addView(statTile("Audiobooks", audio.size.toString(), audio.count { store.progress(it.id) != null }.toString() + " started", Color.parseColor("#F59E0B")).first)
+        strip.addView(statTile("Bookmarks", marks.toString(), "saved pages", Color.parseColor("#C084FC")).first)
+        val key = store.apiKey
+        if (key.isNotBlank()) {
+            val (tile, small) = statTile("TorBox", "…", "checking", Color.parseColor("#F472B6"))
+            strip.addView(tile)
+            lifecycleScope.launch {
+                val ds = runCatching { TorBoxLibrary.downloads(key) }.getOrNull()
+                val bigView = (tile as LinearLayout).getChildAt(1) as TextView
+                if (ds == null) {
+                    bigView.text = "–"
+                    small.text = "couldn't reach TorBox"
+                } else {
+                    bigView.text = ds.size.toString()
+                    small.text = ds.count { it.finished }.toString() + " ready · " + ds.count { !it.finished } + " downloading"
+                }
+            }
+        }
+        val hs = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(strip)
+        }
+        hs.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
+        return hs
+    }
+
+    private fun progressBar(frac: Float, color: Int): View {
+        val f = frac.coerceIn(0f, 1f)
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#263248"))
+                cornerRadius = dp(3).toFloat()
+            }
+        }
+        track.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = dp(3).toFloat()
+            }
+        }, LinearLayout.LayoutParams(0, MATCH, maxOf(0.02f, f)))
+        track.addView(View(this), LinearLayout.LayoutParams(0, MATCH, maxOf(0.0001f, 1f - f)))
+        return track
+    }
+
+    private fun sizeLabel(bytes: Long): String =
+        if (bytes >= 1_000_000_000L) String.format("%.1f GB", bytes / 1e9) else String.format("%.0f MB", bytes / 1e6)
+
+    private fun dashCard(col: LinearLayout, title: String, action: String?, onAction: (() -> Unit)?): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = panelBg()
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(text(title, 17f, Color.WHITE, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (action != null && onAction != null) {
+            head.addView(text(action + "  ›", 13f, blue).apply {
+                setPadding(dp(8), dp(6), 0, dp(6))
+                setOnClickListener { onAction() }
+            })
+        }
+        card.addView(head)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(text("Loading…", 13f, muted).apply { setPadding(0, dp(10), 0, 0) })
+        card.addView(body)
+        col.addView(boxed(card, 18))
+        return body
+    }
+
+    // "Downloading now" and "Recently downloaded", read from the user's own TorBox account.
+    private fun addTorBoxCards(col: LinearLayout) {
+        val key = store.apiKey
+        val now = dashCard(col, "Downloading now", "Add a link") { push { linkScreen() } }
+        val done = dashCard(col, "Recently downloaded", null, null)
+        lifecycleScope.launch {
+            val ds = runCatching { TorBoxLibrary.downloads(key) }.getOrNull()
+            val files = runCatching { TorBoxLibrary.files(key, true) }.getOrDefault(emptyList())
+            now.removeAllViews()
+            done.removeAllViews()
+            if (ds == null) {
+                now.addView(text("Couldn't reach TorBox. Check your key in Settings.", 13f, muted).apply { setPadding(0, dp(10), 0, 0) })
+                (done.parent as View).visibility = View.GONE
+                return@launch
+            }
+            val active = ds.filter { !it.finished }.take(6)
+            if (active.isEmpty()) now.addView(text("Nothing downloading right now.", 13f, muted).apply { setPadding(0, dp(10), 0, 0) })
+            active.forEach { d ->
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(12), 0, 0)
+                }
+                val line = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                line.addView(text(Meta.decode(d.name), 14f, Color.WHITE, true).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                line.addView(text(d.state.ifBlank { "downloading" }, 11f, blue).apply {
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#1E2B45"))
+                        cornerRadius = dp(8).toFloat()
+                    }
+                })
+                row.addView(line)
+                val meter = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, 0)
+                }
+                meter.addView(progressBar(d.progress, blue), LinearLayout.LayoutParams(0, dp(6), 1f))
+                meter.addView(text((d.progress * 100).toInt().toString() + "%  ·  " + sizeLabel(d.size), 12f, muted).apply { setPadding(dp(10), 0, 0, 0) })
+                row.addView(meter)
+                now.addView(row)
+            }
+            val ready = ds.filter { d -> d.finished && files.any { it.kind == d.kind && it.downloadId == d.id } }.take(6)
+            if (ready.isEmpty()) {
+                (done.parent as View).visibility = View.GONE
+                return@launch
+            }
+            ready.forEach { d ->
+                val fs = files.filter { it.kind == d.kind && it.downloadId == d.id }
+                val audio = fs.any { isAudio(it.name) }
+                val name = Meta.decode(d.name)
+                val item = if (audio) {
+                    Item(name, "In your TorBox", "", null, null, AddonItem("torbox", "tbx:" + d.kind + ":" + d.id, "audiobook", name, "In your TorBox", ""))
+                } else {
+                    val f = fs.first()
+                    Item(name, "In your TorBox", "", null, null, AddonItem("torbox", "tbx:" + f.kind + ":" + f.downloadId + ":" + f.fileId, "ebook", name, "In your TorBox", ""))
+                }
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(12), 0, 0)
+                    setOnClickListener { openItem(item) }
+                }
+                row.addView(text("✓", 14f, accent, true).apply {
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#163A2E"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                }, LinearLayout.LayoutParams(dp(34), dp(34)))
+                val c = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, 0, 0)
+                }
+                c.addView(text(name, 14f, Color.WHITE, true).apply { maxLines = 1 })
+                c.addView(text((if (audio) "Audiobook" else "Ebook") + "  ·  " + sizeLabel(d.size), 12f, muted))
+                row.addView(c, LinearLayout.LayoutParams(0, WRAP, 1f))
+                done.addView(row)
+            }
+        }
     }
 
     private suspend fun fetchRow(spec: String): List<Item> {
@@ -405,7 +646,12 @@ class MainActivity : ComponentActivity() {
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(cardColor)
+            background = GradientDrawable().apply {
+                setColor(cardColor)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), stroke)
+            }
+            clipToOutline = true
         }
         if (item.cover.isNotBlank()) img.load(item.cover)
         box.addView(img, LinearLayout.LayoutParams(dp(110), dp(160)))

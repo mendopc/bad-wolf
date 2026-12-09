@@ -60,6 +60,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import org.json.JSONObject
 
@@ -224,6 +225,7 @@ class MainActivity : ComponentActivity() {
         ticker = null
         ownBack = false
         closePdf()
+        applyBrightness(-1f)
         content.removeAllViews()
         val screen: () -> View = stack[stack.size - 1]
         val v = screen()
@@ -251,12 +253,11 @@ class MainActivity : ComponentActivity() {
     // Every row Home can show, in order. The user can switch any of them off in Settings.
     private fun homeRows(): List<Pair<String, String>> {
         val specs = ArrayList<Pair<String, String>>()
-        specs.add(Pair("Continue", "c:"))
-        if (store.apiKey.isNotBlank()) specs.add(Pair("In your TorBox", "t:"))
-        specs.add(Pair("Top audiobooks", "a:"))
+        specs.add(Pair("Continue reading", "c:"))
+        val authors = recentItems().map { it.author }.filter { it.isNotBlank() && it != "In your TorBox" && it != "From TorBox" }.distinct().take(2)
+        authors.forEach { specs.add(Pair("Because you read " + it, "e:author:" + it)) }
         specs.add(Pair("Top ebooks", "e:"))
-        val lastEbook = Shelf.list(this).firstOrNull { it.author.isNotBlank() && it.author != "In your TorBox" }
-        if (lastEbook != null) specs.add(Pair("More by " + lastEbook.author, "e:author:" + lastEbook.author))
+        specs.add(Pair("Top audiobooks", "a:"))
         specs.add(Pair("Mystery & detective", "e:topic:detective"))
         specs.add(Pair("Mystery audiobooks", "a:subject:mystery"))
         specs.add(Pair("Adventure", "e:topic:adventure"))
@@ -269,6 +270,7 @@ class MainActivity : ComponentActivity() {
         Addons.list(this).forEach { ad ->
             ad.catalogs.forEach { cat -> specs.add(Pair(cat.name + "  ·  " + ad.name, "x:" + ad.id + "\u0001" + cat.id)) }
         }
+        if (store.apiKey.isNotBlank()) specs.add(Pair("In your TorBox", "t:"))
         return specs
     }
 
@@ -292,8 +294,11 @@ class MainActivity : ComponentActivity() {
         for ((title, spec) in homeRows()) {
             if (rowKey(spec) in hidden) continue
             if (spec == "c:") {
-                val cont = Shelf.list(this).take(8).map { itemOf(it) } + store.library().take(8).map { itemOf(it) }
-                if (cont.isNotEmpty()) addRow(col, title, cont)
+                val cont = recentItems().filter { it.ebook == null || Shelf.progress(this, it.ebook.id) < 0.99f }.take(15)
+                if (cont.isNotEmpty()) {
+                    val strip = rowViews(col, title).second
+                    cont.forEach { strip.addView(coverCard(it, readLabel(it))) }
+                }
             } else {
                 addAsyncRow(col, title, spec)
             }
@@ -309,14 +314,23 @@ class MainActivity : ComponentActivity() {
             val files = TorBoxLibrary.files(store.apiKey, true)
             val items = ArrayList<Item>()
             files.filter { it.name.lowercase().endsWith(".epub") }.forEach { f ->
-                val t = f.name.substringBeforeLast('.')
+                val t = Meta.decode(f.name.substringBeforeLast('.'))
                 items.add(Item(t, "In your TorBox", "", null, null, AddonItem("torbox", "tbx:" + f.kind + ":" + f.downloadId + ":" + f.fileId, "ebook", t, "In your TorBox", "")))
             }
             files.filter { isAudio(it.name) }.groupBy { it.kind + ":" + it.downloadId }.forEach { (k, fs) ->
-                val t = fs[0].downloadName
+                val t = Meta.decode(fs[0].downloadName)
                 items.add(Item(t, "In your TorBox", "", null, null, AddonItem("torbox", "tbx:" + k, "audiobook", t, "In your TorBox", "")))
             }
-            return items
+            return coroutineScope {
+                items.map { it2 ->
+                    async {
+                        val x = it2.extra ?: return@async it2
+                        val m = withTimeoutOrNull(15000) { runCatching { Meta.lookup(it2.title, "", 2) }.getOrNull() }
+                        if (m == null || m.cover.isBlank()) it2
+                        else Item(it2.title, it2.author, m.cover, null, null, AddonItem(x.addonId, x.id, x.type, x.title, x.author, m.cover))
+                    }
+                }.map { it.await() }
+            }
         }
         if (spec.startsWith("x:")) {
             val addonId = spec.removePrefix("x:").substringBefore("")
@@ -375,7 +389,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun coverCard(item: Item): View {
+    private fun coverCard(item: Item, note: String? = null): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6), 0, dp(6), 0)
@@ -395,8 +409,8 @@ class MainActivity : ComponentActivity() {
             maxLines = 2
             setPadding(0, dp(6), 0, 0)
         }, LinearLayout.LayoutParams(dp(110), WRAP))
-        val tag = if (item.audio != null || item.extra?.type == "audiobook") "Audiobook" else "Ebook"
-        box.addView(text(tag, 11f, muted), LinearLayout.LayoutParams(dp(110), WRAP))
+        val tag = note ?: if (item.audio != null || item.extra?.type == "audiobook") "Audiobook" else "Ebook"
+        box.addView(text(tag, 11f, if (note != null) accent else muted), LinearLayout.LayoutParams(dp(110), WRAP))
         return box
     }
 
@@ -497,44 +511,105 @@ class MainActivity : ComponentActivity() {
 
     // ---------- library ----------
 
-    private fun libraryScreen(): View {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(12), dp(8), dp(12), dp(4))
+    // Books with any reading or listening, most recent first.
+    private fun recentItems(): List<Item> {
+        val out = ArrayList<Pair<Long, Item>>()
+        Shelf.list(this).forEach { e ->
+            val t = Shelf.lastRead(this, e.id)
+            if (t > 0 || Shelf.progress(this, e.id) > 0f) out.add(Pair(t, itemOf(e)))
         }
-        actions.addView(button("Import book", true) { importLauncher.launch(arrayOf("*/*")) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
-        actions.addView(button("Add from link") { push { linkScreen() } }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
-        col.addView(actions)
+        store.library().forEach { b ->
+            val t = store.lastPlayed(b.id)
+            if (t > 0 || store.progress(b.id) != null) out.add(Pair(t, itemOf(b)))
+        }
+        return out.sortedByDescending { it.first }.map { it.second }
+    }
+
+    private fun readLabel(item: Item): String {
+        val e = item.ebook
+        if (e != null) {
+            val pct = (Shelf.progress(this, e.id) * 100).toInt()
+            return if (pct >= 99) "Finished" else pct.toString() + "% read"
+        }
+        val b = item.audio ?: return ""
+        val p = store.progress(b.id) ?: return "Audiobook"
+        return "Chapter " + (p.chapter + 1) + "  ·  " + fmt(p.positionMs)
+    }
+
+    private fun libraryScreen(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(24))
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(12), 0)
+        }
+        head.addView(text("Your Library", 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(button("+ Add books") { push { linkScreen() } }, LinearLayout.LayoutParams(dp(130), dp(40)))
+        col.addView(head)
+
+        val recent = recentItems().take(15)
+        if (recent.isNotEmpty()) {
+            val strip = rowViews(col, "Recently read").second
+            recent.forEach { strip.addView(coverCard(it, readLabel(it))) }
+        }
 
         val ebooks = Shelf.list(this)
-        val onDevice = ebooks.filter { isLocal(it) }
+        val onDevice = ebooks.filter { isLocal(it) }.sortedByDescending { Shelf.lastRead(this, it.id) }
+        col.addView(text("On this device", 18f, Color.WHITE, true).apply { setPadding(dp(16), dp(22), dp(16), dp(4)) })
+        if (onDevice.isEmpty()) {
+            col.addView(text("No books on this phone yet. Tap + Add books to import your own files.", 14f, muted).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) })
+        }
+        onDevice.forEach { e -> col.addView(listEntry(itemOf(e), ebookLabel(e))) }
+
         val online = ebooks.filter { !isLocal(it) }
         val audio = store.library()
-        val rows = ArrayList<Row>()
-        rows.add(Row("On this device", "", null, null))
-        if (onDevice.isEmpty()) {
-            rows.add(Row("Nothing downloaded yet", "Import an EPUB, or open a book and choose Download.", "") {})
+        if (online.isNotEmpty() || audio.isNotEmpty()) {
+            col.addView(text("Saved, not downloaded", 18f, Color.WHITE, true).apply { setPadding(dp(16), dp(22), dp(16), dp(4)) })
+            online.forEach { e -> col.addView(listEntry(itemOf(e), ebookLabel(e))) }
+            audio.forEach { b -> col.addView(listEntry(itemOf(b), progressLabel(b))) }
         }
-        onDevice.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }.apply { item = itemOf(e) }) }
-        if (online.isNotEmpty()) {
-            rows.add(Row("Reading online", "", null, null))
-            online.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }.apply { item = itemOf(e) }) }
+        return scroll(col)
+    }
+
+    private fun listEntry(item: Item, subtitle: String): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener { openItem(item) }
+            setOnLongClickListener {
+                bookMenu(item)
+                true
+            }
         }
-        if (audio.isNotEmpty()) {
-            rows.add(Row("Audiobooks", "", null, null))
-            audio.forEach { b -> rows.add(Row(b.title, progressLabel(b), b.cover) { openItem(itemOf(b)) }.apply { item = itemOf(b) }) }
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(cardColor)
         }
-        col.addView(rowList(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
-        return col
+        if (item.cover.isNotBlank()) img.load(item.cover)
+        row.addView(img, LinearLayout.LayoutParams(dp(56), dp(80)))
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        c.addView(text(item.title, 16f, Color.WHITE, true).apply { maxLines = 2 })
+        c.addView(text(subtitle, 13f, muted).apply { maxLines = 2 })
+        row.addView(c, LinearLayout.LayoutParams(0, WRAP, 1f))
+        return row
     }
 
     private fun ebookLabel(e: Ebook): String =
-        (Shelf.progress(this, e.id) * 100).toInt().toString() + "% read  ·  " + e.author
+        (Shelf.progress(this, e.id) * 100).toInt().toString() + "% read" + (if (e.author.isNotBlank()) "  ·  " + e.author else "")
 
     private fun linkScreen(): View {
         val col = column()
-        col.addView(text("Add from a link", 20f, Color.WHITE, true))
+        col.addView(text("Import from this phone", 20f, Color.WHITE, true))
+        col.addView(text("Pick an EPUB, PDF, CBZ, TXT or HTML file you own.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        col.addView(button("Import book", true) { importLauncher.launch(arrayOf("*/*")) }, full(0))
+        col.addView(text("Add from a link", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
         col.addView(text("Paste a magnet or .torrent link you have. Bad Wolf sends it to TorBox, then plays the audio or opens the EPUB.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
         val link = EditText(this).apply {
             hint = "magnet:?xt=... or https://...torrent"
@@ -765,7 +840,7 @@ class MainActivity : ComponentActivity() {
                 val book = withContext(Dispatchers.IO) { Importer.importEpub(this@MainActivity, Uri.fromFile(fetch())) }
                 Shelf.add(this@MainActivity, book)
                 toast("Saved to your Library")
-                push { readerScreen(book) }
+                offerCleanup(book) { b -> push { readerScreen(b) } }
             } catch (ex: Exception) {
                 toast("Couldn't download: " + (ex.message ?: "unknown error"))
             }
@@ -779,7 +854,7 @@ class MainActivity : ComponentActivity() {
                 val book = withContext(Dispatchers.IO) { Importer.importAny(this@MainActivity, uri) }
                 Shelf.add(this@MainActivity, book)
                 toast("Added " + book.title)
-                push { readerScreen(book) }
+                offerCleanup(book) { b -> push { readerScreen(b) } }
             } catch (e: Exception) {
                 toast("Couldn't import: " + (e.message ?: "unknown error"))
             }
@@ -802,7 +877,7 @@ class MainActivity : ComponentActivity() {
                 val book = withContext(Dispatchers.IO) { Importer.importAny(this@MainActivity, Uri.fromFile(f)) }
                 Shelf.add(this@MainActivity, book)
                 toast("Added " + book.title)
-                push { readerScreen(book) }
+                offerCleanup(book) { b -> push { readerScreen(b) } }
             } catch (e: Exception) {
                 toast("Couldn't download: " + (e.message ?: "error"))
             } finally {
@@ -852,9 +927,9 @@ class MainActivity : ComponentActivity() {
         val epub = s.files.entries.firstOrNull { it.key.lowercase().endsWith(".epub") }
         val hasAudio = s.files.keys.any { isAudio(it) }
         if (hasAudio) {
-            val b = Book("tb_" + tid, s.name.ifBlank { "TorBox download" }, "From TorBox")
+            val b = Book("tb_" + tid, Meta.decode(s.name).ifBlank { "TorBox download" }, "From TorBox")
             store.addToLibrary(b)
-            push { audioDetail(b) }
+            offerCleanupAudio(b) { nb -> push { audioDetail(nb) } }
         } else if (epub != null) {
             toast("Opening " + epub.key)
             val book = withContext(Dispatchers.IO) {
@@ -863,10 +938,85 @@ class MainActivity : ComponentActivity() {
                 Importer.importEpub(this@MainActivity, Uri.fromFile(f))
             }
             Shelf.add(this, book)
-            push { readerScreen(book) }
+            offerCleanup(book) { b -> push { readerScreen(b) } }
         } else {
             toast("No audio or EPUB files found in that download")
         }
+    }
+
+    // ---------- tidy book names ----------
+
+    // Looks the book up in Open Library; if the name there is cleaner, asks before changing it.
+    private fun offerBetterName(title: String, author: String, quiet: Boolean, apply: (BookMatch) -> Unit, done: () -> Unit) {
+        lifecycleScope.launch {
+            val m = withTimeoutOrNull(15000) { runCatching { Meta.lookup(title, author) }.getOrNull() }
+            if (m == null || !Meta.differs(title, author, m)) {
+                if (!quiet) toast(if (m == null) "No match found in Open Library" else "The name already matches Open Library")
+                done()
+                return@launch
+            }
+            val found = m.title + (if (m.author.isNotBlank()) "\nby " + m.author else "")
+            val mine = title + (if (author.isNotBlank()) "\nby " + author else "")
+            var answered = false
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Tidy up the name?")
+                .setMessage("Open Library has this book as:\n\n" + found + "\n\nYours is called:\n\n" + mine)
+                .setPositiveButton("Use the clean name") { _, _ ->
+                    answered = true
+                    apply(m)
+                    toast("Updated")
+                    done()
+                }
+                .setNegativeButton("Keep mine") { _, _ ->
+                    answered = true
+                    done()
+                }
+                .setOnDismissListener { if (!answered) done() }
+                .show()
+        }
+    }
+
+    private fun offerCleanup(e: Ebook, quiet: Boolean = true, then: (Ebook) -> Unit) {
+        var result = e
+        offerBetterName(e.title, e.author, quiet, { m ->
+            result = e.copy(title = m.title, author = m.author.ifBlank { e.author }, cover = if (e.cover.isBlank()) m.cover else e.cover)
+            Shelf.update(this, result)
+            rowCache.clear()
+        }) { then(result) }
+    }
+
+    private fun offerCleanupAudio(b: Book, quiet: Boolean = true, then: (Book) -> Unit) {
+        var result = b
+        offerBetterName(b.title, if (b.author == "From TorBox") "" else b.author, quiet, { m ->
+            result = b.copy(title = m.title, author = m.author.ifBlank { b.author })
+            store.addToLibrary(result)
+        }) { then(result) }
+    }
+
+    private fun renameDialog(title: String, author: String, save: (String, String) -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val t = EditText(this).apply {
+            setText(title)
+            hint = "Title"
+        }
+        val a = EditText(this).apply {
+            setText(author)
+            hint = "Author"
+        }
+        box.addView(t)
+        box.addView(a)
+        AlertDialog.Builder(this)
+            .setTitle("Edit name")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val nt = t.text.toString().trim()
+                if (nt.isNotEmpty()) save(nt, a.text.toString().trim())
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- addons ----------
@@ -1103,6 +1253,13 @@ class MainActivity : ComponentActivity() {
             }
             opt("Book details") { push { ebookDetail(e) } }
             if (Shelf.list(this).any { it.id == e.id }) {
+                opt("Fix name and cover") { offerCleanup(e, false) { render() } }
+                opt("Edit name") {
+                    renameDialog(e.title, e.author) { t, a ->
+                        Shelf.update(this, e.copy(title = t, author = a))
+                        render()
+                    }
+                }
                 val local = isLocal(e)
                 opt(if (local) "Delete from this device" else "Remove from Library") {
                     confirmRemove(e.title, local) {
@@ -1124,6 +1281,13 @@ class MainActivity : ComponentActivity() {
             }
             opt("Book details") { push { audioDetail(b) } }
             if (store.library().any { it.id == b.id }) {
+                opt("Fix name") { offerCleanupAudio(b, false) { render() } }
+                opt("Edit name") {
+                    renameDialog(b.title, b.author) { t, a ->
+                        store.addToLibrary(b.copy(title = t, author = a))
+                        render()
+                    }
+                }
                 opt("Remove from Library") {
                     confirmRemove(b.title, false) {
                         store.removeFromLibrary(b.id)
@@ -1153,6 +1317,135 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
+    // ---------- reader menu (shared by both readers) ----------
+
+    private fun applyBrightness(v: Float) {
+        val lp = window.attributes
+        if (lp.screenBrightness == v) return
+        lp.screenBrightness = v
+        window.attributes = lp
+    }
+
+    private class Chrome(val top: LinearLayout, val bottom: LinearLayout, val pageLabel: TextView, val seek: SeekBar, val mark: Button, val buttons: LinearLayout) {
+        fun toggle() {
+            val vis = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            top.visibility = vis
+            bottom.visibility = vis
+        }
+    }
+
+    // Hidden bars that appear when the middle of the page is tapped: back, bookmark, page slider, brightness and settings.
+    private fun readerChrome(frame: FrameLayout, e: Ebook, seekMax: Int): Chrome {
+        val barColor = Color.parseColor("#F21E1E1E")
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(barColor)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            visibility = View.GONE
+        }
+        top.addView(button("‹ Back") { onBackPressedDispatcher.onBackPressed() }, LinearLayout.LayoutParams(dp(88), dp(40)))
+        top.addView(text(e.title, 15f, Color.WHITE, true).apply {
+            maxLines = 1
+            setPadding(dp(10), 0, dp(6), 0)
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val mark = button("Bookmark") {}
+        top.addView(mark, LinearLayout.LayoutParams(dp(124), dp(40)))
+        frame.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
+
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(barColor)
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+            visibility = View.GONE
+        }
+        val pageLabel = text("", 13f, muted).apply { gravity = Gravity.CENTER }
+        bottom.addView(pageLabel, LinearLayout.LayoutParams(MATCH, WRAP))
+        val seek = SeekBar(this).apply { max = maxOf(1, seekMax) }
+        bottom.addView(seek, LinearLayout.LayoutParams(MATCH, dp(36)))
+
+        val bRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        bRow.addView(text("Brightness", 13f, muted), LinearLayout.LayoutParams(dp(80), WRAP))
+        val saved = Shelf.brightness(this)
+        val bSeek = SeekBar(this).apply {
+            max = 100
+            progress = ((if (saved < 0) 0.5f else saved) * 100).toInt()
+        }
+        bRow.addView(bSeek, LinearLayout.LayoutParams(0, dp(36), 1f))
+        val auto = button(if (saved < 0) "Auto ✓" else "Auto") {}
+        bRow.addView(auto, LinearLayout.LayoutParams(dp(86), dp(36)))
+        bSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val v = maxOf(0.02f, progress / 100f)
+                Shelf.setBrightness(this@MainActivity, v)
+                applyBrightness(v)
+                auto.text = "Auto"
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        auto.setOnClickListener {
+            Shelf.setBrightness(this, -1f)
+            applyBrightness(-1f)
+            auto.text = "Auto ✓"
+        }
+        bottom.addView(bRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        bottom.addView(buttons, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+        frame.addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        applyBrightness(saved)
+        return Chrome(top, bottom, pageLabel, seek, mark, buttons)
+    }
+
+    private fun ctlRow(parent: LinearLayout, vararg items: Button) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        items.forEach { row.addView(it, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) }
+        parent.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
+    private fun isMarked(e: Ebook, frac: Float, total: Int): Boolean {
+        val span = maxOf(1, total - 1)
+        return Shelf.bookmarks(this, e.id).any { Math.abs(it * span - frac * span) < 0.5f }
+    }
+
+    private fun toggleMark(e: Ebook, frac: Float, total: Int) {
+        val span = maxOf(1, total - 1)
+        val marks = Shelf.bookmarks(this, e.id)
+        if (isMarked(e, frac, total)) {
+            Shelf.setBookmarks(this, e.id, marks.filter { Math.abs(it * span - frac * span) >= 0.5f })
+            toast("Bookmark removed")
+        } else {
+            Shelf.setBookmarks(this, e.id, marks + frac)
+            toast("Bookmarked")
+        }
+    }
+
+    private fun showBookmarks(e: Ebook, total: Int, changed: () -> Unit, jump: (Float) -> Unit) {
+        val marks = Shelf.bookmarks(this, e.id)
+        if (marks.isEmpty()) {
+            toast("No bookmarks yet. Tap Bookmark at the top to mark a page.")
+            return
+        }
+        val labels = marks.map { if (total > 1) "Page " + (Math.round(it * (total - 1)) + 1) + " of " + total else (it * 100).toInt().toString() + "%" }
+        AlertDialog.Builder(this)
+            .setTitle("Bookmarks")
+            .setItems(labels.toTypedArray()) { _, i -> jump(marks[i]) }
+            .setNeutralButton("Clear all") { _, _ ->
+                Shelf.setBookmarks(this, e.id, emptyList())
+                changed()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     // ---------- PDF and comic pages ----------
 
     private fun isLocal(e: Ebook): Boolean =
@@ -1169,7 +1462,7 @@ class MainActivity : ComponentActivity() {
         openPdf = null
     }
 
-    // One page fills the screen; swipe or tap the edges to snap to the next or previous page.
+    // One page fills the screen; swipe or tap the edges to snap to the next or previous page. Tap the middle for the menu.
     private fun pageBookScreen(e: Ebook): View {
         Shelf.add(this, e)
         val isPdf = e.url.startsWith("pdf:")
@@ -1180,6 +1473,7 @@ class MainActivity : ComponentActivity() {
         val images = if (isPdf) emptyList() else (File(path).listFiles() ?: emptyArray()).filter { it.isFile }.sortedBy { it.name }
         val count = pdf?.pageCount ?: images.size
         if (count == 0) return column().apply { addView(text("This book has no pages", 15f, muted)) }
+        ownBack = true
         val screenW = resources.displayMetrics.widthPixels
         val cache = LruCache<Int, Bitmap>(3)
         val invert = ColorMatrixColorFilter(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
@@ -1206,26 +1500,13 @@ class MainActivity : ComponentActivity() {
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
         frame.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
-        val barColor = Color.parseColor("#EE1E1E1E")
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(barColor)
-            setPadding(dp(16), dp(6), dp(12), dp(6))
-        }
-        val label = text(e.title, 13f, Color.WHITE).apply { maxLines = 1 }
-        top.addView(label, LinearLayout.LayoutParams(0, WRAP, 1f))
-        frame.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(barColor)
-            setPadding(dp(12), dp(6), dp(12), dp(10))
-        }
-        val seek = SeekBar(this).apply { max = maxOf(1, count - 1) }
-        bottom.addView(seek, LinearLayout.LayoutParams(MATCH, dp(40)))
-        frame.addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
-
+        val ui = readerChrome(frame, e, count - 1)
         var page = (Shelf.progress(this, e.id) * (count - 1) + 0.5f).toInt().coerceIn(0, count - 1)
+
+        fun frac(): Float = if (count > 1) page.toFloat() / (count - 1) else 0f
+        fun refreshMark() {
+            ui.mark.text = if (isMarked(e, frac(), count)) "Bookmarked ✓" else "Bookmark"
+        }
 
         fun show(i: Int) {
             page = i.coerceIn(0, count - 1)
@@ -1235,11 +1516,17 @@ class MainActivity : ComponentActivity() {
             } else {
                 iv.load(images[page])
             }
-            label.text = "Page " + (page + 1) + " of " + count + "  ·  " + e.title
-            seek.progress = page
-            Shelf.setProgress(this, e.id, if (count > 1) page.toFloat() / (count - 1) else 0f)
+            ui.pageLabel.text = "Page " + (page + 1) + " of " + count
+            ui.seek.progress = page
+            Shelf.setProgress(this, e.id, frac())
+            refreshMark()
         }
 
+        ui.mark.setOnClickListener {
+            toggleMark(e, frac(), count)
+            refreshMark()
+        }
+        val marksBtn = button("Bookmarks") { showBookmarks(e, count, { refreshMark() }) { f -> show(Math.round(f * (count - 1))) } }
         if (pdf != null) {
             val themeBtn = button(if (dark) "Dark pages" else "Light pages") {}
             themeBtn.setOnClickListener {
@@ -1248,7 +1535,9 @@ class MainActivity : ComponentActivity() {
                 themeBtn.text = if (dark) "Dark pages" else "Light pages"
                 show(page)
             }
-            top.addView(themeBtn, LinearLayout.LayoutParams(dp(130), dp(40)))
+            ctlRow(ui.buttons, themeBtn, marksBtn)
+        } else {
+            ctlRow(ui.buttons, marksBtn)
         }
 
         var downX = 0f
@@ -1264,27 +1553,19 @@ class MainActivity : ComponentActivity() {
                     show(if (dx < 0) page + 1 else page - 1)
                 } else if (Math.abs(dx) < dp(12) && Math.abs(dy) < dp(12)) {
                     val x = ev.x / maxOf(1, iv.width)
-                    if (x < 0.3f) {
-                        show(page - 1)
-                    } else if (x > 0.7f) {
-                        show(page + 1)
-                    } else {
-                        val vis = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                        top.visibility = vis
-                        bottom.visibility = vis
-                    }
+                    if (x < 0.3f) show(page - 1) else if (x > 0.7f) show(page + 1) else ui.toggle()
                 }
             }
             true
         }
 
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        ui.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) label.text = "Page " + (progress + 1) + " of " + count
+                if (fromUser) ui.pageLabel.text = "Page " + (progress + 1) + " of " + count
             }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {
-                show(seek.progress)
+                show(ui.seek.progress)
             }
         })
 
@@ -1303,6 +1584,8 @@ class MainActivity : ComponentActivity() {
             Triple("Sepia", "#F4ECD8", "#3B2F2F"),
             Triple("Light", "#FFFFFF", "#111111")
         )
+        val spacings = listOf(Pair("Tight", "1.35"), Pair("Normal", "1.6"), Pair("Loose", "1.9"))
+        val fonts = listOf(Pair("Serif", "Georgia,serif"), Pair("Sans", "Roboto,Arial,sans-serif"))
         val frame = FrameLayout(this)
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
@@ -1310,50 +1593,26 @@ class MainActivity : ComponentActivity() {
         web.settings.allowFileAccess = true
         web.setBackgroundColor(Color.parseColor(themes[Shelf.theme(this) % themes.size].second))
         frame.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
-
-        val barColor = Color.parseColor("#EE1E1E1E")
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(barColor)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        top.addView(button("Back") { onBackPressedDispatcher.onBackPressed() }, LinearLayout.LayoutParams(dp(80), dp(40)))
-        top.addView(text(e.title, 15f, Color.WHITE, true).apply {
-            maxLines = 1
-            setPadding(dp(12), 0, 0, 0)
-        }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        frame.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
-
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(barColor)
-            setPadding(dp(12), dp(8), dp(12), dp(12))
-        }
-        val pageLabel = text("Loading…", 13f, muted).apply { gravity = Gravity.CENTER }
-        bottom.addView(pageLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-        val seek = SeekBar(this).apply { max = 1000 }
-        bottom.addView(seek, LinearLayout.LayoutParams(MATCH, dp(40)))
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        bottom.addView(controls, LinearLayout.LayoutParams(MATCH, WRAP))
-        frame.addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        val ui = readerChrome(frame, e, 1000)
+        ui.pageLabel.text = "Loading…"
 
         var total = 1
+        var current = 0
         var dragging = false
+
+        fun frac(): Float = if (total > 1) current.toFloat() / (total - 1) else 0f
+        fun refreshMark() {
+            ui.mark.text = if (isMarked(e, frac(), total)) "Bookmarked ✓" else "Bookmark"
+        }
 
         fun restyle() {
             val t = themes[Shelf.theme(this) % themes.size]
             web.setBackgroundColor(Color.parseColor(t.second))
-            val js = "window.bwSetup && window.bwSetup(" + Shelf.fontSize(this) + ",'" + t.second + "','" + t.third + "'," + Shelf.progress(this, e.id) + ")"
+            val js = "window.bwSetup && window.bwSetup(" + Shelf.fontSize(this) + ",'" + t.second + "','" + t.third + "'," +
+                Shelf.progress(this, e.id) + "," + spacings[Shelf.spacing(this) % spacings.size].second + ",'" + fonts[Shelf.font(this) % fonts.size].second + "')"
             web.evaluateJavascript(js, null)
         }
 
-        fun addCtl(v: View, width: Int) {
-            controls.addView(v, LinearLayout.LayoutParams(dp(width), dp(44)).apply { setMargins(dp(4), 0, dp(4), 0) })
-        }
         val themeBtn = button(themes[Shelf.theme(this) % themes.size].first) {}
         themeBtn.setOnClickListener {
             val next = (Shelf.theme(this) + 1) % themes.size
@@ -1361,26 +1620,52 @@ class MainActivity : ComponentActivity() {
             themeBtn.text = themes[next].first
             restyle()
         }
-        addCtl(button("A-") {
-            Shelf.setFontSize(this, maxOf(12, Shelf.fontSize(this) - 2))
+        val fontBtn = button(fonts[Shelf.font(this) % fonts.size].first) {}
+        fontBtn.setOnClickListener {
+            val next = (Shelf.font(this) + 1) % fonts.size
+            Shelf.setFont(this, next)
+            fontBtn.text = fonts[next].first
             restyle()
-        }, 64)
-        addCtl(button("A+") {
-            Shelf.setFontSize(this, minOf(36, Shelf.fontSize(this) + 2))
+        }
+        val spaceBtn = button("Spacing: " + spacings[Shelf.spacing(this) % spacings.size].first) {}
+        spaceBtn.setOnClickListener {
+            val next = (Shelf.spacing(this) + 1) % spacings.size
+            Shelf.setSpacing(this, next)
+            spaceBtn.text = "Spacing: " + spacings[next].first
             restyle()
-        }, 64)
-        addCtl(themeBtn, 100)
+        }
+        ctlRow(ui.buttons,
+            button("A-") {
+                Shelf.setFontSize(this, maxOf(12, Shelf.fontSize(this) - 2))
+                restyle()
+            },
+            button("A+") {
+                Shelf.setFontSize(this, minOf(36, Shelf.fontSize(this) + 2))
+                restyle()
+            },
+            themeBtn,
+            fontBtn
+        )
+        ctlRow(ui.buttons, spaceBtn, button("Bookmarks") {
+            showBookmarks(e, total, { refreshMark() }) { f ->
+                web.evaluateJavascript("window.bwGo && window.bwGo(" + Math.round(f * (total - 1)) + ")", null)
+            }
+        })
+        ui.mark.setOnClickListener {
+            toggleMark(e, frac(), total)
+            refreshMark()
+        }
 
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        ui.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser && total > 1) pageLabel.text = "Page " + (progress * (total - 1) / 1000 + 1) + " of " + total
+                if (fromUser && total > 1) ui.pageLabel.text = "Page " + (progress * (total - 1) / 1000 + 1) + " of " + total
             }
             override fun onStartTrackingTouch(s: SeekBar?) {
                 dragging = true
             }
             override fun onStopTrackingTouch(s: SeekBar?) {
                 dragging = false
-                val p = if (total > 1) seek.progress * (total - 1) / 1000 else 0
+                val p = if (total > 1) ui.seek.progress * (total - 1) / 1000 else 0
                 web.evaluateJavascript("window.bwGo && window.bwGo(" + p + ")", null)
             }
         })
@@ -1390,19 +1675,17 @@ class MainActivity : ComponentActivity() {
             fun onPage(p: Int, t: Int) {
                 runOnUiThread {
                     total = t
-                    pageLabel.text = "Page " + (p + 1) + " of " + t
-                    if (!dragging) seek.progress = if (t > 1) p * 1000 / (t - 1) else 0
-                    Shelf.setProgress(this@MainActivity, e.id, if (t > 1) p.toFloat() / (t - 1) else 0f)
+                    current = p
+                    ui.pageLabel.text = "Page " + (p + 1) + " of " + t
+                    if (!dragging) ui.seek.progress = if (t > 1) p * 1000 / (t - 1) else 0
+                    Shelf.setProgress(this@MainActivity, e.id, frac())
+                    refreshMark()
                 }
             }
 
             @JavascriptInterface
             fun toggle() {
-                runOnUiThread {
-                    val vis = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                    top.visibility = vis
-                    bottom.visibility = vis
-                }
+                runOnUiThread { ui.toggle() }
             }
         }, "BW")
 

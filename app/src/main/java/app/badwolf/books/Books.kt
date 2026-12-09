@@ -80,6 +80,10 @@ const val READER_JS = """
 (function(){
   if (window.bwReady) return;
   window.bwReady = true;
+  var vm = document.querySelector('meta[name=viewport]') || document.createElement('meta');
+  vm.name = 'viewport';
+  vm.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no';
+  document.head.appendChild(vm);
   ['pg-header', 'pg-footer'].forEach(function(id){ var x = document.getElementById(id); if (x) x.remove(); });
   var bw = document.createElement('div');
   bw.id = 'bw';

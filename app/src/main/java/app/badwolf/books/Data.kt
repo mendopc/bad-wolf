@@ -99,6 +99,18 @@ object Net {
         }
     }
 
+    // For big files: no overall time limit, streamed straight to disk.
+    private val downloader: OkHttpClient by lazy { http.newBuilder().callTimeout(0, TimeUnit.SECONDS).build() }
+
+    suspend fun download(url: String, out: File) = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).header("User-Agent", "BadWolf/0.1").build()
+        downloader.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP " + r.code)
+            val body = r.body ?: throw IOException("Empty download")
+            out.outputStream().use { body.byteStream().copyTo(it) }
+        }
+    }
+
     suspend fun bytes(url: String): ByteArray = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(url).header("User-Agent", "BadWolf/0.1").build()
         http.newCall(req).execute().use { r ->

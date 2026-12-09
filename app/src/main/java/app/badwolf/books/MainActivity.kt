@@ -17,6 +17,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -91,7 +94,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(8), dp(8), dp(8), dp(4))
         }
-        listOf("Search", "Library", "Settings").forEachIndexed { i, name ->
+        listOf("Listen", "Read", "Library", "Settings").forEachIndexed { i, name ->
             val b = Button(this).apply {
                 text = name
                 isAllCaps = false
@@ -138,7 +141,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
-        selectTab(if (store.library().isEmpty()) 0 else 1)
+        selectTab(if (store.library().isEmpty() && Shelf.list(this).isEmpty()) 0 else 2)
     }
 
     override fun onStart() {
@@ -172,7 +175,8 @@ class MainActivity : ComponentActivity() {
         }
         val screen: () -> View = when (i) {
             0 -> { { searchScreen() } }
-            1 -> { { libraryScreen() } }
+            1 -> { { readSearchScreen() } }
+            2 -> { { libraryScreen() } }
             else -> { { settingsScreen() } }
         }
         stack.clear()
@@ -257,17 +261,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun libraryScreen(): View {
-        val books = store.library()
-        if (books.isEmpty()) {
+        val ebooks = Shelf.list(this)
+        val audio = store.library()
+        if (ebooks.isEmpty() && audio.isEmpty()) {
             val col = column()
             col.addView(text("Nothing here yet.", 18f, Color.WHITE, true))
-            col.addView(text("Find a book in Search and press play. It will show up here with your place saved.", 15f, muted).apply { setPadding(0, dp(8), 0, 0) })
+            col.addView(text("Find an audiobook in Listen or an ebook in Read. They will show up here with your place saved.", 15f, muted).apply { setPadding(0, dp(8), 0, 0) })
             return col
         }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(text("Continue listening", 20f, Color.WHITE, true).apply { setPadding(dp(16), dp(8), dp(16), dp(8)) })
-        col.addView(bookList(books, { b -> progressLabel(b) }) { openBook(it) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        return col
+        val rows = ArrayList<Row>()
+        if (ebooks.isNotEmpty()) {
+            rows.add(Row("Continue reading", "", null, null))
+            ebooks.forEach { e ->
+                val pct = (Shelf.progress(this, e.id) * 100).toInt()
+                rows.add(Row(e.title, pct.toString() + "% read  ·  " + e.author, e.cover) { openReader(e) })
+            }
+        }
+        if (audio.isNotEmpty()) {
+            rows.add(Row("Continue listening", "", null, null))
+            audio.forEach { b -> rows.add(Row(b.title, progressLabel(b), b.cover) { openBook(b) }) }
+        }
+        return rowList(rows)
     }
 
     private fun settingsScreen(): View {
@@ -466,6 +480,235 @@ class MainActivity : ComponentActivity() {
             }
         }
         return scroll(col)
+    }
+
+    // ---------- reading ----------
+
+    private class Row(val title: String, val subtitle: String, val cover: String?, val onClick: (() -> Unit)?)
+
+    private var lastReadQuery = ""
+    private var lastReadResults: List<Ebook>? = null
+
+    private fun rowList(rows: List<Row>): ListView {
+        val lv = ListView(this)
+        lv.divider = null
+        lv.adapter = object : BaseAdapter() {
+            override fun getCount(): Int = rows.size
+            override fun getItem(position: Int): Any = rows[position]
+            override fun getItemId(position: Int): Long = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val r = rows[position]
+                if (r.onClick == null) {
+                    return text(r.title, 20f, Color.WHITE, true).apply { setPadding(dp(16), dp(16), dp(16), dp(6)) }
+                }
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(8), dp(16), dp(8))
+                }
+                val img = ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(card)
+                }
+                if (!r.cover.isNullOrBlank()) img.load(r.cover)
+                row.addView(img, LinearLayout.LayoutParams(dp(56), dp(80)))
+                val col = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, 0, 0)
+                }
+                col.addView(text(r.title, 16f, Color.WHITE, true).apply { maxLines = 2 })
+                col.addView(text(r.subtitle, 13f, muted).apply { maxLines = 2 })
+                row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+                return row
+            }
+        }
+        lv.setOnItemClickListener { _, _, position, _ -> rows[position].onClick?.invoke() }
+        return lv
+    }
+
+    private fun readSearchScreen(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val input = EditText(this).apply {
+            hint = "Search free ebooks"
+            setText(lastReadQuery)
+            setTextColor(Color.WHITE)
+            setHintTextColor(muted)
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+        }
+        bar.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val status = text("", 13f, muted).apply { setPadding(dp(16), 0, dp(16), dp(4)) }
+        val listHolder = FrameLayout(this)
+
+        fun show(books: List<Ebook>) {
+            listHolder.removeAllViews()
+            listHolder.addView(rowList(books.map { e -> Row(e.title, e.author, e.cover) { openReader(e) } }))
+        }
+
+        fun label(count: Int): String =
+            if (lastReadQuery.isBlank()) "Most popular on Project Gutenberg" else count.toString() + " results"
+
+        fun doSearch() {
+            lastReadQuery = input.text.toString()
+            status.text = "Searching…"
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+            lifecycleScope.launch {
+                try {
+                    val r = Gutenberg.search(lastReadQuery)
+                    lastReadResults = r
+                    status.text = label(r.size)
+                    show(r)
+                } catch (e: Exception) {
+                    status.text = "Search failed: " + e.message
+                }
+            }
+        }
+
+        bar.addView(button("Go", true) { doSearch() }, LinearLayout.LayoutParams(dp(64), dp(44)).apply { setMargins(dp(8), 0, 0, 0) })
+        input.setOnEditorActionListener { _, _, _ ->
+            doSearch()
+            true
+        }
+        col.addView(bar)
+        col.addView(status)
+        col.addView(listHolder, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        val cached = lastReadResults
+        if (cached != null) {
+            status.text = label(cached.size)
+            show(cached)
+        } else {
+            doSearch()
+        }
+        return col
+    }
+
+    private fun openReader(e: Ebook) {
+        push { readerScreen(e) }
+    }
+
+    private fun readerScreen(e: Ebook): View {
+        Shelf.add(this, e)
+        val themes = listOf(
+            Triple("Dark", "#121212", "#E6E6E6"),
+            Triple("Sepia", "#F4ECD8", "#3B2F2F"),
+            Triple("Light", "#FFFFFF", "#111111")
+        )
+        val frame = FrameLayout(this)
+        val web = WebView(this)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.setBackgroundColor(Color.parseColor(themes[Shelf.theme(this) % themes.size].second))
+        frame.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        val barColor = Color.parseColor("#EE1E1E1E")
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(barColor)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        top.addView(button("Back") { onBackPressedDispatcher.onBackPressed() }, LinearLayout.LayoutParams(dp(80), dp(40)))
+        top.addView(text(e.title, 15f, Color.WHITE, true).apply {
+            maxLines = 1
+            setPadding(dp(12), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        frame.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
+
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(barColor)
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+        }
+        val pageLabel = text("Loading…", 13f, muted).apply { gravity = Gravity.CENTER }
+        bottom.addView(pageLabel, LinearLayout.LayoutParams(MATCH, WRAP))
+        val seek = SeekBar(this).apply { max = 1000 }
+        bottom.addView(seek, LinearLayout.LayoutParams(MATCH, dp(40)))
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        bottom.addView(controls, LinearLayout.LayoutParams(MATCH, WRAP))
+        frame.addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+
+        var total = 1
+        var dragging = false
+
+        fun restyle() {
+            val t = themes[Shelf.theme(this) % themes.size]
+            web.setBackgroundColor(Color.parseColor(t.second))
+            val js = "window.bwSetup && window.bwSetup(" + Shelf.fontSize(this) + ",'" + t.second + "','" + t.third + "'," + Shelf.progress(this, e.id) + ")"
+            web.evaluateJavascript(js, null)
+        }
+
+        fun addCtl(v: View, width: Int) {
+            controls.addView(v, LinearLayout.LayoutParams(dp(width), dp(44)).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        val themeBtn = button(themes[Shelf.theme(this) % themes.size].first) {}
+        themeBtn.setOnClickListener {
+            val next = (Shelf.theme(this) + 1) % themes.size
+            Shelf.setTheme(this, next)
+            themeBtn.text = themes[next].first
+            restyle()
+        }
+        addCtl(button("A-") {
+            Shelf.setFontSize(this, maxOf(12, Shelf.fontSize(this) - 2))
+            restyle()
+        }, 64)
+        addCtl(button("A+") {
+            Shelf.setFontSize(this, minOf(36, Shelf.fontSize(this) + 2))
+            restyle()
+        }, 64)
+        addCtl(themeBtn, 100)
+
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && total > 1) pageLabel.text = "Page " + (progress * (total - 1) / 1000 + 1) + " of " + total
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {
+                dragging = true
+            }
+            override fun onStopTrackingTouch(s: SeekBar?) {
+                dragging = false
+                val p = if (total > 1) seek.progress * (total - 1) / 1000 else 0
+                web.evaluateJavascript("window.bwGo && window.bwGo(" + p + ")", null)
+            }
+        })
+
+        web.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onPage(p: Int, t: Int) {
+                runOnUiThread {
+                    total = t
+                    pageLabel.text = "Page " + (p + 1) + " of " + t
+                    if (!dragging) seek.progress = if (t > 1) p * 1000 / (t - 1) else 0
+                    Shelf.setProgress(this@MainActivity, e.id, if (t > 1) p.toFloat() / (t - 1) else 0f)
+                }
+            }
+
+            @JavascriptInterface
+            fun toggle() {
+                runOnUiThread {
+                    val vis = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    top.visibility = vis
+                    bottom.visibility = vis
+                }
+            }
+        }, "BW")
+
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                view?.evaluateJavascript(READER_JS, null)
+                restyle()
+            }
+        }
+        web.loadUrl(e.url)
+        return frame
     }
 
     // ---------- playback ----------

@@ -225,7 +225,11 @@ const val READER_JS = """
   document.body.appendChild(bw);
   var st = document.createElement('style');
   document.head.appendChild(st);
-  var page = 0, total = 1, period = 1, moved = false, sx = 0, sy = 0;
+  var page = 0, total = 1, period = 1, moved = false, sx = 0, sy = 0, st = 0, dragging = false;
+  function setX(x, anim) {
+    bw.style.transition = anim ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none';
+    bw.style.transform = 'translateX(' + x + 'px)';
+  }
   function pw() { return Math.floor(window.innerWidth); }
   function layout() {
     var sw = bw.scrollWidth + 44;
@@ -235,7 +239,7 @@ const val READER_JS = """
   function show() {
     if (page > total - 1) page = total - 1;
     if (page < 0) page = 0;
-    bw.style.transform = 'translateX(' + (-page * period) + 'px)';
+    setX(-page * period, true);
     BW.onPage(page, total);
   }
   function relayout() { var f = total > 1 ? page / (total - 1) : 0; layout(); page = Math.round(f * (total - 1)); show(); }
@@ -253,17 +257,37 @@ const val READER_JS = """
   };
   document.querySelectorAll('img').forEach(function(i) { i.addEventListener('load', relayout); });
   window.addEventListener('resize', relayout);
-  document.addEventListener('touchstart', function(e) { sx = e.touches[0].clientX; sy = e.touches[0].clientY; moved = false; }, {passive: true});
-  document.addEventListener('touchend', function(e) {
-    var dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { moved = true; window.bwStep(dx < 0 ? 1 : -1); }
+  // Pages follow the finger, then snap to the next or previous page.
+  document.addEventListener('touchstart', function(e) {
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); moved = false; dragging = false;
   }, {passive: true});
+  document.addEventListener('touchmove', function(e) {
+    var dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+    if (!dragging && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) dragging = true;
+    if (!dragging) return;
+    e.preventDefault();
+    var d = dx;
+    if ((page == 0 && d > 0) || (page == total - 1 && d < 0)) d = d / 3;
+    setX(-page * period + d, false);
+  }, {passive: false});
+  document.addEventListener('touchend', function(e) {
+    if (!dragging) return;
+    dragging = false;
+    moved = true;
+    var dx = e.changedTouches[0].clientX - sx;
+    var v = dx / Math.max(1, Date.now() - st);
+    var w = pw();
+    if (dx < -w * 0.2 || v < -0.4) page += 1;
+    else if (dx > w * 0.2 || v > 0.4) page -= 1;
+    show();
+  }, {passive: true});
+  // Tap the right side for the next page, the left side to go back, the top or middle for the menu.
   document.addEventListener('click', function(e) {
     e.preventDefault();
     e.stopPropagation();
     if (moved) { moved = false; return; }
-    var x = e.clientX / window.innerWidth;
-    if (x < 0.3) window.bwStep(-1); else if (x > 0.7) window.bwStep(1); else BW.toggle();
+    var x = e.clientX / window.innerWidth, y = e.clientY / window.innerHeight;
+    BW.tap(y < 0.18 ? 'menu' : x < 0.35 ? 'prev' : x > 0.65 ? 'next' : 'menu');
   }, true);
 })();
 """

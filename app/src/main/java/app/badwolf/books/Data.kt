@@ -1,0 +1,249 @@
+package app.badwolf.books
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class Book(val id: String, val title: String, val author: String) {
+    val cover: String get() = "https://archive.org/services/img/" + id
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("author", author)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Book(o.getString("id"), o.optString("title"), o.optString("author"))
+    }
+}
+
+data class Chapter(val title: String, val url: String)
+
+data class Progress(val chapter: Int, val positionMs: Long)
+
+class Store(context: Context) {
+    private val prefs = context.getSharedPreferences("badwolf", Context.MODE_PRIVATE)
+
+    var apiKey: String
+        get() = prefs.getString("api_key", "") ?: ""
+        set(value) { prefs.edit().putString("api_key", value.trim()).apply() }
+
+    var useTorBox: Boolean
+        get() = prefs.getBoolean("use_torbox", true)
+        set(value) { prefs.edit().putBoolean("use_torbox", value).apply() }
+
+    var speed: Float
+        get() = prefs.getFloat("speed", 1f)
+        set(value) { prefs.edit().putFloat("speed", value).apply() }
+
+    fun library(): List<Book> {
+        val arr = JSONArray(prefs.getString("library", "[]") ?: "[]")
+        return (0 until arr.length()).map { Book.fromJson(arr.getJSONObject(it)) }
+    }
+
+    fun addToLibrary(book: Book) {
+        val list = listOf(book) + library().filter { it.id != book.id }
+        val arr = JSONArray()
+        list.take(200).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("library", arr.toString()).apply()
+    }
+
+    fun progress(bookId: String): Progress? {
+        val s = prefs.getString("prog_" + bookId, null) ?: return null
+        val parts = s.split("|")
+        val chapter = parts[0].toIntOrNull() ?: return null
+        return Progress(chapter, parts.getOrNull(1)?.toLongOrNull() ?: 0L)
+    }
+
+    fun saveProgress(bookId: String, chapter: Int, positionMs: Long) {
+        prefs.edit().putString("prog_" + bookId, chapter.toString() + "|" + positionMs).apply()
+    }
+
+    fun chapterCount(bookId: String): Int = prefs.getInt("count_" + bookId, 0)
+
+    fun setChapterCount(bookId: String, count: Int) {
+        prefs.edit().putInt("count_" + bookId, count).apply()
+    }
+
+    fun torrentId(bookId: String): Int? = prefs.getInt("tid_" + bookId, -1).takeIf { it >= 0 }
+
+    fun setTorrentId(bookId: String, id: Int) {
+        prefs.edit().putInt("tid_" + bookId, id).apply()
+    }
+}
+
+object Net {
+    val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    suspend fun text(url: String, auth: String? = null): String = withContext(Dispatchers.IO) {
+        val b = Request.Builder().url(url).header("User-Agent", "BadWolf/0.1")
+        if (auth != null) b.header("Authorization", "Bearer " + auth)
+        http.newCall(b.build()).execute().use { r ->
+            val body = r.body?.string() ?: ""
+            if (!r.isSuccessful) throw IOException("HTTP " + r.code + ": " + body.take(200))
+            body
+        }
+    }
+
+    suspend fun bytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).header("User-Agent", "BadWolf/0.1").build()
+        http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP " + r.code)
+            r.body?.bytes() ?: ByteArray(0)
+        }
+    }
+}
+
+object Archive {
+    data class AudioFile(val name: String, val title: String)
+
+    suspend fun search(query: String): List<Book> {
+        val words = query.filter { it.isLetterOrDigit() || it == ' ' }.trim()
+        val q = if (words.isEmpty()) "collection:librivoxaudio"
+        else "collection:librivoxaudio AND (title:(" + words + ") OR creator:(" + words + "))"
+        val url = "https://archive.org/advancedsearch.php".toHttpUrl().newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("fl[]", "identifier")
+            .addQueryParameter("fl[]", "title")
+            .addQueryParameter("fl[]", "creator")
+            .addQueryParameter("sort[]", "downloads desc")
+            .addQueryParameter("rows", "60")
+            .addQueryParameter("output", "json")
+            .build().toString()
+        val docs = JSONObject(Net.text(url)).getJSONObject("response").getJSONArray("docs")
+        return (0 until docs.length()).map { i ->
+            val d = docs.getJSONObject(i)
+            Book(d.getString("identifier"), str(d.opt("title")), str(d.opt("creator")))
+        }
+    }
+
+    private fun str(v: Any?): String = when (v) {
+        null -> ""
+        is JSONArray -> if (v.length() > 0) v.optString(0) else ""
+        else -> v.toString()
+    }
+
+    suspend fun audioFiles(id: String): List<AudioFile> {
+        val meta = JSONObject(Net.text("https://archive.org/metadata/" + id))
+        val files = meta.optJSONArray("files") ?: JSONArray()
+        val all = (0 until files.length()).map { files.getJSONObject(it) }
+        val mp3 = all.filter { it.optString("name").lowercase().endsWith(".mp3") }
+        val low = mp3.filter { it.optString("format") == "64Kbps MP3" }
+        val pick = if (low.isNotEmpty()) low else mp3
+        return pick.map { f ->
+            val name = f.getString("name")
+            val title = f.optString("title").ifBlank { name.substringAfterLast('/').removeSuffix(".mp3") }
+            AudioFile(name, title)
+        }.sortedBy { it.name }
+    }
+
+    fun directUrl(id: String, name: String): String {
+        val b = "https://archive.org/download".toHttpUrl().newBuilder().addPathSegment(id)
+        name.split("/").forEach { b.addPathSegment(it) }
+        return b.build().toString()
+    }
+
+    fun torrentUrl(id: String): String = "https://archive.org/download/" + id + "/" + id + "_archive.torrent"
+}
+
+object TorBox {
+    private const val BASE = "https://api.torbox.app/v1/api"
+
+    class Status(val ready: Boolean, val progress: Double, val files: Map<String, Int>)
+
+    suspend fun add(key: String, torrent: ByteArray, name: String): Int = withContext(Dispatchers.IO) {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", name + ".torrent", torrent.toRequestBody("application/x-bittorrent".toMediaType()))
+            .addFormDataPart("name", name)
+            .build()
+        val req = Request.Builder().url(BASE + "/torrents/createtorrent")
+            .header("Authorization", "Bearer " + key)
+            .post(body)
+            .build()
+        Net.http.newCall(req).execute().use { r ->
+            val s = r.body?.string() ?: ""
+            val j = try { JSONObject(s) } catch (e: Exception) { throw IOException("TorBox HTTP " + r.code) }
+            if (!j.optBoolean("success")) throw IOException(j.optString("detail", "TorBox refused the torrent"))
+            j.getJSONObject("data").getInt("torrent_id")
+        }
+    }
+
+    suspend fun status(key: String, torrentId: Int): Status {
+        val j = JSONObject(Net.text(BASE + "/torrents/mylist?bypass_cache=true&id=" + torrentId, key))
+        if (!j.optBoolean("success")) throw IOException(j.optString("detail", "TorBox error"))
+        val d = j.optJSONObject("data") ?: j.optJSONArray("data")?.optJSONObject(0)
+            ?: throw IOException("Torrent not found on TorBox")
+        val files = HashMap<String, Int>()
+        val arr = d.optJSONArray("files") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val f = arr.getJSONObject(i)
+            val short = f.optString("short_name").ifBlank { f.optString("name").substringAfterLast('/') }
+            files[short] = f.getInt("id")
+        }
+        val ready = d.optBoolean("download_finished") || d.optBoolean("download_present")
+        return Status(ready, d.optDouble("progress", 0.0), files)
+    }
+
+    fun streamUrl(key: String, torrentId: Int, fileId: Int): String =
+        BASE + "/torrents/requestdl?token=" + key + "&torrent_id=" + torrentId + "&file_id=" + fileId + "&redirect=true"
+}
+
+class Resolver(private val store: Store) {
+    suspend fun chapters(book: Book, onStatus: (String) -> Unit): List<Chapter> {
+        onStatus("Loading chapters…")
+        val files = Archive.audioFiles(book.id)
+        if (files.isEmpty()) throw IOException("No audio files found for this book")
+        val direct = files.map { Chapter(it.title, Archive.directUrl(book.id, it.name)) }
+        val key = store.apiKey
+        if (!store.useTorBox || key.isBlank()) {
+            onStatus("Streaming from the Internet Archive")
+            return direct
+        }
+        return try {
+            var tid = store.torrentId(book.id)
+            var status: TorBox.Status? = null
+            if (tid != null) status = try { TorBox.status(key, tid) } catch (e: Exception) { null }
+            if (status == null) {
+                onStatus("Sending to TorBox…")
+                val torrent = Net.bytes(Archive.torrentUrl(book.id))
+                val newId = TorBox.add(key, torrent, book.id)
+                store.setTorrentId(book.id, newId)
+                tid = newId
+            }
+            val id: Int = tid ?: throw IOException("No TorBox id")
+            var waited = 0
+            var s: TorBox.Status = TorBox.status(key, id)
+            while (!s.ready && waited < 45) {
+                onStatus("TorBox is fetching it… " + (s.progress * 100).toInt() + "%")
+                delay(3000)
+                waited += 3
+                s = TorBox.status(key, id)
+            }
+            if (!s.ready) {
+                onStatus("TorBox is still downloading, so streaming from the Internet Archive for now")
+                direct
+            } else {
+                onStatus("Streaming through TorBox")
+                files.mapIndexed { i, f ->
+                    val fid = s.files[f.name.substringAfterLast('/')]
+                    if (fid != null) Chapter(f.title, TorBox.streamUrl(key, id, fid)) else direct[i]
+                }
+            }
+        } catch (e: Exception) {
+            onStatus("TorBox problem (" + (e.message ?: "unknown") + "), streaming from the Internet Archive")
+            direct
+        }
+    }
+}

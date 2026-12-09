@@ -464,7 +464,8 @@ class _HomeScreenState extends State<HomeScreen> {
       height: 110,
       child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(8, 12, 8, 0), children: [
         _tile('On this device', '${ebooks.where((e) => e.isLocal).length}', 'ebooks', C.accent),
-        _tile('Reading', '${started.length - finished}', '$finished finished', C.blue),
+        _tile('Reading', '${started.length - finished}', 'in progress', C.blue),
+        _tile('Books finished', '$finished', finished == 1 ? 'book read' : 'books read', const Color(0xFF2DD4BF)),
         _tile('Audiobooks', '${audio.length}', '${audio.where((b) => Store.audioProgress(b.id) != null).length} started', C.amber),
         _tile('Bookmarks', '$marks', 'saved pages', C.purple),
         if (tb != null)

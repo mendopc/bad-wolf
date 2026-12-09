@@ -224,6 +224,7 @@ class MainActivity : ComponentActivity() {
         }
         val cont = Shelf.list(this).take(8).map { itemOf(it) } + store.library().take(8).map { itemOf(it) }
         if (cont.isNotEmpty()) addRow(col, "Continue", cont)
+        if (store.apiKey.isNotBlank()) addAsyncRow(col, "In your TorBox", "t:")
         val lastEbook = Shelf.list(this).firstOrNull { it.author.isNotBlank() }
         val specs = ArrayList<Pair<String, String>>()
         specs.add(Pair("Top audiobooks", "a:"))
@@ -246,6 +247,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun fetchRow(spec: String): List<Item> {
+        if (spec == "t:") {
+            val files = TorBoxLibrary.files(store.apiKey, true)
+            val items = ArrayList<Item>()
+            files.filter { it.name.lowercase().endsWith(".epub") }.forEach { f ->
+                val t = f.name.substringBeforeLast('.')
+                items.add(Item(t, "In your TorBox", "", null, null, AddonItem("torbox", "tbx:" + f.kind + ":" + f.downloadId + ":" + f.fileId, "ebook", t, "In your TorBox", "")))
+            }
+            files.filter { isAudio(it.name) }.groupBy { it.kind + ":" + it.downloadId }.forEach { (k, fs) ->
+                val t = fs[0].downloadName
+                items.add(Item(t, "In your TorBox", "", null, null, AddonItem("torbox", "tbx:" + k, "audiobook", t, "In your TorBox", "")))
+            }
+            return items
+        }
         if (spec.startsWith("x:")) {
             val addonId = spec.removePrefix("x:").substringBefore("")
             val catId = spec.substringAfter("")
@@ -776,19 +790,26 @@ class MainActivity : ComponentActivity() {
         val col = column()
         val ad = Addons.find(this, x.addonId)
         val kind = if (x.type == "audiobook") "Audiobook" else "Ebook"
-        detailHeader(col, x.cover, x.title, x.author, kind + "  ·  " + (ad?.name ?: "Addon"))
+        detailHeader(col, x.cover, x.title, x.author, kind + "  ·  " + (ad?.name ?: if (x.addonId == "torbox") "Your TorBox" else "Addon"))
         loadSources(col, x.type, x.id, x.title, x.author, x.cover)
         return scroll(col)
     }
 
     private fun loadSources(box: LinearLayout, type: String, id: String, title: String, author: String, cover: String) {
         val addons = Addons.list(this).filter { it.sources }
-        if (addons.isEmpty()) return
+        val useTb = store.apiKey.isNotBlank()
+        if (addons.isEmpty() && !useTb) return
         box.addView(text("From your addons", 18f, Color.WHITE, true).apply { setPadding(0, dp(20), 0, dp(4)) })
         val status = text("Checking your addons…", 13f, muted)
         box.addView(status)
         lifecycleScope.launch {
             var count = 0
+            if (useTb) {
+                for (src in torboxSources(type, id, title)) {
+                    box.addView(sourceButton(tbAddon, src, id, title, author, cover), full(8))
+                    count++
+                }
+            }
             for (ad in addons) {
                 val list = runCatching { Addons.sources(ad, type, id, title, author) }.getOrDefault(emptyList())
                 for (src in list) {
@@ -798,6 +819,39 @@ class MainActivity : ComponentActivity() {
             }
             status.text = if (count == 0) "No extra sources found" else count.toString() + " sources"
         }
+    }
+
+    private val tbAddon = Addon("", "torbox", "Your TorBox", "", emptyList(), false, true)
+
+    // Finds copies of a book that are already in the user's own TorBox account.
+    private suspend fun torboxSources(type: String, id: String, title: String): List<Source> {
+        val key = store.apiKey
+        val files = runCatching { TorBoxLibrary.files(key) }.getOrDefault(emptyList())
+        val out = ArrayList<Source>()
+        if (id.startsWith("tbx:")) {
+            val parts = id.removePrefix("tbx:").split(":")
+            if (parts.size == 3) {
+                files.filter { it.kind == parts[0] && it.downloadId.toString() == parts[1] && it.fileId.toString() == parts[2] }
+                    .forEach { out.add(Source("Your TorBox: " + it.name, "epub", TorBoxLibrary.url(key, it), emptyList())) }
+            } else if (parts.size == 2) {
+                val fs = files.filter { it.kind == parts[0] && it.downloadId.toString() == parts[1] && isAudio(it.name) }.sortedBy { it.name }
+                if (fs.isNotEmpty()) {
+                    out.add(Source("Your TorBox: " + fs[0].downloadName, "audio", "", fs.map { Chapter(it.name.substringBeforeLast('.'), TorBoxLibrary.url(key, it)) }))
+                }
+            }
+            return out
+        }
+        if (type == "ebook") {
+            files.filter { it.name.lowercase().endsWith(".epub") && (TorBoxLibrary.matches(title, it.name) || TorBoxLibrary.matches(title, it.downloadName)) }
+                .forEach { out.add(Source("Your TorBox: " + it.name, "epub", TorBoxLibrary.url(key, it), emptyList())) }
+        } else {
+            files.filter { isAudio(it.name) && TorBoxLibrary.matches(title, it.downloadName) }
+                .groupBy { it.kind + ":" + it.downloadId }.values.forEach { fs ->
+                    val sorted = fs.sortedBy { it.name }
+                    out.add(Source("Your TorBox: " + sorted[0].downloadName, "audio", "", sorted.map { Chapter(it.name.substringBeforeLast('.'), TorBoxLibrary.url(key, it)) }))
+                }
+        }
+        return out
     }
 
     private fun onlineId(url: String): Int = (url.hashCode() and 0x3fffffff) + 1000000000

@@ -288,6 +288,55 @@ bool isAudio(String name) {
   return ['.mp3', '.m4a', '.m4b', '.ogg', '.opus', '.flac', '.aac', '.wav'].any(n.endsWith);
 }
 
+// ---------- Open Library: the book catalog for Home (like Cinemeta for films) ----------
+// Catalog only: titles, authors, covers and descriptions. Copies come from the user's TorBox and the free libraries.
+
+class OL {
+  static int _id(String key) => 1000000000 + (int.tryParse(RegExp(r'\d+').firstMatch(key)?.group(0) ?? '') ?? key.length);
+
+  static String coverUrl(int id) => 'https://covers.openlibrary.org/b/id/$id-L.jpg';
+
+  static Ebook? _work(Map<String, dynamic> w) {
+    final key = (w['key'] ?? '') as String;
+    final cover = (w['cover_i'] ?? w['cover_id'] ?? 0) as int;
+    final title = (w['title'] ?? '') as String;
+    if (key.isEmpty || title.isEmpty || cover <= 0) return null;
+    var author = '';
+    final an = w['author_name'];
+    if (an is List && an.isNotEmpty) author = an.first.toString();
+    final au = w['authors'];
+    if (author.isEmpty && au is List && au.isNotEmpty) author = (au.first['name'] ?? '').toString();
+    return Ebook(_id(key), title, author, coverUrl(cover), 'ol:$key');
+  }
+
+  static Future<List<Ebook>> _list(String url) async {
+    final j = jsonDecode(await Net.text(url)) as Map<String, dynamic>;
+    final works = ((j['works'] ?? j['docs'] ?? []) as List).cast<Map<String, dynamic>>();
+    final seen = <String>{};
+    return works.map(_work).whereType<Ebook>().where((e) => seen.add(e.title.toLowerCase())).toList();
+  }
+
+  static Future<List<Ebook>> trending(String period) => _list('https://openlibrary.org/trending/$period.json?limit=30');
+
+  static Future<List<Ebook>> subject(String s) =>
+      _list('https://openlibrary.org/subjects/${Uri.encodeComponent(s)}.json?limit=30&sort=rating');
+
+  static Future<List<Ebook>> byAuthor(String a) => _list(Uri.https('openlibrary.org', '/search.json', {
+        'author': a,
+        'limit': '30',
+        'sort': 'rating',
+        'fields': 'key,title,author_name,cover_i',
+      }).toString());
+
+  static Future<String> description(String workKey) async {
+    final j = jsonDecode(await Net.text('https://openlibrary.org$workKey.json')) as Map<String, dynamic>;
+    final d = j['description'];
+    if (d is String) return d;
+    if (d is Map) return (d['value'] ?? '').toString();
+    return '';
+  }
+}
+
 // ---------- tidy names with Open Library ----------
 
 class BookMatch {
@@ -354,21 +403,29 @@ class Meta {
       queries.add(longest);
     }
     queries.add(c.replaceAll(RegExp(r'\b\d{1,2}\b'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim());
-    for (final q in queries.where((q) => q.length >= 3).take(maxQueries)) {
+    Future<BookMatch?> one(String q) async {
       try {
-        final u = Uri.https('openlibrary.org', '/search.json', {'q': q, 'limit': '5', 'fields': 'title,author_name,cover_i'});
-        final docs = (jsonDecode(await Net.text(u.toString()))['docs'] as List).cast<Map<String, dynamic>>();
+        final u = Uri.https('openlibrary.org', '/search.json', {'q': q, 'limit': '8', 'fields': 'title,author_name,cover_i'});
+        final docs = (jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 20)))['docs'] as List)
+            .cast<Map<String, dynamic>>();
+        BookMatch? noCover;
         for (final d in docs) {
           final t = (d['title'] ?? '') as String;
           if (t.isEmpty || !similar(t, c)) continue;
           final al = d['author_name'] as List?;
           final a = (al == null || al.isEmpty) ? '' : al.first.toString();
           final cov = (d['cover_i'] ?? 0) as int;
-          return BookMatch(t, a, cov > 0 ? 'https://covers.openlibrary.org/b/id/$cov-L.jpg' : '');
+          if (cov > 0) return BookMatch(t, a, 'https://covers.openlibrary.org/b/id/$cov-L.jpg');
+          noCover ??= BookMatch(t, a, '');
         }
-      } catch (_) {}
+        return noCover;
+      } catch (_) {
+        return null;
+      }
     }
-    return null;
+
+    final results = await Future.wait(queries.where((q) => q.length >= 3).take(maxQueries).map(one));
+    return results.firstWhere((m) => m != null && m.cover.isNotEmpty, orElse: () => results.firstWhere((m) => m != null, orElse: () => null));
   }
 }
 

@@ -34,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -43,7 +44,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.load
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val MATCH = -1
 private const val WRAP = -2
@@ -65,6 +68,10 @@ class MainActivity : ComponentActivity() {
     private var lastQuery = ""
     private var lastResults: List<Book>? = null
     private var sleepMinutes = 0
+
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importBook(uri)
+    }
 
     private val bg = Color.parseColor("#121212")
     private val card = Color.parseColor("#262626")
@@ -575,6 +582,7 @@ class MainActivity : ComponentActivity() {
             true
         }
         col.addView(bar)
+        col.addView(button("Import your own EPUB") { importLauncher.launch(arrayOf("*/*")) }, LinearLayout.LayoutParams(MATCH, dp(44)).apply { setMargins(dp(16), 0, dp(16), dp(8)) })
         col.addView(status)
         col.addView(listHolder, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
@@ -586,6 +594,20 @@ class MainActivity : ComponentActivity() {
             doSearch()
         }
         return col
+    }
+
+    private fun importBook(uri: Uri) {
+        toast("Importing…")
+        lifecycleScope.launch {
+            try {
+                val book = withContext(Dispatchers.IO) { Importer.importEpub(this@MainActivity, uri) }
+                Shelf.add(this@MainActivity, book)
+                toast("Added " + book.title)
+                openReader(book)
+            } catch (e: Exception) {
+                toast("Couldn't import: " + (e.message ?: "unknown error"))
+            }
+        }
     }
 
     private fun openReader(e: Ebook) {
@@ -603,6 +625,7 @@ class MainActivity : ComponentActivity() {
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        web.settings.allowFileAccess = true
         web.setBackgroundColor(Color.parseColor(themes[Shelf.theme(this) % themes.size].second))
         frame.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
 

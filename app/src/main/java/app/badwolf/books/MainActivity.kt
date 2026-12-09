@@ -55,9 +55,9 @@ private const val MATCH = -1
 private const val WRAP = -2
 
 class MainActivity : ComponentActivity() {
-    private class Item(val title: String, val author: String, val cover: String, val audio: Book?, val ebook: Ebook?)
+    private class Item(val title: String, val author: String, val cover: String, val audio: Book?, val ebook: Ebook?, val extra: AddonItem? = null)
     private class Row(val title: String, val subtitle: String, val cover: String?, val onClick: (() -> Unit)?)
-    private class Results(val audio: List<Book>, val ebooks: List<Ebook>, val scans: List<Ebook>)
+    private class Results(val audio: List<Book>, val ebooks: List<Ebook>, val scans: List<Ebook>, val extra: List<AddonItem> = emptyList())
 
     private lateinit var store: Store
     private lateinit var resolver: Resolver
@@ -239,10 +239,20 @@ class MainActivity : ComponentActivity() {
         specs.add(Pair("Fairy tales & fantasy", "e:topic:fairy tales"))
         specs.add(Pair("Poetry", "e:topic:poetry"))
         specs.forEach { addAsyncRow(col, it.first, it.second) }
+        Addons.list(this).forEach { ad ->
+            ad.catalogs.forEach { cat -> addAsyncRow(col, cat.name + "  ·  " + ad.name, "x:" + ad.id + "" + cat.id) }
+        }
         return scroll(col)
     }
 
     private suspend fun fetchRow(spec: String): List<Item> {
+        if (spec.startsWith("x:")) {
+            val addonId = spec.removePrefix("x:").substringBefore("")
+            val catId = spec.substringAfter("")
+            val ad = Addons.find(this, addonId) ?: return emptyList()
+            val cat = ad.catalogs.firstOrNull { it.id == catId } ?: return emptyList()
+            return Addons.catalog(ad, cat).map { Item(it.title, it.author, it.cover, null, null, it) }
+        }
         val kind = spec.substringBefore(':')
         val rest = spec.substringAfter(':')
         if (kind == "a") {
@@ -309,12 +319,17 @@ class MainActivity : ComponentActivity() {
             maxLines = 2
             setPadding(0, dp(6), 0, 0)
         }, LinearLayout.LayoutParams(dp(110), WRAP))
-        val tag = if (item.audio != null) "Audiobook" else "Ebook"
+        val tag = if (item.audio != null || item.extra?.type == "audiobook") "Audiobook" else "Ebook"
         box.addView(text(tag, 11f, muted), LinearLayout.LayoutParams(dp(110), WRAP))
         return box
     }
 
     private fun openItem(item: Item) {
+        val x = item.extra
+        if (x != null) {
+            push { addonDetail(x) }
+            return
+        }
         val a = item.audio
         val e = item.ebook
         if (a != null) push { audioDetail(a) } else if (e != null) push { ebookDetail(e) }
@@ -355,11 +370,15 @@ class MainActivity : ComponentActivity() {
                 rows.add(Row("Scanned books", "", null, null))
                 r.scans.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Internet Archive", e.cover) { openItem(itemOf(e)) }) }
             }
+            if (r.extra.isNotEmpty()) {
+                rows.add(Row("From your addons", "", null, null))
+                r.extra.forEach { it2 -> rows.add(Row(it2.title, it2.author + "  ·  " + it2.type, it2.cover) { openItem(Item(it2.title, it2.author, it2.cover, null, null, it2)) }) }
+            }
             listHolder.removeAllViews()
             listHolder.addView(rowList(rows))
         }
 
-        fun label(r: Results): String = (r.audio.size + r.ebooks.size + r.scans.size).toString() + " results"
+        fun label(r: Results): String = (r.audio.size + r.ebooks.size + r.scans.size + r.extra.size).toString() + " results"
 
         fun doSearch() {
             lastQuery = input.text.toString().trim()
@@ -374,7 +393,8 @@ class MainActivity : ComponentActivity() {
                 val a = async { runCatching { Archive.search(q) }.getOrDefault(emptyList()) }
                 val e = async { runCatching { Gutenberg.search(q) }.getOrDefault(emptyList()) }
                 val s = async { runCatching { Archive.searchTexts(q) }.getOrDefault(emptyList()) }
-                val r = Results(a.await(), e.await(), s.await())
+                val x = async { addonSearch(q) }
+                val r = Results(a.await(), e.await(), s.await(), x.await())
                 lastResults = r
                 status.text = label(r)
                 show(r)
@@ -475,6 +495,41 @@ class MainActivity : ComponentActivity() {
             hideKeyboard(key)
             toast("Saved")
         }, full(12))
+        col.addView(text("Addons", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
+        col.addView(text("Add your own catalogs, search and sources by pasting an addon's manifest link.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        Addons.list(this).forEach { ad ->
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(text(ad.name, 16f, Color.WHITE, true))
+            val caps = listOfNotNull(
+                if (ad.catalogs.isNotEmpty()) ad.catalogs.size.toString() + " catalogs" else null,
+                if (ad.search) "search" else null,
+                if (ad.sources) "sources" else null
+            ).joinToString("  ·  ")
+            info.addView(text(caps, 12f, muted))
+            line.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f))
+            line.addView(button("Remove") {
+                Addons.remove(this, ad.url)
+                rowCache.clear()
+                render()
+            }, LinearLayout.LayoutParams(dp(96), dp(40)))
+            col.addView(line)
+        }
+        val addonUrl = EditText(this).apply {
+            hint = "https://.../manifest.json"
+            setTextColor(Color.WHITE)
+            setHintTextColor(muted)
+            isSingleLine = true
+        }
+        col.addView(addonUrl)
+        col.addView(button("Install addon", true) {
+            hideKeyboard(addonUrl)
+            installAddon(addonUrl.text.toString())
+        }, full(8))
         col.addView(text("Sources: LibriVox and Creative Commons audiobooks and public-domain scanned books from the Internet Archive, and ebooks from Project Gutenberg.", 13f, muted).apply { setPadding(0, dp(24), 0, 0) })
         return scroll(col)
     }
@@ -531,11 +586,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (b.id.startsWith("ad_")) {
+            status.text = ""
+            loadSources(choices, "audiobook", b.id.substringAfter('~'), b.title, b.author, "")
+            return scroll(col)
+        }
         if (b.id.startsWith("tb_")) {
             choices.addView(button("Play from TorBox", true) { load(true) }, full(0))
         } else {
             choices.addView(button("Stream from Internet Archive", true) { load(false) }, full(0))
             choices.addView(button("Get it through TorBox") { load(true) }, full(8))
+            loadSources(col, "audiobook", "lv:" + b.id, b.title, b.author, b.cover)
         }
         return scroll(col)
     }
@@ -562,6 +623,7 @@ class MainActivity : ComponentActivity() {
         val kind = when {
             e.url.startsWith("file:") -> "Ebook  ·  on this device"
             e.url.startsWith("ia:") -> "Scanned book  ·  Internet Archive"
+            e.id >= 1000000000 -> "Ebook  ·  from an addon"
             else -> "Ebook  ·  Project Gutenberg"
         }
         detailHeader(col, e.cover, e.title, e.author, kind)
@@ -573,6 +635,7 @@ class MainActivity : ComponentActivity() {
         col.addView(text("Choose where to read it from:", 14f, muted).apply { setPadding(0, dp(16), 0, dp(8)) })
         when {
             e.url.startsWith("file:") -> col.addView(button("Read", true) { push { readerScreen(e) } }, full(0))
+            e.id >= 1000000000 -> col.addView(button("Read online", true) { push { readerScreen(e) } }, full(0))
             e.url.startsWith("ia:") -> col.addView(button("Download from Internet Archive", true) {
                 downloadEbook(e.title) { Archive.downloadEpub(this, e.url.removePrefix("ia:")) }
             }, full(0))
@@ -580,6 +643,9 @@ class MainActivity : ComponentActivity() {
                 col.addView(button("Read online (Project Gutenberg)", true) { push { readerScreen(e) } }, full(0))
                 col.addView(button("Download to this device") { downloadEbook(e.title) { gutenbergEpub(e.id) } }, full(8))
             }
+        }
+        if (!e.url.startsWith("file:") && e.id < 1000000000) {
+            loadSources(col, "ebook", if (e.url.startsWith("ia:")) e.url else "pg:" + e.id, e.title, e.author, e.cover)
         }
         return scroll(col)
     }
@@ -673,6 +739,95 @@ class MainActivity : ComponentActivity() {
             push { readerScreen(book) }
         } else {
             toast("No audio or EPUB files found in that download")
+        }
+    }
+
+    // ---------- addons ----------
+
+    private fun installAddon(url: String) {
+        if (url.isBlank()) {
+            toast("Paste an addon link first")
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                val ad = Addons.install(this@MainActivity, url)
+                rowCache.clear()
+                toast("Installed " + ad.name)
+                render()
+            } catch (e: Exception) {
+                toast("Couldn't install: " + (e.message ?: "error"))
+            }
+        }
+    }
+
+    private suspend fun addonSearch(q: String): List<AddonItem> {
+        val out = ArrayList<AddonItem>()
+        for (ad in Addons.list(this)) {
+            if (!ad.search) continue
+            for (type in listOf("ebook", "audiobook")) {
+                out.addAll(runCatching { Addons.search(ad, type, q) }.getOrDefault(emptyList()))
+            }
+        }
+        return out
+    }
+
+    private fun addonDetail(x: AddonItem): View {
+        val col = column()
+        val ad = Addons.find(this, x.addonId)
+        val kind = if (x.type == "audiobook") "Audiobook" else "Ebook"
+        detailHeader(col, x.cover, x.title, x.author, kind + "  ·  " + (ad?.name ?: "Addon"))
+        loadSources(col, x.type, x.id, x.title, x.author, x.cover)
+        return scroll(col)
+    }
+
+    private fun loadSources(box: LinearLayout, type: String, id: String, title: String, author: String, cover: String) {
+        val addons = Addons.list(this).filter { it.sources }
+        if (addons.isEmpty()) return
+        box.addView(text("From your addons", 18f, Color.WHITE, true).apply { setPadding(0, dp(20), 0, dp(4)) })
+        val status = text("Checking your addons…", 13f, muted)
+        box.addView(status)
+        lifecycleScope.launch {
+            var count = 0
+            for (ad in addons) {
+                val list = runCatching { Addons.sources(ad, type, id, title, author) }.getOrDefault(emptyList())
+                for (src in list) {
+                    box.addView(sourceButton(ad, src, id, title, author, cover), full(8))
+                    count++
+                }
+            }
+            status.text = if (count == 0) "No extra sources found" else count.toString() + " sources"
+        }
+    }
+
+    private fun onlineId(url: String): Int = (url.hashCode() and 0x3fffffff) + 1000000000
+
+    private fun sourceButton(ad: Addon, src: Source, id: String, title: String, author: String, cover: String): Button {
+        val label = when (src.kind) {
+            "audio" -> "Listen: " + src.name
+            "html" -> "Read online: " + src.name
+            "magnet", "torrent" -> "Send to TorBox: " + src.name
+            else -> "Download EPUB: " + src.name
+        }
+        return button(label) {
+            when (src.kind) {
+                "audio" -> {
+                    val b = Book("ad_" + ad.id + "~" + id, title, author)
+                    if (src.chapters.isEmpty()) {
+                        toast("This source has no audio files")
+                    } else {
+                        val p = store.progress(b.id)
+                        if (p != null && p.chapter < src.chapters.size) play(b, src.chapters, p.chapter, p.positionMs) else play(b, src.chapters, 0, 0L)
+                    }
+                }
+                "html" -> push { readerScreen(Ebook(onlineId(src.url), title, author, cover, src.url)) }
+                "magnet", "torrent" -> addLink(src.url)
+                else -> downloadEbook(title) {
+                    val f = File(cacheDir, "addon_" + onlineId(src.url) + ".epub")
+                    f.writeBytes(Net.bytes(src.url))
+                    f
+                }
+            }
         }
     }
 

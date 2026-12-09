@@ -17,10 +17,11 @@ data class Ebook(val id: Int, val title: String, val author: String, val cover: 
 }
 
 object Gutenberg {
-    suspend fun search(query: String): List<Ebook> {
+    suspend fun search(query: String, topic: String? = null): List<Ebook> {
         val b = "https://gutendex.com/books/".toHttpUrl().newBuilder().addQueryParameter("languages", "en")
         val words = query.trim()
         if (words.isNotEmpty()) b.addQueryParameter("search", words)
+        if (topic != null) b.addQueryParameter("topic", topic)
         val results = JSONObject(Net.text(b.build().toString())).getJSONArray("results")
         val out = ArrayList<Ebook>()
         for (i in 0 until results.length()) {

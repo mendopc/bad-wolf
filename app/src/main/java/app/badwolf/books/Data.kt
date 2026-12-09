@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -111,8 +112,9 @@ object Archive {
 
     suspend fun search(query: String): List<Book> {
         val words = query.filter { it.isLetterOrDigit() || it == ' ' }.trim()
-        val q = if (words.isEmpty()) "collection:librivoxaudio"
-        else "collection:librivoxaudio AND (title:(" + words + ") OR creator:(" + words + "))"
+        val base = "mediatype:audio AND (collection:librivoxaudio OR (collection:audio_bookspoetry AND licenseurl:*creativecommons*))"
+        val q = if (words.isEmpty()) base
+        else base + " AND (title:(" + words + ") OR creator:(" + words + "))"
         val url = "https://archive.org/advancedsearch.php".toHttpUrl().newBuilder()
             .addQueryParameter("q", q)
             .addQueryParameter("fl[]", "identifier")
@@ -155,13 +157,52 @@ object Archive {
         return b.build().toString()
     }
 
+    // Public-domain scanned books (published 1930 or earlier) that have an EPUB, excluding lending-library items.
+    suspend fun searchTexts(query: String): List<Ebook> {
+        val words = query.filter { it.isLetterOrDigit() || it == ' ' }.trim()
+        var q = "mediatype:texts AND format:EPUB AND year:[1 TO 1930] AND NOT collection:inlibrary AND NOT collection:printdisabled AND NOT collection:lendinglibrary"
+        if (words.isNotEmpty()) q += " AND (title:(" + words + ") OR creator:(" + words + "))"
+        val url = "https://archive.org/advancedsearch.php".toHttpUrl().newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("fl[]", "identifier")
+            .addQueryParameter("fl[]", "title")
+            .addQueryParameter("fl[]", "creator")
+            .addQueryParameter("sort[]", "downloads desc")
+            .addQueryParameter("rows", "30")
+            .addQueryParameter("output", "json")
+            .build().toString()
+        val docs = JSONObject(Net.text(url)).getJSONObject("response").getJSONArray("docs")
+        return (0 until docs.length()).map { i ->
+            val d = docs.getJSONObject(i)
+            val id = d.getString("identifier")
+            Ebook(0, str(d.opt("title")), str(d.opt("creator")), "https://archive.org/services/img/" + id, "ia:" + id)
+        }
+    }
+
+    suspend fun downloadEpub(context: Context, id: String): File {
+        val meta = JSONObject(Net.text("https://archive.org/metadata/" + id))
+        val files = meta.optJSONArray("files") ?: JSONArray()
+        var name: String? = null
+        for (i in 0 until files.length()) {
+            val f = files.getJSONObject(i)
+            if (f.optString("name").lowercase().endsWith(".epub") && f.optString("private") != "true") {
+                name = f.optString("name")
+                break
+            }
+        }
+        val n = name ?: throw IOException("This book has no EPUB to download")
+        val out = File(context.cacheDir, id + ".epub")
+        out.writeBytes(Net.bytes(directUrl(id, n)))
+        return out
+    }
+
     fun torrentUrl(id: String): String = "https://archive.org/download/" + id + "/" + id + "_archive.torrent"
 }
 
 object TorBox {
     private const val BASE = "https://api.torbox.app/v1/api"
 
-    class Status(val ready: Boolean, val progress: Double, val files: Map<String, Int>)
+    class Status(val ready: Boolean, val progress: Double, val files: Map<String, Int>, val name: String = "")
 
     suspend fun add(key: String, torrent: ByteArray, name: String): Int = withContext(Dispatchers.IO) {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -180,6 +221,22 @@ object TorBox {
         }
     }
 
+    suspend fun addMagnet(key: String, magnet: String): Int = withContext(Dispatchers.IO) {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("magnet", magnet)
+            .build()
+        val req = Request.Builder().url(BASE + "/torrents/createtorrent")
+            .header("Authorization", "Bearer " + key)
+            .post(body)
+            .build()
+        Net.http.newCall(req).execute().use { r ->
+            val s = r.body?.string() ?: ""
+            val j = try { JSONObject(s) } catch (e: Exception) { throw IOException("TorBox HTTP " + r.code) }
+            if (!j.optBoolean("success")) throw IOException(j.optString("detail", "TorBox refused the link"))
+            j.getJSONObject("data").getInt("torrent_id")
+        }
+    }
+
     suspend fun status(key: String, torrentId: Int): Status {
         val j = JSONObject(Net.text(BASE + "/torrents/mylist?bypass_cache=true&id=" + torrentId, key))
         if (!j.optBoolean("success")) throw IOException(j.optString("detail", "TorBox error"))
@@ -193,7 +250,7 @@ object TorBox {
             files[short] = f.getInt("id")
         }
         val ready = d.optBoolean("download_finished") || d.optBoolean("download_present")
-        return Status(ready, d.optDouble("progress", 0.0), files)
+        return Status(ready, d.optDouble("progress", 0.0), files, d.optString("name"))
     }
 
     fun streamUrl(key: String, torrentId: Int, fileId: Int): String =
@@ -201,7 +258,21 @@ object TorBox {
 }
 
 class Resolver(private val store: Store) {
+    private suspend fun torboxChapters(book: Book, onStatus: (String) -> Unit): List<Chapter> {
+        val key = store.apiKey
+        if (key.isBlank()) throw IOException("Add your TorBox key in Settings")
+        val tid = book.id.removePrefix("tb_").toInt()
+        onStatus("Checking TorBox…")
+        val s = TorBox.status(key, tid)
+        if (!s.ready) throw IOException("TorBox is still downloading this (" + (s.progress * 100).toInt() + "%). Try again soon.")
+        val audio = s.files.entries.filter { isAudio(it.key) }.sortedBy { it.key }
+        if (audio.isEmpty()) throw IOException("No audio files in this download")
+        onStatus("Streaming through TorBox")
+        return audio.map { Chapter(it.key.substringBeforeLast('.'), TorBox.streamUrl(key, tid, it.value)) }
+    }
+
     suspend fun chapters(book: Book, onStatus: (String) -> Unit): List<Chapter> {
+        if (book.id.startsWith("tb_")) return torboxChapters(book, onStatus)
         onStatus("Loading chapters…")
         val files = Archive.audioFiles(book.id)
         if (files.isEmpty()) throw IOException("No audio files found for this book")
@@ -246,4 +317,9 @@ class Resolver(private val store: Store) {
             direct
         }
     }
+}
+
+fun isAudio(name: String): Boolean {
+    val n = name.lowercase()
+    return listOf(".mp3", ".m4a", ".m4b", ".ogg", ".opus", ".flac", ".aac", ".wav").any { n.endsWith(it) }
 }

@@ -855,36 +855,65 @@ class MainActivity : ComponentActivity() {
         return scroll(col)
     }
 
+    // Searches every source separately and shows each copy the moment that source answers.
     private fun loadSources(box: LinearLayout, type: String, id: String, title: String, author: String, cover: String) {
         val addons = Addons.list(this).filter { it.sources }
         val useTb = store.apiKey.isNotBlank()
         val usePublic = !id.startsWith("tbx:")
         if (addons.isEmpty() && !useTb && !usePublic) return
         box.addView(text("Find a copy", 18f, Color.WHITE, true).apply { setPadding(0, dp(20), 0, dp(4)) })
-        val status = text("Searching your TorBox and free libraries…", 13f, muted)
+        val status = text("", 13f, muted)
         box.addView(status)
-        lifecycleScope.launch {
-            var count = 0
-            if (useTb) {
-                for (src in torboxSources(type, id, title)) {
-                    box.addView(sourceButton(tbAddon, src, id, title, author, cover), full(8))
-                    count++
-                }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(results)
+        val pending = LinkedHashSet<String>()
+        var found = 0
+
+        fun refresh() {
+            status.text = when {
+                pending.isNotEmpty() -> "Searching " + pending.joinToString(", ") + "…  (" + found + " found so far)"
+                found == 0 -> "Nothing found in your TorBox or the free libraries"
+                else -> found.toString() + " found"
             }
-            if (usePublic) {
-                for (hit in publicSources(id, title, author)) {
-                    box.addView(button(hit.first) { hit.second() }, full(8))
-                    count++
+        }
+
+        fun task(name: String, work: suspend () -> List<View>) {
+            pending.add(name)
+            refresh()
+            lifecycleScope.launch {
+                val views = runCatching { work() }.getOrDefault(emptyList())
+                views.forEach {
+                    results.addView(it, full(8))
+                    found++
                 }
+                pending.remove(name)
+                refresh()
             }
-            for (ad in addons) {
-                val list = runCatching { Addons.sources(ad, type, id, title, author) }.getOrDefault(emptyList())
-                for (src in list) {
-                    box.addView(sourceButton(ad, src, id, title, author, cover), full(8))
-                    count++
-                }
+        }
+
+        if (useTb) {
+            task("your TorBox") { torboxSources(type, id, title).map { src -> sourceButton(tbAddon, src, id, title, author, cover) } }
+        }
+        if (usePublic) {
+            task("LibriVox") {
+                Archive.search(title).filter { TorBoxLibrary.matches(title, it.title) && "lv:" + it.id != id }.take(3)
+                    .map { b -> button("Audiobook: " + b.title + " (LibriVox)") { push { audioDetail(b) } } }
             }
-            status.text = if (count == 0) "Nothing found in your TorBox or the free libraries" else count.toString() + " found"
+            task("Project Gutenberg") {
+                Gutenberg.search(title).filter { TorBoxLibrary.matches(title, it.title) && "pg:" + it.id != id }.take(3)
+                    .map { e -> button("Ebook: " + e.title + " (Project Gutenberg)") { push { ebookDetail(e) } } }
+            }
+            task("Internet Archive") {
+                Archive.searchTexts(title).filter { TorBoxLibrary.matches(title, it.title) && it.url != id }.take(3)
+                    .map { e -> button("Scanned book: " + e.title + " (Internet Archive)") { push { ebookDetail(e) } } }
+            }
+            task("Open Library") {
+                val url = openLibraryBorrow(title, author)
+                if (url == null) emptyList() else listOf(button("Borrow free on Open Library") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) })
+            }
+        }
+        addons.forEach { ad ->
+            task(ad.name) { Addons.sources(ad, type, id, title, author).map { src -> sourceButton(ad, src, id, title, author, cover) } }
         }
     }
 

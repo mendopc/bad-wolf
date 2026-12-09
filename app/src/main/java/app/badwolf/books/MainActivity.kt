@@ -44,7 +44,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.load
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -317,6 +319,16 @@ class MainActivity : ComponentActivity() {
             chapterCache.clear()
             toast("Saved")
         }, LinearLayout.LayoutParams(MATCH, dp(48)))
+        col.addView(text("Add from a link", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
+        col.addView(text("Paste a magnet or .torrent link you have. Bad Wolf sends it to TorBox, then plays the audio or opens the EPUB.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        val link = EditText(this).apply {
+            hint = "magnet:?xt=... or https://...torrent"
+            setTextColor(Color.WHITE)
+            setHintTextColor(muted)
+            isSingleLine = true
+        }
+        col.addView(link)
+        col.addView(button("Send to TorBox", true) { addLink(link.text.toString().trim()) }, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(8) })
         col.addView(text("Without a key, Bad Wolf streams straight from the Internet Archive.", 13f, muted).apply { setPadding(0, dp(16), 0, 0) })
         col.addView(text("Books come from LibriVox: free public-domain audiobooks read by volunteers.", 13f, muted).apply { setPadding(0, dp(8), 0, 0) })
         return scroll(col)
@@ -554,7 +566,14 @@ class MainActivity : ComponentActivity() {
 
         fun show(books: List<Ebook>) {
             listHolder.removeAllViews()
-            listHolder.addView(rowList(books.map { e -> Row(e.title, e.author, e.cover) { openReader(e) } }))
+            val rows = ArrayList<Row>()
+            books.filter { !it.url.startsWith("ia:") }.forEach { e -> rows.add(Row(e.title, e.author, e.cover) { openReader(e) }) }
+            val ia = books.filter { it.url.startsWith("ia:") }
+            if (ia.isNotEmpty()) {
+                rows.add(Row("From the Internet Archive", "", null, null))
+                ia.forEach { e -> rows.add(Row(e.title, e.author + "  ·  scanned book", e.cover) { openReader(e) }) }
+            }
+            listHolder.addView(rowList(rows))
         }
 
         fun label(count: Int): String =
@@ -566,7 +585,7 @@ class MainActivity : ComponentActivity() {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
             lifecycleScope.launch {
                 try {
-                    val r = Gutenberg.search(lastReadQuery)
+                    val r = Gutenberg.search(lastReadQuery) + (try { Archive.searchTexts(lastReadQuery) } catch (x: Exception) { emptyList() })
                     lastReadResults = r
                     status.text = label(r.size)
                     show(r)
@@ -611,7 +630,85 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openReader(e: Ebook) {
+        if (e.url.startsWith("ia:")) {
+            fetchArchiveEpub(e)
+            return
+        }
         push { readerScreen(e) }
+    }
+
+    private fun fetchArchiveEpub(e: Ebook) {
+        toast("Downloading " + e.title + "…")
+        lifecycleScope.launch {
+            try {
+                val book = withContext(Dispatchers.IO) {
+                    val file = Archive.downloadEpub(this@MainActivity, e.url.removePrefix("ia:"))
+                    Importer.importEpub(this@MainActivity, Uri.fromFile(file))
+                }
+                Shelf.add(this@MainActivity, book)
+                push { readerScreen(book) }
+            } catch (ex: Exception) {
+                toast("Couldn't open: " + (ex.message ?: "unknown error"))
+            }
+        }
+    }
+
+    private fun addLink(link: String) {
+        val key = store.apiKey
+        if (key.isBlank()) {
+            toast("Save your TorBox key first")
+            return
+        }
+        if (link.isBlank()) {
+            toast("Paste a link first")
+            return
+        }
+        toast("Sending to TorBox…")
+        lifecycleScope.launch {
+            try {
+                val tid = if (link.startsWith("magnet:")) {
+                    TorBox.addMagnet(key, link)
+                } else {
+                    val name = link.substringAfterLast('/').substringBefore('?').removeSuffix(".torrent").ifBlank { "link" }
+                    TorBox.add(key, Net.bytes(link), name)
+                }
+                var s = TorBox.status(key, tid)
+                var waited = 0
+                while (!s.ready && waited < 120) {
+                    delay(4000)
+                    waited += 4
+                    s = TorBox.status(key, tid)
+                }
+                if (!s.ready) {
+                    toast("TorBox is still downloading (" + (s.progress * 100).toInt() + "%). Send the same link again later.")
+                    return@launch
+                }
+                handleTorBoxDownload(key, tid, s)
+            } catch (e: Exception) {
+                toast("TorBox: " + (e.message ?: "error"))
+            }
+        }
+    }
+
+    private suspend fun handleTorBoxDownload(key: String, tid: Int, s: TorBox.Status) {
+        val epub = s.files.entries.firstOrNull { it.key.lowercase().endsWith(".epub") }
+        val hasAudio = s.files.keys.any { isAudio(it) }
+        if (hasAudio) {
+            val b = Book("tb_" + tid, s.name.ifBlank { "TorBox download" }, "From TorBox")
+            store.addToLibrary(b)
+            openBook(b)
+        } else if (epub != null) {
+            toast("Opening " + epub.key)
+            val book = withContext(Dispatchers.IO) {
+                val f = File(cacheDir, "tb_" + tid + ".epub")
+                f.writeBytes(Net.bytes(TorBox.streamUrl(key, tid, epub.value)))
+                Importer.importEpub(this@MainActivity, Uri.fromFile(f))
+            }
+            Shelf.add(this, book)
+            push { readerScreen(book) }
+        } else {
+            toast("No audio or EPUB files found in that download")
+        }
     }
 
     private fun readerScreen(e: Ebook): View {

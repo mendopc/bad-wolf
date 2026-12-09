@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'data.dart';
+import 'pages.dart';
 import 'player.dart';
 import 'screens.dart';
 import 'ui.dart';

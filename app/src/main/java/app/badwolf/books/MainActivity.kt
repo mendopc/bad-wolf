@@ -24,12 +24,12 @@ import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -44,16 +44,21 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.load
 import com.google.common.util.concurrent.ListenableFuture
-import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private const val MATCH = -1
 private const val WRAP = -2
 
 class MainActivity : ComponentActivity() {
+    private class Item(val title: String, val author: String, val cover: String, val audio: Book?, val ebook: Ebook?)
+    private class Row(val title: String, val subtitle: String, val cover: String?, val onClick: (() -> Unit)?)
+    private class Results(val audio: List<Book>, val ebooks: List<Ebook>, val scans: List<Ebook>)
+
     private lateinit var store: Store
     private lateinit var resolver: Resolver
     private lateinit var content: FrameLayout
@@ -67,18 +72,19 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var ticker: (() -> Unit)? = null
     private val chapterCache = HashMap<String, List<Chapter>>()
+    private val rowCache = HashMap<String, List<Item>>()
     private var lastQuery = ""
-    private var lastResults: List<Book>? = null
+    private var lastResults: Results? = null
     private var sleepMinutes = 0
+
+    private val bg = Color.parseColor("#121212")
+    private val cardColor = Color.parseColor("#262626")
+    private val accent = Color.parseColor("#1DB954")
+    private val muted = Color.parseColor("#A0A0A0")
 
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importBook(uri)
     }
-
-    private val bg = Color.parseColor("#121212")
-    private val card = Color.parseColor("#262626")
-    private val accent = Color.parseColor("#1DB954")
-    private val muted = Color.parseColor("#A0A0A0")
 
     private val loop = object : Runnable {
         override fun run() {
@@ -103,14 +109,14 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(8), dp(8), dp(8), dp(4))
         }
-        listOf("Listen", "Read", "Library", "Settings").forEachIndexed { i, name ->
+        listOf("Home", "Search", "Library", "Settings").forEachIndexed { i, name ->
             val b = Button(this).apply {
                 text = name
                 isAllCaps = false
-                textSize = 15f
+                textSize = 14f
                 setOnClickListener { selectTab(i) }
             }
-            header.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+            header.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
             tabs.add(b)
         }
         root.addView(header)
@@ -122,7 +128,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(8), dp(8))
-            setBackgroundColor(card)
+            setBackgroundColor(cardColor)
             visibility = View.GONE
             setOnClickListener { push { playerScreen() } }
         }
@@ -150,7 +156,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
-        selectTab(if (store.library().isEmpty() && Shelf.list(this).isEmpty()) 0 else 2)
+        selectTab(0)
     }
 
     override fun onStart() {
@@ -179,12 +185,12 @@ class MainActivity : ComponentActivity() {
 
     private fun selectTab(i: Int) {
         tabs.forEachIndexed { j, b ->
-            b.background = pill(if (j == i) accent else card)
+            b.background = pill(if (j == i) accent else cardColor)
             b.setTextColor(if (j == i) Color.BLACK else Color.WHITE)
         }
         val screen: () -> View = when (i) {
-            0 -> { { searchScreen() } }
-            1 -> { { readSearchScreen() } }
+            0 -> { { homeScreen() } }
+            1 -> { { searchScreen() } }
             2 -> { { libraryScreen() } }
             else -> { { settingsScreen() } }
         }
@@ -205,7 +211,116 @@ class MainActivity : ComponentActivity() {
         content.addView(screen())
     }
 
-    // ---------- screens ----------
+    // ---------- home catalog ----------
+
+    private fun itemOf(b: Book) = Item(b.title, b.author, b.cover, b, null)
+
+    private fun itemOf(e: Ebook) = Item(e.title, e.author, e.cover, null, e)
+
+    private fun homeScreen(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(24))
+        }
+        val cont = Shelf.list(this).take(8).map { itemOf(it) } + store.library().take(8).map { itemOf(it) }
+        if (cont.isNotEmpty()) addRow(col, "Continue", cont)
+        val lastEbook = Shelf.list(this).firstOrNull { it.author.isNotBlank() }
+        val specs = ArrayList<Pair<String, String>>()
+        specs.add(Pair("Top audiobooks", "a:"))
+        specs.add(Pair("Top ebooks", "e:"))
+        if (lastEbook != null) specs.add(Pair("More by " + lastEbook.author, "e:author:" + lastEbook.author))
+        specs.add(Pair("Mystery & detective", "e:topic:detective"))
+        specs.add(Pair("Mystery audiobooks", "a:subject:mystery"))
+        specs.add(Pair("Adventure", "e:topic:adventure"))
+        specs.add(Pair("Science fiction", "e:topic:science fiction"))
+        specs.add(Pair("Sci-fi audiobooks", "a:subject:science fiction"))
+        specs.add(Pair("Horror & ghost stories", "e:topic:horror"))
+        specs.add(Pair("Romance", "e:topic:love stories"))
+        specs.add(Pair("Fairy tales & fantasy", "e:topic:fairy tales"))
+        specs.add(Pair("Poetry", "e:topic:poetry"))
+        specs.forEach { addAsyncRow(col, it.first, it.second) }
+        return scroll(col)
+    }
+
+    private suspend fun fetchRow(spec: String): List<Item> {
+        val kind = spec.substringBefore(':')
+        val rest = spec.substringAfter(':')
+        if (kind == "a") {
+            val subject = if (rest.startsWith("subject:")) rest.removePrefix("subject:") else null
+            return Archive.search("", subject).map { itemOf(it) }
+        }
+        return when {
+            rest.startsWith("author:") -> Gutenberg.search(rest.removePrefix("author:")).map { itemOf(it) }
+            rest.startsWith("topic:") -> Gutenberg.search("", rest.removePrefix("topic:")).map { itemOf(it) }
+            else -> Gutenberg.search("").map { itemOf(it) }
+        }
+    }
+
+    private fun rowViews(parent: LinearLayout, title: String): Pair<TextView, LinearLayout> {
+        val header = text(title, 18f, Color.WHITE, true).apply { setPadding(dp(16), dp(18), dp(16), dp(8)) }
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+        val hs = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(strip)
+        }
+        parent.addView(header)
+        parent.addView(hs)
+        return Pair(header, strip)
+    }
+
+    private fun addRow(parent: LinearLayout, title: String, items: List<Item>) {
+        val strip = rowViews(parent, title).second
+        items.forEach { strip.addView(coverCard(it)) }
+    }
+
+    private fun addAsyncRow(parent: LinearLayout, title: String, spec: String) {
+        val views = rowViews(parent, title)
+        val strip = views.second
+        strip.addView(text("Loading…", 13f, muted).apply { setPadding(dp(6), dp(24), 0, dp(24)) })
+        lifecycleScope.launch {
+            try {
+                val items = rowCache[spec] ?: fetchRow(spec).also { rowCache[spec] = it }
+                strip.removeAllViews()
+                if (items.isEmpty()) views.first.visibility = View.GONE
+                items.forEach { strip.addView(coverCard(it)) }
+            } catch (e: Exception) {
+                strip.removeAllViews()
+                strip.addView(text("Couldn't load this row", 13f, muted).apply { setPadding(dp(6), dp(8), 0, dp(8)) })
+            }
+        }
+    }
+
+    private fun coverCard(item: Item): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), 0, dp(6), 0)
+            setOnClickListener { openItem(item) }
+        }
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(cardColor)
+        }
+        if (item.cover.isNotBlank()) img.load(item.cover)
+        box.addView(img, LinearLayout.LayoutParams(dp(110), dp(160)))
+        box.addView(text(item.title, 13f, Color.WHITE, true).apply {
+            maxLines = 2
+            setPadding(0, dp(6), 0, 0)
+        }, LinearLayout.LayoutParams(dp(110), WRAP))
+        val tag = if (item.audio != null) "Audiobook" else "Ebook"
+        box.addView(text(tag, 11f, muted), LinearLayout.LayoutParams(dp(110), WRAP))
+        return box
+    }
+
+    private fun openItem(item: Item) {
+        val a = item.audio
+        val e = item.ebook
+        if (a != null) push { audioDetail(a) } else if (e != null) push { ebookDetail(e) }
+    }
+
+    // ---------- search ----------
 
     private fun searchScreen(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -215,7 +330,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         val input = EditText(this).apply {
-            hint = "Search LibriVox audiobooks"
+            hint = "Search audiobooks and ebooks"
             setText(lastQuery)
             setTextColor(Color.WHITE)
             setHintTextColor(muted)
@@ -226,27 +341,43 @@ class MainActivity : ComponentActivity() {
         val status = text("", 13f, muted).apply { setPadding(dp(16), 0, dp(16), dp(4)) }
         val listHolder = FrameLayout(this)
 
-        fun show(books: List<Book>) {
+        fun show(r: Results) {
+            val rows = ArrayList<Row>()
+            if (r.audio.isNotEmpty()) {
+                rows.add(Row("Audiobooks", "", null, null))
+                r.audio.forEach { b -> rows.add(Row(b.title, b.author, b.cover) { openItem(itemOf(b)) }) }
+            }
+            if (r.ebooks.isNotEmpty()) {
+                rows.add(Row("Ebooks", "", null, null))
+                r.ebooks.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Project Gutenberg", e.cover) { openItem(itemOf(e)) }) }
+            }
+            if (r.scans.isNotEmpty()) {
+                rows.add(Row("Scanned books", "", null, null))
+                r.scans.forEach { e -> rows.add(Row(e.title, e.author + "  ·  Internet Archive", e.cover) { openItem(itemOf(e)) }) }
+            }
             listHolder.removeAllViews()
-            listHolder.addView(bookList(books, { it.author }) { openBook(it) })
+            listHolder.addView(rowList(rows))
         }
 
-        fun label(count: Int): String =
-            if (lastQuery.isBlank()) "Most popular on LibriVox" else count.toString() + " results"
+        fun label(r: Results): String = (r.audio.size + r.ebooks.size + r.scans.size).toString() + " results"
 
         fun doSearch() {
-            lastQuery = input.text.toString()
+            lastQuery = input.text.toString().trim()
+            hideKeyboard(input)
+            if (lastQuery.isEmpty()) {
+                status.text = "Type a title or an author"
+                return
+            }
             status.text = "Searching…"
-            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
             lifecycleScope.launch {
-                try {
-                    val r = Archive.search(lastQuery)
-                    lastResults = r
-                    status.text = label(r.size)
-                    show(r)
-                } catch (e: Exception) {
-                    status.text = "Search failed: " + e.message
-                }
+                val q = lastQuery
+                val a = async { runCatching { Archive.search(q) }.getOrDefault(emptyList()) }
+                val e = async { runCatching { Gutenberg.search(q) }.getOrDefault(emptyList()) }
+                val s = async { runCatching { Archive.searchTexts(q) }.getOrDefault(emptyList()) }
+                val r = Results(a.await(), e.await(), s.await())
+                lastResults = r
+                status.text = label(r)
+                show(r)
             }
         }
 
@@ -258,45 +389,77 @@ class MainActivity : ComponentActivity() {
         col.addView(bar)
         col.addView(status)
         col.addView(listHolder, LinearLayout.LayoutParams(MATCH, 0, 1f))
-
         val cached = lastResults
         if (cached != null) {
-            status.text = label(cached.size)
+            status.text = label(cached)
             show(cached)
         } else {
-            doSearch()
+            status.text = "Searches LibriVox, Project Gutenberg and the Internet Archive at once."
         }
         return col
     }
 
+    // ---------- library ----------
+
     private fun libraryScreen(): View {
-        val ebooks = Shelf.list(this)
-        val audio = store.library()
-        if (ebooks.isEmpty() && audio.isEmpty()) {
-            val col = column()
-            col.addView(text("Nothing here yet.", 18f, Color.WHITE, true))
-            col.addView(text("Find an audiobook in Listen or an ebook in Read. They will show up here with your place saved.", 15f, muted).apply { setPadding(0, dp(8), 0, 0) })
-            return col
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), dp(8), dp(12), dp(4))
         }
+        actions.addView(button("Import EPUB", true) { importLauncher.launch(arrayOf("*/*")) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        actions.addView(button("Add from link") { push { linkScreen() } }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        col.addView(actions)
+
+        val ebooks = Shelf.list(this)
+        val onDevice = ebooks.filter { it.url.startsWith("file:") }
+        val online = ebooks.filter { !it.url.startsWith("file:") }
+        val audio = store.library()
         val rows = ArrayList<Row>()
-        if (ebooks.isNotEmpty()) {
-            rows.add(Row("Continue reading", "", null, null))
-            ebooks.forEach { e ->
-                val pct = (Shelf.progress(this, e.id) * 100).toInt()
-                rows.add(Row(e.title, pct.toString() + "% read  ·  " + e.author, e.cover) { openReader(e) })
-            }
+        rows.add(Row("On this device", "", null, null))
+        if (onDevice.isEmpty()) {
+            rows.add(Row("Nothing downloaded yet", "Import an EPUB, or open a book and choose Download.", "") {})
+        }
+        onDevice.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }) }
+        if (online.isNotEmpty()) {
+            rows.add(Row("Reading online", "", null, null))
+            online.forEach { e -> rows.add(Row(e.title, ebookLabel(e), e.cover) { openItem(itemOf(e)) }) }
         }
         if (audio.isNotEmpty()) {
-            rows.add(Row("Continue listening", "", null, null))
-            audio.forEach { b -> rows.add(Row(b.title, progressLabel(b), b.cover) { openBook(b) }) }
+            rows.add(Row("Audiobooks", "", null, null))
+            audio.forEach { b -> rows.add(Row(b.title, progressLabel(b), b.cover) { openItem(itemOf(b)) }) }
         }
-        return rowList(rows)
+        col.addView(rowList(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
+        return col
     }
+
+    private fun ebookLabel(e: Ebook): String =
+        (Shelf.progress(this, e.id) * 100).toInt().toString() + "% read  ·  " + e.author
+
+    private fun linkScreen(): View {
+        val col = column()
+        col.addView(text("Add from a link", 20f, Color.WHITE, true))
+        col.addView(text("Paste a magnet or .torrent link you have. Bad Wolf sends it to TorBox, then plays the audio or opens the EPUB.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        val link = EditText(this).apply {
+            hint = "magnet:?xt=... or https://...torrent"
+            setTextColor(Color.WHITE)
+            setHintTextColor(muted)
+            isSingleLine = true
+        }
+        col.addView(link)
+        col.addView(button("Send to TorBox", true) {
+            hideKeyboard(link)
+            addLink(link.text.toString().trim())
+        }, full(8))
+        return scroll(col)
+    }
+
+    // ---------- settings ----------
 
     private fun settingsScreen(): View {
         val col = column()
         col.addView(text("TorBox", 20f, Color.WHITE, true))
-        col.addView(text("Paste your TorBox API key (torbox.app, Settings, API). It is only stored on this phone.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        col.addView(text("Paste your TorBox API key (torbox.app, Settings, API). It is only stored on this phone. TorBox is only used when you choose it on a book or add a link.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
         val key = EditText(this).apply {
             setText(store.apiKey)
             hint = "API key"
@@ -306,313 +469,139 @@ class MainActivity : ComponentActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         col.addView(key)
-        val sw = Switch(this).apply {
-            text = "Stream through TorBox"
-            setTextColor(Color.WHITE)
-            isChecked = store.useTorBox
-            setPadding(0, dp(12), 0, dp(12))
-        }
-        col.addView(sw)
         col.addView(button("Save", true) {
             store.apiKey = key.text.toString()
-            store.useTorBox = sw.isChecked
             chapterCache.clear()
+            hideKeyboard(key)
             toast("Saved")
-        }, LinearLayout.LayoutParams(MATCH, dp(48)))
-        col.addView(text("Add from a link", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
-        col.addView(text("Paste a magnet or .torrent link you have. Bad Wolf sends it to TorBox, then plays the audio or opens the EPUB.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
-        val link = EditText(this).apply {
-            hint = "magnet:?xt=... or https://...torrent"
-            setTextColor(Color.WHITE)
-            setHintTextColor(muted)
-            isSingleLine = true
-        }
-        col.addView(link)
-        col.addView(button("Send to TorBox", true) { addLink(link.text.toString().trim()) }, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(8) })
-        col.addView(text("Without a key, Bad Wolf streams straight from the Internet Archive.", 13f, muted).apply { setPadding(0, dp(16), 0, 0) })
-        col.addView(text("Books come from LibriVox: free public-domain audiobooks read by volunteers.", 13f, muted).apply { setPadding(0, dp(8), 0, 0) })
+        }, full(12))
+        col.addView(text("Sources: LibriVox and Creative Commons audiobooks and public-domain scanned books from the Internet Archive, and ebooks from Project Gutenberg.", 13f, muted).apply { setPadding(0, dp(24), 0, 0) })
         return scroll(col)
     }
 
-    private fun openBook(b: Book) {
-        push { bookScreen(b) }
-    }
+    // ---------- book pages ----------
 
-    private fun bookScreen(b: Book): View {
-        val col = column()
+    private fun detailHeader(col: LinearLayout, cover: String, title: String, author: String, kind: String) {
         val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        img.load(b.cover)
-        col.addView(img, LinearLayout.LayoutParams(MATCH, dp(220)))
-        col.addView(text(b.title, 22f, Color.WHITE, true).apply {
+        if (cover.isNotBlank()) img.load(cover)
+        col.addView(img, LinearLayout.LayoutParams(MATCH, dp(240)))
+        col.addView(text(title, 22f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, 0)
         })
-        col.addView(text(b.author, 15f, muted).apply { gravity = Gravity.CENTER })
-        val status = text("", 13f, muted).apply {
+        col.addView(text(author, 15f, muted).apply { gravity = Gravity.CENTER })
+        col.addView(text(kind, 12f, accent).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(8))
-        }
+            setPadding(0, dp(4), 0, 0)
+        })
+    }
+
+    private fun audioDetail(b: Book): View {
+        val col = column()
+        detailHeader(col, b.cover, b.title, b.author, "Audiobook")
+        val status = text("Choose where to listen from:", 14f, muted).apply { setPadding(0, dp(16), 0, dp(8)) }
         col.addView(status)
-        val prog = store.progress(b.id)
-        val playBtn = button(if (prog != null) "Resume" else "Play", true) {}
-        playBtn.isEnabled = false
-        col.addView(playBtn, LinearLayout.LayoutParams(MATCH, dp(52)))
+        val choices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(choices)
         val chapterBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, 0)
         }
         col.addView(chapterBox)
 
-        fun showChapters(chs: List<Chapter>) {
-            chapterBox.removeAllViews()
-            chs.forEachIndexed { i, c ->
-                val color = if (prog != null && prog.chapter == i) accent else Color.WHITE
-                val row = text((i + 1).toString() + ".  " + c.title, 15f, color).apply {
-                    setPadding(0, dp(10), 0, dp(10))
-                    setOnClickListener { play(b, chs, i, 0L) }
-                }
-                chapterBox.addView(row)
+        fun load(viaTorBox: Boolean) {
+            val cacheKey = b.id + "|" + viaTorBox
+            choices.visibility = View.GONE
+            val cached = chapterCache[cacheKey]
+            if (cached != null) {
+                status.text = if (viaTorBox) "Streaming through TorBox" else "Streaming from the Internet Archive"
+                showChapters(b, cached, chapterBox)
+                return
             }
-            playBtn.isEnabled = true
-            playBtn.setOnClickListener {
-                val p = store.progress(b.id)
-                if (p != null && p.chapter < chs.size) play(b, chs, p.chapter, p.positionMs) else play(b, chs, 0, 0L)
-            }
-        }
-
-        val cached = chapterCache[b.id]
-        if (cached != null) {
-            status.text = "Ready"
-            showChapters(cached)
-        } else {
             lifecycleScope.launch {
                 try {
-                    val chs = resolver.chapters(b) { s -> status.text = s }
-                    chapterCache[b.id] = chs
+                    val chs = resolver.chapters(b, viaTorBox) { s -> status.text = s }
+                    chapterCache[cacheKey] = chs
                     store.setChapterCount(b.id, chs.size)
-                    showChapters(chs)
+                    showChapters(b, chs, chapterBox)
                 } catch (e: Exception) {
-                    status.text = "Could not load this book: " + e.message
-                }
-            }
-        }
-        return scroll(col)
-    }
-
-    private fun playerScreen(): View {
-        val col = column()
-        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        var artLoaded = false
-        col.addView(img, LinearLayout.LayoutParams(MATCH, dp(260)))
-        val bookTitle = text("", 20f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-        }
-        val chTitle = text("", 15f, muted).apply { gravity = Gravity.CENTER }
-        col.addView(bookTitle)
-        col.addView(chTitle)
-
-        val seek = SeekBar(this).apply { max = 1000 }
-        col.addView(seek, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(16) })
-        val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pos = text("0:00", 13f, muted)
-        val dur = text("0:00", 13f, muted).apply { gravity = Gravity.END }
-        times.addView(pos, LinearLayout.LayoutParams(0, WRAP, 1f))
-        times.addView(dur, LinearLayout.LayoutParams(0, WRAP, 1f))
-        col.addView(times)
-
-        var dragging = false
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {}
-            override fun onStartTrackingTouch(s: SeekBar?) {
-                dragging = true
-            }
-            override fun onStopTrackingTouch(s: SeekBar?) {
-                dragging = false
-                val ctl = controller ?: return
-                val d = ctl.duration
-                if (d > 0) ctl.seekTo(d * seek.progress / 1000)
-            }
-        })
-
-        fun addTo(row: LinearLayout, v: View, width: Int) {
-            row.addView(v, LinearLayout.LayoutParams(dp(width), dp(52)).apply { setMargins(dp(4), 0, dp(4), 0) })
-        }
-
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, 0)
-        }
-        val playBtn = button("Play", true) { togglePlay() }
-        addTo(row1, button("⏮") { controller?.seekToPreviousMediaItem() }, 52)
-        addTo(row1, button("-30") { controller?.let { it.seekTo(maxOf(0L, it.currentPosition - 30000)) } }, 64)
-        addTo(row1, playBtn, 88)
-        addTo(row1, button("+30") { controller?.let { it.seekTo(it.currentPosition + 30000) } }, 64)
-        addTo(row1, button("⏭") { controller?.seekToNextMediaItem() }, 52)
-        col.addView(row1)
-
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-        }
-        val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
-        val speedBtn = button(speedLabel(store.speed)) {}
-        speedBtn.setOnClickListener {
-            val next = speeds[(speeds.indexOf(store.speed) + 1) % speeds.size]
-            store.speed = next
-            controller?.setPlaybackSpeed(next)
-            speedBtn.text = speedLabel(next)
-        }
-        val sleeps = listOf(0, 15, 30, 45, 60)
-        val sleepBtn = button(sleepLabel()) {}
-        sleepBtn.setOnClickListener {
-            val cur = if (PlaybackService.sleepAtMs == 0L) 0 else sleepMinutes
-            val next = sleeps[(sleeps.indexOf(cur) + 1) % sleeps.size]
-            sleepMinutes = next
-            PlaybackService.sleepAtMs = if (next == 0) 0L else System.currentTimeMillis() + next * 60000L
-            sleepBtn.text = sleepLabel()
-        }
-        addTo(row2, speedBtn, 120)
-        addTo(row2, sleepBtn, 150)
-        col.addView(row2)
-
-        ticker = {
-            val ctl = controller
-            if (ctl != null && ctl.mediaItemCount > 0) {
-                val m = ctl.mediaMetadata
-                if (!artLoaded && m.artworkUri != null) {
-                    img.load(m.artworkUri)
-                    artLoaded = true
-                }
-                bookTitle.text = (m.artist ?: "").toString()
-                chTitle.text = (m.title ?: "").toString() + "  (" + (ctl.currentMediaItemIndex + 1) + "/" + ctl.mediaItemCount + ")"
-                val d = ctl.duration
-                val p = ctl.currentPosition
-                if (!dragging && d > 0) seek.progress = (p * 1000 / d).toInt()
-                pos.text = fmt(p)
-                dur.text = if (d > 0) fmt(d) else "--:--"
-                val busy = ctl.playWhenReady && ctl.playbackState == Player.STATE_BUFFERING
-                playBtn.text = if (busy) "…" else if (ctl.isPlaying) "Pause" else "Play"
-                sleepBtn.text = sleepLabel()
-            }
-        }
-        return scroll(col)
-    }
-
-    // ---------- reading ----------
-
-    private class Row(val title: String, val subtitle: String, val cover: String?, val onClick: (() -> Unit)?)
-
-    private var lastReadQuery = ""
-    private var lastReadResults: List<Ebook>? = null
-
-    private fun rowList(rows: List<Row>): ListView {
-        val lv = ListView(this)
-        lv.divider = null
-        lv.adapter = object : BaseAdapter() {
-            override fun getCount(): Int = rows.size
-            override fun getItem(position: Int): Any = rows[position]
-            override fun getItemId(position: Int): Long = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                val r = rows[position]
-                if (r.onClick == null) {
-                    return text(r.title, 20f, Color.WHITE, true).apply { setPadding(dp(16), dp(16), dp(16), dp(6)) }
-                }
-                val row = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(16), dp(8), dp(16), dp(8))
-                }
-                val img = ImageView(this@MainActivity).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(card)
-                }
-                if (!r.cover.isNullOrBlank()) img.load(r.cover)
-                row.addView(img, LinearLayout.LayoutParams(dp(56), dp(80)))
-                val col = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), 0, 0, 0)
-                }
-                col.addView(text(r.title, 16f, Color.WHITE, true).apply { maxLines = 2 })
-                col.addView(text(r.subtitle, 13f, muted).apply { maxLines = 2 })
-                row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
-                return row
-            }
-        }
-        lv.setOnItemClickListener { _, _, position, _ -> rows[position].onClick?.invoke() }
-        return lv
-    }
-
-    private fun readSearchScreen(): View {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-        }
-        val input = EditText(this).apply {
-            hint = "Search free ebooks"
-            setText(lastReadQuery)
-            setTextColor(Color.WHITE)
-            setHintTextColor(muted)
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-        }
-        bar.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val status = text("", 13f, muted).apply { setPadding(dp(16), 0, dp(16), dp(4)) }
-        val listHolder = FrameLayout(this)
-
-        fun show(books: List<Ebook>) {
-            listHolder.removeAllViews()
-            val rows = ArrayList<Row>()
-            books.filter { !it.url.startsWith("ia:") }.forEach { e -> rows.add(Row(e.title, e.author, e.cover) { openReader(e) }) }
-            val ia = books.filter { it.url.startsWith("ia:") }
-            if (ia.isNotEmpty()) {
-                rows.add(Row("From the Internet Archive", "", null, null))
-                ia.forEach { e -> rows.add(Row(e.title, e.author + "  ·  scanned book", e.cover) { openReader(e) }) }
-            }
-            listHolder.addView(rowList(rows))
-        }
-
-        fun label(count: Int): String =
-            if (lastReadQuery.isBlank()) "Most popular on Project Gutenberg" else count.toString() + " results"
-
-        fun doSearch() {
-            lastReadQuery = input.text.toString()
-            status.text = "Searching…"
-            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
-            lifecycleScope.launch {
-                try {
-                    val r = Gutenberg.search(lastReadQuery) + (try { Archive.searchTexts(lastReadQuery) } catch (x: Exception) { emptyList() })
-                    lastReadResults = r
-                    status.text = label(r.size)
-                    show(r)
-                } catch (e: Exception) {
-                    status.text = "Search failed: " + e.message
+                    status.text = e.message ?: "Something went wrong"
+                    choices.visibility = View.VISIBLE
                 }
             }
         }
 
-        bar.addView(button("Go", true) { doSearch() }, LinearLayout.LayoutParams(dp(64), dp(44)).apply { setMargins(dp(8), 0, 0, 0) })
-        input.setOnEditorActionListener { _, _, _ ->
-            doSearch()
-            true
-        }
-        col.addView(bar)
-        col.addView(button("Import your own EPUB") { importLauncher.launch(arrayOf("*/*")) }, LinearLayout.LayoutParams(MATCH, dp(44)).apply { setMargins(dp(16), 0, dp(16), dp(8)) })
-        col.addView(status)
-        col.addView(listHolder, LinearLayout.LayoutParams(MATCH, 0, 1f))
-
-        val cached = lastReadResults
-        if (cached != null) {
-            status.text = label(cached.size)
-            show(cached)
+        if (b.id.startsWith("tb_")) {
+            choices.addView(button("Play from TorBox", true) { load(true) }, full(0))
         } else {
-            doSearch()
+            choices.addView(button("Stream from Internet Archive", true) { load(false) }, full(0))
+            choices.addView(button("Get it through TorBox") { load(true) }, full(8))
         }
-        return col
+        return scroll(col)
+    }
+
+    private fun showChapters(b: Book, chs: List<Chapter>, box: LinearLayout) {
+        box.removeAllViews()
+        val prog = store.progress(b.id)
+        val label = if (prog != null && prog.chapter < chs.size) "Resume chapter " + (prog.chapter + 1) else "Play"
+        box.addView(button(label, true) {
+            val p = store.progress(b.id)
+            if (p != null && p.chapter < chs.size) play(b, chs, p.chapter, p.positionMs) else play(b, chs, 0, 0L)
+        }, full(0))
+        chs.forEachIndexed { i, c ->
+            val color = if (prog != null && prog.chapter == i) accent else Color.WHITE
+            box.addView(text((i + 1).toString() + ".  " + c.title, 15f, color).apply {
+                setPadding(0, dp(10), 0, dp(10))
+                setOnClickListener { play(b, chs, i, 0L) }
+            })
+        }
+    }
+
+    private fun ebookDetail(e: Ebook): View {
+        val col = column()
+        val kind = when {
+            e.url.startsWith("file:") -> "Ebook  ·  on this device"
+            e.url.startsWith("ia:") -> "Scanned book  ·  Internet Archive"
+            else -> "Ebook  ·  Project Gutenberg"
+        }
+        detailHeader(col, e.cover, e.title, e.author, kind)
+        val pct = (Shelf.progress(this, e.id) * 100).toInt()
+        if (pct > 0) col.addView(text(pct.toString() + "% read", 14f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        })
+        col.addView(text("Choose where to read it from:", 14f, muted).apply { setPadding(0, dp(16), 0, dp(8)) })
+        when {
+            e.url.startsWith("file:") -> col.addView(button("Read", true) { push { readerScreen(e) } }, full(0))
+            e.url.startsWith("ia:") -> col.addView(button("Download from Internet Archive", true) {
+                downloadEbook(e.title) { Archive.downloadEpub(this, e.url.removePrefix("ia:")) }
+            }, full(0))
+            else -> {
+                col.addView(button("Read online (Project Gutenberg)", true) { push { readerScreen(e) } }, full(0))
+                col.addView(button("Download to this device") { downloadEbook(e.title) { gutenbergEpub(e.id) } }, full(8))
+            }
+        }
+        return scroll(col)
+    }
+
+    private suspend fun gutenbergEpub(id: Int): File {
+        val f = File(cacheDir, "pg" + id + ".epub")
+        f.writeBytes(Net.bytes("https://www.gutenberg.org/ebooks/" + id + ".epub3.images"))
+        return f
+    }
+
+    private fun downloadEbook(title: String, fetch: suspend () -> File) {
+        toast("Downloading " + title + "…")
+        lifecycleScope.launch {
+            try {
+                val book = withContext(Dispatchers.IO) { Importer.importEpub(this@MainActivity, Uri.fromFile(fetch())) }
+                Shelf.add(this@MainActivity, book)
+                toast("Saved to your Library")
+                push { readerScreen(book) }
+            } catch (ex: Exception) {
+                toast("Couldn't download: " + (ex.message ?: "unknown error"))
+            }
+        }
     }
 
     private fun importBook(uri: Uri) {
@@ -622,33 +611,9 @@ class MainActivity : ComponentActivity() {
                 val book = withContext(Dispatchers.IO) { Importer.importEpub(this@MainActivity, uri) }
                 Shelf.add(this@MainActivity, book)
                 toast("Added " + book.title)
-                openReader(book)
+                push { readerScreen(book) }
             } catch (e: Exception) {
                 toast("Couldn't import: " + (e.message ?: "unknown error"))
-            }
-        }
-    }
-
-    private fun openReader(e: Ebook) {
-        if (e.url.startsWith("ia:")) {
-            fetchArchiveEpub(e)
-            return
-        }
-        push { readerScreen(e) }
-    }
-
-    private fun fetchArchiveEpub(e: Ebook) {
-        toast("Downloading " + e.title + "…")
-        lifecycleScope.launch {
-            try {
-                val book = withContext(Dispatchers.IO) {
-                    val file = Archive.downloadEpub(this@MainActivity, e.url.removePrefix("ia:"))
-                    Importer.importEpub(this@MainActivity, Uri.fromFile(file))
-                }
-                Shelf.add(this@MainActivity, book)
-                push { readerScreen(book) }
-            } catch (ex: Exception) {
-                toast("Couldn't open: " + (ex.message ?: "unknown error"))
             }
         }
     }
@@ -656,7 +621,7 @@ class MainActivity : ComponentActivity() {
     private fun addLink(link: String) {
         val key = store.apiKey
         if (key.isBlank()) {
-            toast("Save your TorBox key first")
+            toast("Save your TorBox key in Settings first")
             return
         }
         if (link.isBlank()) {
@@ -696,7 +661,7 @@ class MainActivity : ComponentActivity() {
         if (hasAudio) {
             val b = Book("tb_" + tid, s.name.ifBlank { "TorBox download" }, "From TorBox")
             store.addToLibrary(b)
-            openBook(b)
+            push { audioDetail(b) }
         } else if (epub != null) {
             toast("Opening " + epub.key)
             val book = withContext(Dispatchers.IO) {
@@ -710,6 +675,8 @@ class MainActivity : ComponentActivity() {
             toast("No audio or EPUB files found in that download")
         }
     }
+
+    // ---------- reader ----------
 
     private fun readerScreen(e: Ebook): View {
         Shelf.add(this, e)
@@ -831,7 +798,109 @@ class MainActivity : ComponentActivity() {
         return frame
     }
 
-    // ---------- playback ----------
+    // ---------- player ----------
+
+    private fun playerScreen(): View {
+        val col = column()
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        var artLoaded = false
+        col.addView(img, LinearLayout.LayoutParams(MATCH, dp(260)))
+        val bookTitle = text("", 20f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        }
+        val chTitle = text("", 15f, muted).apply { gravity = Gravity.CENTER }
+        col.addView(bookTitle)
+        col.addView(chTitle)
+
+        val seek = SeekBar(this).apply { max = 1000 }
+        col.addView(seek, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(16) })
+        val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val pos = text("0:00", 13f, muted)
+        val dur = text("0:00", 13f, muted).apply { gravity = Gravity.END }
+        times.addView(pos, LinearLayout.LayoutParams(0, WRAP, 1f))
+        times.addView(dur, LinearLayout.LayoutParams(0, WRAP, 1f))
+        col.addView(times)
+
+        var dragging = false
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {}
+            override fun onStartTrackingTouch(s: SeekBar?) {
+                dragging = true
+            }
+            override fun onStopTrackingTouch(s: SeekBar?) {
+                dragging = false
+                val ctl = controller ?: return
+                val d = ctl.duration
+                if (d > 0) ctl.seekTo(d * seek.progress / 1000)
+            }
+        })
+
+        fun addTo(row: LinearLayout, v: View, width: Int) {
+            row.addView(v, LinearLayout.LayoutParams(dp(width), dp(52)).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }
+        val playBtn = button("Play", true) { togglePlay() }
+        addTo(row1, button("⏮") { controller?.seekToPreviousMediaItem() }, 52)
+        addTo(row1, button("-30") { controller?.let { it.seekTo(maxOf(0L, it.currentPosition - 30000)) } }, 64)
+        addTo(row1, playBtn, 88)
+        addTo(row1, button("+30") { controller?.let { it.seekTo(it.currentPosition + 30000) } }, 64)
+        addTo(row1, button("⏭") { controller?.seekToNextMediaItem() }, 52)
+        col.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        }
+        val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+        val speedBtn = button(speedLabel(store.speed)) {}
+        speedBtn.setOnClickListener {
+            val next = speeds[(speeds.indexOf(store.speed) + 1) % speeds.size]
+            store.speed = next
+            controller?.setPlaybackSpeed(next)
+            speedBtn.text = speedLabel(next)
+        }
+        val sleeps = listOf(0, 15, 30, 45, 60)
+        val sleepBtn = button(sleepLabel()) {}
+        sleepBtn.setOnClickListener {
+            val cur = if (PlaybackService.sleepAtMs == 0L) 0 else sleepMinutes
+            val next = sleeps[(sleeps.indexOf(cur) + 1) % sleeps.size]
+            sleepMinutes = next
+            PlaybackService.sleepAtMs = if (next == 0) 0L else System.currentTimeMillis() + next * 60000L
+            sleepBtn.text = sleepLabel()
+        }
+        addTo(row2, speedBtn, 120)
+        addTo(row2, sleepBtn, 150)
+        col.addView(row2)
+
+        ticker = {
+            val ctl = controller
+            if (ctl != null && ctl.mediaItemCount > 0) {
+                val m = ctl.mediaMetadata
+                if (!artLoaded && m.artworkUri != null) {
+                    img.load(m.artworkUri)
+                    artLoaded = true
+                }
+                bookTitle.text = (m.artist ?: "").toString()
+                chTitle.text = (m.title ?: "").toString() + "  (" + (ctl.currentMediaItemIndex + 1) + "/" + ctl.mediaItemCount + ")"
+                val d = ctl.duration
+                val p = ctl.currentPosition
+                if (!dragging && d > 0) seek.progress = (p * 1000 / d).toInt()
+                pos.text = fmt(p)
+                dur.text = if (d > 0) fmt(d) else "--:--"
+                val busy = ctl.playWhenReady && ctl.playbackState == Player.STATE_BUFFERING
+                playBtn.text = if (busy) "…" else if (ctl.isPlaying) "Pause" else "Play"
+                sleepBtn.text = sleepLabel()
+            }
+        }
+        return scroll(col)
+    }
 
     private fun play(b: Book, chs: List<Chapter>, index: Int, positionMs: Long) {
         val c = controller
@@ -886,15 +955,18 @@ class MainActivity : ComponentActivity() {
 
     // ---------- helpers ----------
 
-    private fun bookList(books: List<Book>, subtitle: (Book) -> String, onClick: (Book) -> Unit): ListView {
+    private fun rowList(rows: List<Row>): ListView {
         val lv = ListView(this)
         lv.divider = null
         lv.adapter = object : BaseAdapter() {
-            override fun getCount(): Int = books.size
-            override fun getItem(position: Int): Any = books[position]
+            override fun getCount(): Int = rows.size
+            override fun getItem(position: Int): Any = rows[position]
             override fun getItemId(position: Int): Long = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                val b = books[position]
+                val r = rows[position]
+                if (r.onClick == null) {
+                    return text(r.title, 20f, Color.WHITE, true).apply { setPadding(dp(16), dp(16), dp(16), dp(6)) }
+                }
                 val row = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -902,21 +974,22 @@ class MainActivity : ComponentActivity() {
                 }
                 val img = ImageView(this@MainActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(card)
+                    setBackgroundColor(cardColor)
                 }
-                img.load(b.cover)
-                row.addView(img, LinearLayout.LayoutParams(dp(64), dp(64)))
+                val cover = r.cover
+                if (!cover.isNullOrBlank()) img.load(cover)
+                row.addView(img, LinearLayout.LayoutParams(dp(56), dp(80)))
                 val col = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(12), 0, 0, 0)
                 }
-                col.addView(text(b.title, 16f, Color.WHITE, true).apply { maxLines = 2 })
-                col.addView(text(subtitle(b), 13f, muted).apply { maxLines = 2 })
+                col.addView(text(r.title, 16f, Color.WHITE, true).apply { maxLines = 2 })
+                col.addView(text(r.subtitle, 13f, muted).apply { maxLines = 2 })
                 row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
                 return row
             }
         }
-        lv.setOnItemClickListener { _, _, position, _ -> onClick(books[position]) }
+        lv.setOnItemClickListener { _, _, position, _ -> rows[position].onClick?.invoke() }
         return lv
     }
 
@@ -925,6 +998,13 @@ class MainActivity : ComponentActivity() {
         val total = store.chapterCount(b.id)
         val of = if (total > 0) " of " + total else ""
         return "Chapter " + (p.chapter + 1) + of + "  ·  " + fmt(p.positionMs) + "  ·  " + b.author
+    }
+
+    private fun full(top: Int): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(MATCH, dp(52)).apply { topMargin = dp(top) }
+
+    private fun hideKeyboard(v: View) {
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -946,7 +1026,7 @@ class MainActivity : ComponentActivity() {
         isAllCaps = false
         textSize = 15f
         setTextColor(if (primary) Color.BLACK else Color.WHITE)
-        background = pill(if (primary) accent else card)
+        background = pill(if (primary) accent else cardColor)
         setOnClickListener { onClick() }
     }
 

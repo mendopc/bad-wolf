@@ -65,7 +65,7 @@ class Store(context: Context) {
     }
 
     fun saveProgress(bookId: String, chapter: Int, positionMs: Long) {
-        prefs.edit().putString("prog_" + bookId, chapter.toString() + "|" + positionMs).apply()
+        prefs.edit().putString("prog_" + bookId, chapter.toString() + "|" + positionMs).putLong("seen_a" + bookId, System.currentTimeMillis()).apply()
     }
 
     fun removeFromLibrary(id: String) {
@@ -73,6 +73,8 @@ class Store(context: Context) {
         library().filter { it.id != id }.forEach { arr.put(it.toJson()) }
         prefs.edit().putString("library", arr.toString()).remove("prog_" + id).apply()
     }
+
+    fun lastPlayed(id: String): Long = prefs.getLong("seen_a" + id, 0L)
 
     fun clearProgress(id: String) {
         prefs.edit().remove("prog_" + id).apply()

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -431,29 +432,41 @@ class Meta {
       queries.add(longest);
     }
     queries.add(c.replaceAll(RegExp(r'\b\d{1,2}\b'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim());
-    Future<BookMatch?> one(String q) async {
+    // Words that identify the book. Short numbers ("18", "01") are usually site or file numbers, not part of the title.
+    final want = words(c).where((w) => !RegExp(r'^\d{1,3}$').hasMatch(w)).toSet();
+    if (want.isEmpty) return null;
+    final picks = <String, (double, BookMatch)>{};
+    Future<void> one(String q) async {
       try {
-        final u = Uri.https('openlibrary.org', '/search.json', {'q': q, 'limit': '8', 'fields': 'title,author_name,cover_i'});
+        final u = Uri.https('openlibrary.org', '/search.json',
+            {'q': q, 'limit': '10', 'fields': 'title,author_name,cover_i,edition_count'});
         final docs = (jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 20)))['docs'] as List)
             .cast<Map<String, dynamic>>();
-        BookMatch? noCover;
         for (final d in docs) {
           final t = (d['title'] ?? '') as String;
-          if (t.isEmpty || !similar(t, c)) continue;
+          if (t.isEmpty) continue;
           final al = d['author_name'] as List?;
           final a = (al == null || al.isEmpty) ? '' : al.first.toString();
+          final tw = words(t);
+          if (tw.isEmpty) continue;
+          // How much of the user's name this book explains (title or author), and how much of the book's title the user's name has.
+          final covered = want.where((w) => tw.contains(w) || words(a).contains(w)).length / want.length;
+          final precise = tw.where(want.contains).length / tw.length;
+          if (precise < 0.6 || covered < 0.5) continue;
           final cov = (d['cover_i'] ?? 0) as int;
-          if (cov > 0) return BookMatch(t, a, 'https://covers.openlibrary.org/b/id/$cov-L.jpg');
-          noCover ??= BookMatch(t, a, '');
+          final eds = ((d['edition_count'] ?? 0) as num).toDouble();
+          final score = covered * 3 + precise + math.log(eds + 1) * 0.15 + (cov > 0 ? 0.3 : 0);
+          final m = BookMatch(t, a, cov > 0 ? 'https://covers.openlibrary.org/b/id/$cov-L.jpg' : '');
+          final k = '${t.toLowerCase()}|${a.toLowerCase()}';
+          if (!picks.containsKey(k) || picks[k]!.$1 < score) picks[k] = (score, m);
         }
-        return noCover;
-      } catch (_) {
-        return null;
-      }
+      } catch (_) {}
     }
 
-    final results = await Future.wait(queries.where((q) => q.length >= 3).take(maxQueries).map(one));
-    return results.firstWhere((m) => m != null && m.cover.isNotEmpty, orElse: () => results.firstWhere((m) => m != null, orElse: () => null));
+    await Future.wait(queries.where((q) => q.length >= 3).take(maxQueries).map(one));
+    if (picks.isEmpty) return null;
+    final best = picks.values.reduce((x, y) => x.$1 >= y.$1 ? x : y);
+    return best.$2;
   }
 }
 

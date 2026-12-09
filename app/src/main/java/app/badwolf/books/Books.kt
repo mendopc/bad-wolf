@@ -229,7 +229,7 @@ const val READER_JS = """
   document.body.appendChild(bw);
   var st = document.createElement('style');
   document.head.appendChild(st);
-  var page = 0, total = 1, period = 1, moved = false, sx = 0, sy = 0, st = 0, dragging = false;
+  var page = 0, total = 1, period = 1, moved = false, sx = 0, sy = 0, t0 = 0, dragging = false;
   function setX(x, anim) {
     bw.style.transition = anim ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none';
     bw.style.transform = 'translateX(' + x + 'px)';
@@ -263,7 +263,7 @@ const val READER_JS = """
   window.addEventListener('resize', relayout);
   // Pages follow the finger, then snap to the next or previous page.
   document.addEventListener('touchstart', function(e) {
-    sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); moved = false; dragging = false;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; t0 = Date.now(); moved = false; dragging = false;
   }, {passive: true});
   document.addEventListener('touchmove', function(e) {
     var dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
@@ -279,7 +279,7 @@ const val READER_JS = """
     dragging = false;
     moved = true;
     var dx = e.changedTouches[0].clientX - sx;
-    var v = dx / Math.max(1, Date.now() - st);
+    var v = dx / Math.max(1, Date.now() - t0);
     var w = pw();
     if (dx < -w * 0.2 || v < -0.4) page += 1;
     else if (dx > w * 0.2 || v > 0.4) page -= 1;

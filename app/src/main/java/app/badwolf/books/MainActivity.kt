@@ -539,6 +539,19 @@ class MainActivity : ComponentActivity() {
             hideKeyboard(link)
             addLink(link.text.toString().trim())
         }, full(8))
+        col.addView(text("Download from a link", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
+        col.addView(text("Paste a direct link to a PDF, EPUB, CBZ, TXT or HTML file. Bad Wolf downloads it and adds it to your Library.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        val fileLink = EditText(this).apply {
+            hint = "https://.../book.pdf"
+            setTextColor(Color.WHITE)
+            setHintTextColor(muted)
+            isSingleLine = true
+        }
+        col.addView(fileLink)
+        col.addView(button("Download and import", true) {
+            hideKeyboard(fileLink)
+            downloadLink(fileLink.text.toString().trim())
+        }, full(8))
         return scroll(col)
     }
 
@@ -761,6 +774,31 @@ class MainActivity : ComponentActivity() {
                 push { readerScreen(book) }
             } catch (e: Exception) {
                 toast("Couldn't import: " + (e.message ?: "unknown error"))
+            }
+        }
+    }
+
+    private fun downloadLink(url: String) {
+        if (!url.startsWith("http")) {
+            toast("Paste a link that starts with http")
+            return
+        }
+        toast("Downloading…")
+        lifecycleScope.launch {
+            val dir = File(cacheDir, "dl_" + System.currentTimeMillis())
+            try {
+                dir.mkdirs()
+                val name = Uri.decode(url.substringBefore('?').substringAfterLast('/')).replace('/', '_').ifBlank { "book" }
+                val f = File(dir, name)
+                Net.download(url, f)
+                val book = withContext(Dispatchers.IO) { Importer.importAny(this@MainActivity, Uri.fromFile(f)) }
+                Shelf.add(this@MainActivity, book)
+                toast("Added " + book.title)
+                push { readerScreen(book) }
+            } catch (e: Exception) {
+                toast("Couldn't download: " + (e.message ?: "error"))
+            } finally {
+                dir.deleteRecursively()
             }
         }
     }

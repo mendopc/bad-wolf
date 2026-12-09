@@ -54,7 +54,8 @@ jobs:
           path: BadWolf.apk
 
   ios:
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -87,6 +88,7 @@ jobs:
 
   release:
     needs: [android, ios]
+    if: always() && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -100,4 +102,4 @@ jobs:
           gh release create flutter -R ${{ github.repository }} --target ${{ github.sha }} \
             --title "Bad Wolf for Android and iPhone" \
             --notes "BadWolf.apk installs on Android. BadWolf.ipa is unsigned: install it with SideStore, which signs it with your Apple ID." \
-            BadWolf.apk BadWolf.ipa
+            $(ls BadWolf.apk BadWolf.ipa 2>/dev/null)

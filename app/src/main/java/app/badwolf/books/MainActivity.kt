@@ -2,6 +2,7 @@ package app.badwolf.books
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -30,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -50,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import org.json.JSONObject
 
 private const val MATCH = -1
 private const val WRAP = -2
@@ -217,18 +220,14 @@ class MainActivity : ComponentActivity() {
 
     private fun itemOf(e: Ebook) = Item(e.title, e.author, e.cover, null, e)
 
-    private fun homeScreen(): View {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(24))
-        }
-        val cont = Shelf.list(this).take(8).map { itemOf(it) } + store.library().take(8).map { itemOf(it) }
-        if (cont.isNotEmpty()) addRow(col, "Continue", cont)
-        if (store.apiKey.isNotBlank()) addAsyncRow(col, "In your TorBox", "t:")
-        val lastEbook = Shelf.list(this).firstOrNull { it.author.isNotBlank() }
+    // Every row Home can show, in order. The user can switch any of them off in Settings.
+    private fun homeRows(): List<Pair<String, String>> {
         val specs = ArrayList<Pair<String, String>>()
+        specs.add(Pair("Continue", "c:"))
+        if (store.apiKey.isNotBlank()) specs.add(Pair("In your TorBox", "t:"))
         specs.add(Pair("Top audiobooks", "a:"))
         specs.add(Pair("Top ebooks", "e:"))
+        val lastEbook = Shelf.list(this).firstOrNull { it.author.isNotBlank() && it.author != "In your TorBox" }
         if (lastEbook != null) specs.add(Pair("More by " + lastEbook.author, "e:author:" + lastEbook.author))
         specs.add(Pair("Mystery & detective", "e:topic:detective"))
         specs.add(Pair("Mystery audiobooks", "a:subject:mystery"))
@@ -239,9 +238,40 @@ class MainActivity : ComponentActivity() {
         specs.add(Pair("Romance", "e:topic:love stories"))
         specs.add(Pair("Fairy tales & fantasy", "e:topic:fairy tales"))
         specs.add(Pair("Poetry", "e:topic:poetry"))
-        specs.forEach { addAsyncRow(col, it.first, it.second) }
         Addons.list(this).forEach { ad ->
-            ad.catalogs.forEach { cat -> addAsyncRow(col, cat.name + "  ·  " + ad.name, "x:" + ad.id + "" + cat.id) }
+            ad.catalogs.forEach { cat -> specs.add(Pair(cat.name + "  ·  " + ad.name, "x:" + ad.id + "\u0001" + cat.id)) }
+        }
+        return specs
+    }
+
+    private fun rowKey(spec: String): String = if (spec.startsWith("e:author:")) "e:author:" else spec
+
+    private fun hiddenRows(): Set<String> =
+        getSharedPreferences("badwolf", MODE_PRIVATE).getStringSet("hidden_rows", emptySet()) ?: emptySet()
+
+    private fun setRowHidden(key: String, hidden: Boolean) {
+        val set = HashSet(hiddenRows())
+        if (hidden) set.add(key) else set.remove(key)
+        getSharedPreferences("badwolf", MODE_PRIVATE).edit().putStringSet("hidden_rows", set).apply()
+    }
+
+    private fun homeScreen(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(24))
+        }
+        val hidden = hiddenRows()
+        for ((title, spec) in homeRows()) {
+            if (rowKey(spec) in hidden) continue
+            if (spec == "c:") {
+                val cont = Shelf.list(this).take(8).map { itemOf(it) } + store.library().take(8).map { itemOf(it) }
+                if (cont.isNotEmpty()) addRow(col, title, cont)
+            } else {
+                addAsyncRow(col, title, spec)
+            }
+        }
+        if (col.childCount == 0) {
+            col.addView(text("All Home rows are switched off. Turn some on in Settings.", 15f, muted).apply { setPadding(dp(16), dp(24), dp(16), 0) })
         }
         return scroll(col)
     }
@@ -509,6 +539,19 @@ class MainActivity : ComponentActivity() {
             hideKeyboard(key)
             toast("Saved")
         }, full(12))
+        col.addView(text("Home screen", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
+        col.addView(text("Choose which rows show on Home.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(4)) })
+        val hiddenNow = hiddenRows()
+        homeRows().forEach { (title, spec) ->
+            val sw = Switch(this).apply {
+                text = title
+                setTextColor(Color.WHITE)
+                isChecked = rowKey(spec) !in hiddenNow
+                setPadding(0, dp(8), 0, dp(8))
+                setOnCheckedChangeListener { _, on -> setRowHidden(rowKey(spec), !on) }
+            }
+            col.addView(sw, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
         col.addView(text("Addons", 20f, Color.WHITE, true).apply { setPadding(0, dp(28), 0, 0) })
         col.addView(text("Add your own catalogs, search and sources by pasting an addon's manifest link.", 14f, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
         Addons.list(this).forEach { ad ->
@@ -798,15 +841,22 @@ class MainActivity : ComponentActivity() {
     private fun loadSources(box: LinearLayout, type: String, id: String, title: String, author: String, cover: String) {
         val addons = Addons.list(this).filter { it.sources }
         val useTb = store.apiKey.isNotBlank()
-        if (addons.isEmpty() && !useTb) return
-        box.addView(text("From your addons", 18f, Color.WHITE, true).apply { setPadding(0, dp(20), 0, dp(4)) })
-        val status = text("Checking your addons…", 13f, muted)
+        val usePublic = !(id.startsWith("pg:") || id.startsWith("ia:") || id.startsWith("lv:") || id.startsWith("tbx:"))
+        if (addons.isEmpty() && !useTb && !usePublic) return
+        box.addView(text("Find a copy", 18f, Color.WHITE, true).apply { setPadding(0, dp(20), 0, dp(4)) })
+        val status = text("Searching your TorBox and free libraries…", 13f, muted)
         box.addView(status)
         lifecycleScope.launch {
             var count = 0
             if (useTb) {
                 for (src in torboxSources(type, id, title)) {
                     box.addView(sourceButton(tbAddon, src, id, title, author, cover), full(8))
+                    count++
+                }
+            }
+            if (usePublic) {
+                for (hit in publicSources(type, title, author)) {
+                    box.addView(button(hit.first) { hit.second() }, full(8))
                     count++
                 }
             }
@@ -817,7 +867,7 @@ class MainActivity : ComponentActivity() {
                     count++
                 }
             }
-            status.text = if (count == 0) "No extra sources found" else count.toString() + " sources"
+            status.text = if (count == 0) "Nothing found in your TorBox or the free libraries" else count.toString() + " found"
         }
     }
 
@@ -841,10 +891,11 @@ class MainActivity : ComponentActivity() {
             }
             return out
         }
-        if (type == "ebook") {
+        run {
             files.filter { it.name.lowercase().endsWith(".epub") && (TorBoxLibrary.matches(title, it.name) || TorBoxLibrary.matches(title, it.downloadName)) }
                 .forEach { out.add(Source("Your TorBox: " + it.name, "epub", TorBoxLibrary.url(key, it), emptyList())) }
-        } else {
+        }
+        run {
             files.filter { isAudio(it.name) && TorBoxLibrary.matches(title, it.downloadName) }
                 .groupBy { it.kind + ":" + it.downloadId }.values.forEach { fs ->
                     val sorted = fs.sortedBy { it.name }
@@ -852,6 +903,44 @@ class MainActivity : ComponentActivity() {
                 }
         }
         return out
+    }
+
+    // Free, legal copies: LibriVox, Project Gutenberg, Internet Archive scans, and Open Library loans.
+    private suspend fun publicSources(type: String, title: String, author: String): List<Pair<String, () -> Unit>> {
+        val out = ArrayList<Pair<String, () -> Unit>>()
+        if (type == "audiobook") {
+            runCatching { Archive.search(title) }.getOrDefault(emptyList()).filter { TorBoxLibrary.matches(title, it.title) }.take(5).forEach { b ->
+                out.add(Pair("Listen free: " + b.title + " (LibriVox)", { push { audioDetail(b) } }))
+            }
+        } else {
+            runCatching { Gutenberg.search(title) }.getOrDefault(emptyList()).filter { TorBoxLibrary.matches(title, it.title) }.take(5).forEach { e ->
+                out.add(Pair("Free ebook: " + e.title + " (Project Gutenberg)", { push { ebookDetail(e) } }))
+            }
+            runCatching { Archive.searchTexts(title) }.getOrDefault(emptyList()).filter { TorBoxLibrary.matches(title, it.title) }.take(5).forEach { e ->
+                out.add(Pair("Free scan: " + e.title + " (Internet Archive)", { push { ebookDetail(e) } }))
+            }
+        }
+        val borrow = runCatching { openLibraryBorrow(title, author) }.getOrNull()
+        if (borrow != null) {
+            out.add(Pair("Borrow free on Open Library", { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(borrow))) }))
+        }
+        return out
+    }
+
+    private suspend fun openLibraryBorrow(title: String, author: String): String? {
+        val url = Uri.parse("https://openlibrary.org/search.json").buildUpon()
+            .appendQueryParameter("title", title)
+            .appendQueryParameter("author", author)
+            .appendQueryParameter("fields", "key,title,ebook_access")
+            .appendQueryParameter("limit", "5")
+            .build().toString()
+        val docs = JSONObject(Net.text(url)).optJSONArray("docs") ?: return null
+        for (i in 0 until docs.length()) {
+            val d = docs.getJSONObject(i)
+            val access = d.optString("ebook_access")
+            if (access == "borrowable" || access == "public") return "https://openlibrary.org" + d.optString("key")
+        }
+        return null
     }
 
     private fun onlineId(url: String): Int = (url.hashCode() and 0x3fffffff) + 1000000000

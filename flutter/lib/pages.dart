@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -140,10 +140,9 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
   final torLink = TextEditingController();
 
   Future<void> _import() async {
-    final r = await FilePicker.platform.pickFiles(type: FileType.any);
-    final path = r?.files.single.path;
-    if (path == null || !mounted) return;
-    await addAndOpen(context, () => Importer.importFile(path), 'Importing…');
+    final f = await openFile();
+    if (f == null || !mounted) return;
+    await addAndOpen(context, () async => Importer.importBytes(await f.readAsBytes(), f.name), 'Importing…');
   }
 
   Future<void> _download() async {

@@ -86,6 +86,7 @@ object Net {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
     suspend fun text(url: String, auth: String? = null): String = withContext(Dispatchers.IO) {

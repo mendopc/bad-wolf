@@ -328,6 +328,12 @@ class OL {
         'fields': 'key,title,author_name,cover_i',
       }).toString());
 
+  static Future<List<Ebook>> search(String q) => _list(Uri.https('openlibrary.org', '/search.json', {
+        'q': q,
+        'limit': '40',
+        'fields': 'key,title,author_name,cover_i',
+      }).toString());
+
   static Future<String> description(String workKey) async {
     final j = jsonDecode(await Net.text('https://openlibrary.org$workKey.json')) as Map<String, dynamic>;
     final d = j['description'];

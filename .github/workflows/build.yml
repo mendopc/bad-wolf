@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths-ignore: ['flutter/**', '.github/workflows/flutter.yml']
   workflow_dispatch:
 
 permissions:

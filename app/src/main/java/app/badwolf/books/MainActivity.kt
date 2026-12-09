@@ -1,6 +1,9 @@
 package app.badwolf.books
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
@@ -23,6 +26,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
@@ -1475,7 +1479,7 @@ class MainActivity : ComponentActivity() {
         if (count == 0) return column().apply { addView(text("This book has no pages", 15f, muted)) }
         ownBack = true
         val screenW = resources.displayMetrics.widthPixels
-        val cache = LruCache<Int, Bitmap>(3)
+        val cache = LruCache<Int, Bitmap>(6)
         val invert = ColorMatrixColorFilter(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
         var dark = Shelf.theme(this) == 0
 
@@ -1498,11 +1502,36 @@ class MainActivity : ComponentActivity() {
         }
 
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        frame.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
+        // Three page views side by side (previous, current, next) so the next page slides in under your finger.
+        val pager = FrameLayout(this)
+        frame.addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
+        val views = Array(3) {
+            ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.BLACK)
+            }
+        }
+        views.forEach { pager.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
         val ui = readerChrome(frame, e, count - 1)
         var page = (Shelf.progress(this, e.id) * (count - 1) + 0.5f).toInt().coerceIn(0, count - 1)
+        var animating = false
 
+        fun w(): Float = maxOf(1, pager.width).toFloat()
+        fun place(dx: Float) {
+            for (k in 0..2) views[k].translationX = (k - 1) * w() + dx
+        }
+        fun bind(v: ImageView, i: Int) {
+            if (i < 0 || i >= count) {
+                v.setImageDrawable(null)
+                return
+            }
+            if (pdf != null) {
+                v.setImageBitmap(pageBitmap(i))
+                if (dark) v.colorFilter = invert else v.clearColorFilter()
+            } else {
+                v.load(images[i])
+            }
+        }
         fun frac(): Float = if (count > 1) page.toFloat() / (count - 1) else 0f
         fun refreshMark() {
             ui.mark.text = if (isMarked(e, frac(), count)) "Bookmarked ✓" else "Bookmark"
@@ -1510,17 +1539,41 @@ class MainActivity : ComponentActivity() {
 
         fun show(i: Int) {
             page = i.coerceIn(0, count - 1)
-            if (pdf != null) {
-                iv.setImageBitmap(pageBitmap(page))
-                if (dark) iv.colorFilter = invert else iv.clearColorFilter()
-            } else {
-                iv.load(images[page])
+            bind(views[1], page)
+            place(0f)
+            val shown = page
+            pager.post {
+                if (page == shown) {
+                    bind(views[0], shown - 1)
+                    bind(views[2], shown + 1)
+                }
             }
             ui.pageLabel.text = "Page " + (page + 1) + " of " + count
             ui.seek.progress = page
             Shelf.setProgress(this, e.id, frac())
             refreshMark()
         }
+
+        // dir 1 = next page, -1 = previous, 0 = spring back to the current page.
+        fun slide(dir0: Int) {
+            if (animating) return
+            val dir = if (page + dir0 < 0 || page + dir0 >= count) 0 else dir0
+            animating = true
+            ValueAnimator.ofFloat(views[1].translationX, -dir * w()).apply {
+                duration = if (dir == 0) 160L else 220L
+                interpolator = DecelerateInterpolator(1.8f)
+                addUpdateListener { place(it.animatedValue as Float) }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        animating = false
+                        if (dir != 0) show(page + dir) else place(0f)
+                    }
+                })
+                start()
+            }
+        }
+
+        pager.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (!animating) place(0f) }
 
         ui.mark.setOnClickListener {
             toggleMark(e, frac(), count)
@@ -1542,18 +1595,45 @@ class MainActivity : ComponentActivity() {
 
         var downX = 0f
         var downY = 0f
-        iv.setOnTouchListener { _, ev ->
-            if (ev.action == MotionEvent.ACTION_DOWN) {
-                downX = ev.x
-                downY = ev.y
-            } else if (ev.action == MotionEvent.ACTION_UP) {
-                val dx = ev.x - downX
-                val dy = ev.y - downY
-                if (Math.abs(dx) > dp(60) && Math.abs(dx) > Math.abs(dy)) {
-                    show(if (dx < 0) page + 1 else page - 1)
-                } else if (Math.abs(dx) < dp(12) && Math.abs(dy) < dp(12)) {
-                    val x = ev.x / maxOf(1, iv.width)
-                    if (x < 0.3f) show(page - 1) else if (x > 0.7f) show(page + 1) else ui.toggle()
+        var downT = 0L
+        var dragging = false
+        pager.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
+                    downT = ev.eventTime
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.x - downX
+                    if (!dragging && Math.abs(dx) > dp(10) && Math.abs(dx) > Math.abs(ev.y - downY)) dragging = true
+                    if (dragging && !animating) {
+                        val d = if ((page == 0 && dx > 0) || (page == count - 1 && dx < 0)) dx / 3 else dx
+                        place(d)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = ev.x - downX
+                    if (dragging) {
+                        val v = dx / maxOf(1L, ev.eventTime - downT) / resources.displayMetrics.density
+                        slide(if (dx < -w() * 0.2f || v < -0.4f) 1 else if (dx > w() * 0.2f || v > 0.4f) -1 else 0)
+                    } else if (Math.abs(dx) < dp(12) && Math.abs(ev.y - downY) < dp(12)) {
+                        val x = ev.x / w()
+                        val y = ev.y / maxOf(1, pager.height)
+                        when {
+                            ui.top.visibility == View.VISIBLE -> ui.toggle()
+                            y < 0.18f -> ui.toggle()
+                            x < 0.35f -> slide(-1)
+                            x > 0.65f -> slide(1)
+                            else -> ui.toggle()
+                        }
+                    }
+                    dragging = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) slide(0)
+                    dragging = false
                 }
             }
             true
@@ -1686,6 +1766,18 @@ class MainActivity : ComponentActivity() {
             @JavascriptInterface
             fun toggle() {
                 runOnUiThread { ui.toggle() }
+            }
+
+            @JavascriptInterface
+            fun tap(zone: String) {
+                runOnUiThread {
+                    if (ui.top.visibility == View.VISIBLE) ui.toggle()
+                    else when (zone) {
+                        "prev" -> web.evaluateJavascript("window.bwStep && window.bwStep(-1)", null)
+                        "next" -> web.evaluateJavascript("window.bwStep && window.bwStep(1)", null)
+                        else -> ui.toggle()
+                    }
+                }
             }
         }, "BW")
 

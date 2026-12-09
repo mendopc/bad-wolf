@@ -349,7 +349,32 @@ fun isAudio(name: String): Boolean {
 // Books the user already has in their own TorBox account (torrents, Usenet and web downloads).
 class TbFile(val kind: String, val downloadId: Int, val downloadName: String, val fileId: Int, val name: String)
 
+class TbDownload(val kind: String, val id: Int, val name: String, val progress: Float, val size: Long, val state: String, val finished: Boolean, val created: String)
+
 object TorBoxLibrary {
+    // Everything in the user's own TorBox account, newest first, with progress for downloads still running.
+    suspend fun downloads(key: String): List<TbDownload> {
+        val out = ArrayList<TbDownload>()
+        for (kind in listOf("torrents", "usenet", "webdl")) {
+            val j = try {
+                JSONObject(Net.text("https://api.torbox.app/v1/api/" + kind + "/mylist?bypass_cache=true", key))
+            } catch (e: Exception) {
+                continue
+            }
+            val arr = j.optJSONArray("data") ?: continue
+            for (i in 0 until arr.length()) {
+                val d = arr.getJSONObject(i)
+                out.add(
+                    TbDownload(
+                        kind, d.optInt("id"), d.optString("name"), d.optDouble("progress", 0.0).toFloat(), d.optLong("size"),
+                        d.optString("download_state"), d.optBoolean("download_finished") || d.optBoolean("download_present"), d.optString("created_at")
+                    )
+                )
+            }
+        }
+        return out.sortedByDescending { it.created }
+    }
+
     private var cache: List<TbFile>? = null
     private var cachedAt = 0L
 

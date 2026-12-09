@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import 'package:share_plus/share_plus.dart';
 
 import 'data.dart';
 import 'importer.dart';
@@ -249,17 +250,421 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final keyCtl = TextEditingController(text: Store.apiKey);
+  void _open(Widget page) => Navigator.of(context)
+      .push(MaterialPageRoute(builder: (_) => page))
+      .then((_) {
+        if (mounted) setState(() {});
+      });
 
+  Widget _row(IconData icon, Color color, String title, String sub, Widget page) => ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        leading: Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(color: color.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(10)),
+          child: Icon(icon, color: color, size: 21),
+        ),
+        title: Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+        subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
+        trailing: const Icon(Icons.chevron_right, color: C.muted),
+        onTap: () => _open(page),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final t = readerThemes[Store.theme % readerThemes.length].$1;
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
+      GestureDetector(onTap: () => _open(const StatsScreen()), child: statsSummary()),
+      const SizedBox(height: 14),
+      _group('Reading', [
+        _row(Icons.text_fields, C.accent, 'Reading', 'Text size ${Store.fontSize}  ·  ${readerFonts[Store.font % readerFonts.length].$1}  ·  ${pageModes[Store.pageMode % pageModes.length]}',
+            const ReadingSettings()),
+        _row(Icons.brightness_6, C.amber, 'Display', '$t theme  ·  brightness ${Store.brightness < 0 ? 'auto' : '${(Store.brightness * 100).round()}%'}',
+            const DisplaySettings()),
+        _row(Icons.headphones, C.purple, 'Audio', 'Speed ${Store.speed}x  ·  skip ${Store.skipSeconds}s', const AudioSettings()),
+      ]),
+      _group('Your stuff', [
+        _row(Icons.bar_chart, C.pink, 'Stats', 'Time read, pages, streaks', const StatsScreen()),
+        _row(Icons.view_agenda_outlined, C.blue, 'Home screen', 'Choose which rows show on Home', const HomeRowSettings()),
+        _row(Icons.cloud_outlined, const Color(0xFF2DD4BF), 'TorBox', Store.apiKey.isEmpty ? 'Not connected' : 'Connected', const TorBoxSettings()),
+        _row(Icons.folder_outlined, C.muted, 'Library & storage', 'Space used, reading history', const StorageSettings()),
+        _row(Icons.save_alt, C.accent, 'Back up & restore', 'Keep your stats and progress safe', const BackupSettings()),
+      ]),
+      _group('', [
+        _row(Icons.info_outline, C.muted, 'About', 'Bad Wolf $appVersion', const AboutPage()),
+      ]),
+    ]);
+  }
+}
+
+const appVersion = '0.3.0';
+
+Widget _group(String title, List<Widget> rows) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (title.isNotEmpty)
+        Padding(padding: const EdgeInsets.fromLTRB(4, 10, 4, 6), child: Text(title.toUpperCase(), style: const TextStyle(color: C.muted, fontSize: 12, letterSpacing: 1))),
+      Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+        child: Column(children: rows),
+      ),
+    ]);
+
+Widget _head(String t, [String sub = '']) => Padding(
+      padding: const EdgeInsets.fromLTRB(4, 18, 4, 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(t, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+        if (sub.isNotEmpty) Text(sub, style: const TextStyle(color: C.muted, fontSize: 13)),
+      ]),
+    );
+
+// A row of choices where one is picked.
+Widget _choices(List<String> names, int picked, ValueChanged<int> onPick) => Wrap(spacing: 8, runSpacing: 8, children: [
+      for (var i = 0; i < names.length; i++)
+        ChoiceChip(
+          label: Text(names[i]),
+          selected: i == picked,
+          selectedColor: C.accent,
+          backgroundColor: C.card,
+          labelStyle: TextStyle(color: i == picked ? Colors.black : Colors.white),
+          showCheckmark: false,
+          onSelected: (_) => onPick(i),
+        ),
+    ]);
+
+Scaffold _page(String title, List<Widget> children) => Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 32), children: children),
+    );
+
+// ---------- Reading ----------
+
+class ReadingSettings extends StatefulWidget {
+  const ReadingSettings({super.key});
+  @override
+  State<ReadingSettings> createState() => _ReadingSettingsState();
+}
+
+class _ReadingSettingsState extends State<ReadingSettings> {
+  @override
+  Widget build(BuildContext context) {
+    final th = readerThemes[Store.theme % readerThemes.length];
+    Color hex(String h) => Color(int.parse('FF${h.substring(1)}', radix: 16));
+    return _page('Reading', [
+      _head('Preview'),
+      Container(
+        padding: EdgeInsets.symmetric(horizontal: readerMargins[Store.margin % readerMargins.length].$2.toDouble(), vertical: 16),
+        decoration: BoxDecoration(color: hex(th.$2), borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
+        child: Text(
+          'It was a bright cold day in April, and the wolf had read three chapters before breakfast. Turn the page and the next one snaps into place.',
+          style: TextStyle(
+            color: hex(th.$3),
+            fontSize: Store.fontSize.toDouble() * 0.85,
+            height: double.parse(readerSpacings[Store.spacing % readerSpacings.length].$2),
+            fontFamily: Store.font == 0 ? 'Georgia' : null,
+            fontFamilyFallback: Store.font == 0 ? const ['Times New Roman', 'serif'] : null,
+          ),
+        ),
+      ),
+      _head('Text size', '${Store.fontSize}'),
+      Slider(
+        value: Store.fontSize.toDouble(),
+        min: 12,
+        max: 36,
+        divisions: 12,
+        onChanged: (v) => setState(() => Store.fontSize = v.round()),
+      ),
+      _head('Font'),
+      _choices([for (final f in readerFonts) f.$1], Store.font % readerFonts.length, (i) => setState(() => Store.font = i)),
+      _head('Line spacing'),
+      _choices([for (final f in readerSpacings) f.$1], Store.spacing % readerSpacings.length, (i) => setState(() => Store.spacing = i)),
+      _head('Margins'),
+      _choices([for (final f in readerMargins) f.$1], Store.margin % readerMargins.length, (i) => setState(() => Store.margin = i)),
+      _head('Page numbers', 'How pages are counted in ebooks'),
+      _choices(pageModes, Store.pageMode % pageModes.length, (i) => setState(() => Store.pageMode = i)),
+      Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          const [
+            'Counts the pages as they fit on this screen. Bigger text means more pages.',
+            "Shows the printed book's page numbers when the publisher included them, so page 212 is page 212 of the hardcover. Books without them show screen pages.",
+            "Sets the text size so the book has the same number of pages as the printed copy, using the book's own page numbers or Open Library's page count. Text size buttons are off while this is on.",
+          ][Store.pageMode % 3],
+          style: const TextStyle(color: C.muted, fontSize: 13),
+        ),
+      ),
+      _head('Turning pages'),
+      const Text('Swipe, or tap the right side for the next page and the left side to go back. Tap the top or middle for the menu.',
+          style: TextStyle(color: C.muted, fontSize: 13)),
+    ]);
+  }
+}
+
+// ---------- Display ----------
+
+class DisplaySettings extends StatefulWidget {
+  const DisplaySettings({super.key});
+  @override
+  State<DisplaySettings> createState() => _DisplaySettingsState();
+}
+
+class _DisplaySettingsState extends State<DisplaySettings> {
+  @override
+  Widget build(BuildContext context) {
+    final b = Store.brightness;
+    return _page('Display', [
+      _head('Reading theme', 'Page colors for ebooks. PDFs and comics use Dark or Light.'),
+      Wrap(spacing: 10, runSpacing: 10, children: [
+        for (var i = 0; i < readerThemes.length; i++)
+          GestureDetector(
+            onTap: () => setState(() => Store.theme = i),
+            child: Container(
+              width: 74,
+              height: 92,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Color(int.parse('FF${readerThemes[i].$2.substring(1)}', radix: 16)),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: i == Store.theme % readerThemes.length ? C.accent : C.stroke, width: i == Store.theme % readerThemes.length ? 3 : 1),
+              ),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text('Aa', style: TextStyle(color: Color(int.parse('FF${readerThemes[i].$3.substring(1)}', radix: 16)), fontSize: 22, fontFamily: 'Georgia')),
+                Text(readerThemes[i].$1, style: TextStyle(color: Color(int.parse('FF${readerThemes[i].$3.substring(1)}', radix: 16)), fontSize: 12)),
+              ]),
+            ),
+          ),
+      ]),
+      _head('Brightness while reading', b < 0 ? 'Auto (follows your phone)' : '${(b * 100).round()}%'),
+      Row(children: [
+        Expanded(
+          child: Slider(
+            value: b < 0 ? 0.5 : b,
+            min: 0.02,
+            onChanged: (v) => setState(() => Store.brightness = v),
+          ),
+        ),
+        TextButton(
+          onPressed: () => setState(() => Store.brightness = -1),
+          child: Text(b < 0 ? 'Auto ✓' : 'Auto', style: const TextStyle(color: Colors.white)),
+        ),
+      ]),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Keep the screen on while reading', style: TextStyle(color: Colors.white)),
+        subtitle: const Text("Your phone won't lock while a book is open.", style: TextStyle(color: C.muted, fontSize: 13)),
+        value: Store.keepAwake,
+        onChanged: (v) => setState(() => Store.keepAwake = v),
+      ),
+    ]);
+  }
+}
+
+// ---------- Audio ----------
+
+class AudioSettings extends StatefulWidget {
+  const AudioSettings({super.key});
+  @override
+  State<AudioSettings> createState() => _AudioSettingsState();
+}
+
+class _AudioSettingsState extends State<AudioSettings> {
+  static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+  static const skips = [5, 10, 15, 30, 45, 60];
+  static const sleeps = [0, 15, 30, 45, 60];
+
+  @override
+  Widget build(BuildContext context) {
+    return _page('Audio', [
+      _head('Playback speed'),
+      _choices([for (final s in speeds) '${s}x'], speeds.indexOf(Store.speed).clamp(0, speeds.length - 1).toInt(), (i) {
+        setState(() => Store.speed = speeds[i]);
+        Audio.player.setSpeed(speeds[i]);
+      }),
+      _head('Skip back and ahead'),
+      _choices([for (final s in skips) '${s}s'], skips.indexOf(Store.skipSeconds).clamp(0, skips.length - 1).toInt(),
+          (i) => setState(() => Store.skipSeconds = skips[i])),
+      _head('Sleep timer', 'Starts on its own whenever you press play'),
+      _choices([for (final s in sleeps) s == 0 ? 'Off' : '$s min'], sleeps.indexOf(Store.sleepDefault).clamp(0, sleeps.length - 1).toInt(),
+          (i) => setState(() => Store.sleepDefault = sleeps[i])),
+    ]);
+  }
+}
+
+// ---------- Stats ----------
+
+Widget statsSummary() {
+  final streak = Stats.streak;
+  return Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: C.stroke),
+      gradient: const LinearGradient(colors: [Color(0xFF12352B), Color(0xFF16213A)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+    ),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Text('Your reading', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Spacer(),
+        Text(streak > 0 ? '$streak-day streak' : 'No streak yet', style: const TextStyle(color: C.amber, fontWeight: FontWeight.bold)),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        _mini(fmtDuration(Stats.readMs + Stats.listenMs), 'total time'),
+        _mini('${Stats.pages}', 'pages'),
+        _mini('${Stats.finished}', 'finished'),
+      ]),
+      const SizedBox(height: 12),
+      weekBars(),
+      const SizedBox(height: 6),
+      const Text('Tap for all your stats', style: TextStyle(color: C.muted, fontSize: 12)),
+    ]),
+  );
+}
+
+Widget _mini(String big, String small) => Expanded(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(big, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+        Text(small, style: const TextStyle(color: C.muted, fontSize: 12)),
+      ]),
+    );
+
+// Minutes read or listened on each of the last 7 days.
+Widget weekBars() {
+  final days = Stats.lastDays(7);
+  final most = days.fold<int>(60, (m, d) => d.$2 > m ? d.$2 : m);
+  return SizedBox(
+    height: 74,
+    child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+      for (var i = 0; i < days.length; i++)
+        Expanded(
+          child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+            if (days[i].$2 >= 60) Text('${days[i].$2 ~/ 60}', style: const TextStyle(color: C.muted, fontSize: 10)),
+            Container(
+              height: 4 + 42 * days[i].$2 / most,
+              margin: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(color: i == days.length - 1 ? C.accent : C.blue.withValues(alpha: 0.7), borderRadius: BorderRadius.circular(4)),
+            ),
+            const SizedBox(height: 4),
+            Text(days[i].$1, style: TextStyle(color: i == days.length - 1 ? Colors.white : C.muted, fontSize: 11)),
+          ]),
+        ),
+    ]),
+  );
+}
+
+class StatsScreen extends StatefulWidget {
+  const StatsScreen({super.key});
+  @override
+  State<StatsScreen> createState() => _StatsScreenState();
+}
+
+class _StatsScreenState extends State<StatsScreen> {
+  Widget _stat(String label, String big, String small, Color color) => Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+          Text(label, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text(big, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+          Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final week = Stats.lastDays(7).fold<int>(0, (n, d) => n + d.$2);
+    final month = Stats.lastDays(30).fold<int>(0, (n, d) => n + d.$2);
+    final fav = Stats.favoriteAuthor();
+    final tiles = [
+      _stat('Reading time', fmtDuration(Stats.readMs), 'with ebooks', C.accent),
+      _stat('Listening time', fmtDuration(Stats.listenMs), 'with audiobooks', C.purple),
+      _stat('Pages read', '${Stats.pages}', 'new pages turned', C.blue),
+      _stat('Books finished', '${Stats.finished}', '${Stats.finishedEbooks} ebooks · ${Stats.finishedAudio} audio', const Color(0xFF2DD4BF)),
+      _stat('Current streak', '${Stats.streak} days', 'a minute a day counts', C.amber),
+      _stat('Longest streak', '${Stats.longestStreak} days', 'your best run', C.pink),
+      _stat('This week', fmtDuration(week * 1000), 'last 7 days', C.accent),
+      _stat('Daily average', fmtDuration(month * 1000 ~/ 30), 'over the last 30 days', C.blue),
+      _stat('Finished this year', '${Stats.finishedThisYear}', 'books in ${DateTime.now().year}', C.purple),
+      _stat('Favorite author', fav.isEmpty ? '—' : fav, 'most books started', C.pink),
+    ];
+    return _page('Stats', [
+      const SizedBox(height: 8),
+      statsSummary(),
+      const SizedBox(height: 12),
+      GridView.count(
+        crossAxisCount: 2,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: 1.7,
+        children: tiles,
+      ),
+      const SizedBox(height: 16),
+      const Text(
+          'Time counts only while you turn pages or audio plays, so a book left open doesn\'t add up. Each page counts once. Stats are kept on this phone.',
+          style: TextStyle(color: C.muted, fontSize: 13)),
+      const SizedBox(height: 12),
+      TextButton(
+        onPressed: () async {
+          if (await confirm(context, 'Reset your stats?', "Time, pages and streaks go back to zero. Your books and places in them stay. You can't undo this.")) {
+            Stats.reset();
+            setState(() {});
+          }
+        },
+        child: const Text('Reset stats', style: TextStyle(color: C.red)),
+      ),
+    ]);
+  }
+}
+
+// ---------- Home rows ----------
+
+class HomeRowSettings extends StatefulWidget {
+  const HomeRowSettings({super.key});
+  @override
+  State<HomeRowSettings> createState() => _HomeRowSettingsState();
+}
+
+class _HomeRowSettingsState extends State<HomeRowSettings> {
   @override
   Widget build(BuildContext context) {
     final hidden = Store.hiddenRows();
     final seen = <String>{};
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      const Text('TorBox', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-      const Text('Paste your TorBox API key (torbox.app, Settings, API). It is only stored on this phone.', style: TextStyle(color: C.muted)),
+    return _page('Home screen', [
+      _head('Rows', 'Choose which rows show on Home.'),
+      for (final r in homeRows())
+        if (seen.add(r.key))
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(r.key == 'e:author:' ? 'Because you read…' : r.title, style: const TextStyle(color: Colors.white)),
+            value: !hidden.contains(r.key),
+            onChanged: (v) {
+              setState(() => Store.setRowHidden(r.key, !v));
+              refreshApp();
+            },
+          ),
+    ]);
+  }
+}
+
+// ---------- TorBox ----------
+
+class TorBoxSettings extends StatefulWidget {
+  const TorBoxSettings({super.key});
+  @override
+  State<TorBoxSettings> createState() => _TorBoxSettingsState();
+}
+
+class _TorBoxSettingsState extends State<TorBoxSettings> {
+  final keyCtl = TextEditingController(text: Store.apiKey);
+
+  @override
+  Widget build(BuildContext context) {
+    return _page('TorBox', [
+      _head('API key', 'Paste your TorBox API key (torbox.app, Settings, API). It is only stored on this phone and is never put in backups.'),
       TextField(controller: keyCtl, obscureText: true, decoration: const InputDecoration(hintText: 'API key')),
-      const SizedBox(height: 8),
+      const SizedBox(height: 10),
       PillButton('Save', primary: true, onTap: () {
         Store.apiKey = keyCtl.text.trim();
         FocusScope.of(context).unfocus();
@@ -267,19 +672,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
         toast(context, 'Saved');
         refreshApp();
       }),
-      const SizedBox(height: 24),
-      const Text('Home screen', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-      const Text('Choose which rows show on Home.', style: TextStyle(color: C.muted)),
-      for (final r in homeRows())
-        if (seen.add(r.key))
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(r.key == 'e:author:' ? 'Because you read…' : r.title, style: const TextStyle(color: Colors.white)),
-            value: !hidden.contains(r.key),
-            onChanged: (v) => setState(() => Store.setRowHidden(r.key, !v)),
-          ),
     ]);
   }
+}
+
+// ---------- Library & storage ----------
+
+class StorageSettings extends StatefulWidget {
+  const StorageSettings({super.key});
+  @override
+  State<StorageSettings> createState() => _StorageSettingsState();
+}
+
+class _StorageSettingsState extends State<StorageSettings> {
+  late Future<int> used = _used();
+
+  Future<int> _used() async {
+    final d = Directory(Store.path('imports'));
+    if (!await d.exists()) return 0;
+    var n = 0;
+    await for (final f in d.list(recursive: true, followLinks: false)) {
+      if (f is File) n += await f.length();
+    }
+    return n;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final onDevice = Store.ebooks().where((e) => e.isLocal).length;
+    return _page('Library & storage', [
+      _head('Books on this phone'),
+      FutureBuilder<int>(
+        future: used,
+        builder: (_, s) => Text(
+            '$onDevice ${onDevice == 1 ? 'book uses' : 'books use'} ${s.hasData ? sizeLabel(s.data!) : '…'}. Delete a book by holding it in Library.',
+            style: const TextStyle(color: C.muted)),
+      ),
+      _head('Reading history', 'Forgets where you are in every book. Your books, bookmarks and stats stay.'),
+      PillButton('Clear reading history', onTap: () async {
+        if (await confirm(context, 'Clear reading history?', "Every book goes back to the start and Continue reading empties. You can't undo this.")) {
+          Store.clearHistory();
+          refreshApp();
+          if (mounted) toast(context, 'Reading history cleared');
+        }
+      }),
+    ]);
+  }
+}
+
+// ---------- Back up & restore ----------
+
+class BackupSettings extends StatelessWidget {
+  const BackupSettings({super.key});
+
+  Future<void> _backup(BuildContext context) async {
+    try {
+      final d = DateTime.now();
+      final name = 'BadWolf-backup-${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}.json';
+      final f = File(Store.path(name));
+      await f.writeAsString(Store.backup());
+      final box = context.findRenderObject() as RenderBox?;
+      await Share.shareXFiles([XFile(f.path, mimeType: 'application/json')],
+          subject: 'Bad Wolf backup', sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size);
+    } catch (x) {
+      if (context.mounted) toast(context, "Couldn't make the backup: $x");
+    }
+  }
+
+  Future<void> _restore(BuildContext context) async {
+    final f = await openFile(acceptedTypeGroups: const [
+      XTypeGroup(label: 'Bad Wolf backup', extensions: ['json'], mimeTypes: ['application/json', 'text/plain'], uniformTypeIdentifiers: ['public.json', 'public.text']),
+    ]);
+    if (f == null || !context.mounted) return;
+    if (!await confirm(context, 'Restore this backup?', 'Stats, progress, bookmarks and settings are replaced with the ones in the backup.')) return;
+    try {
+      final n = await Store.restore(await f.readAsString());
+      refreshApp();
+      if (context.mounted) toast(context, 'Restored $n saved items');
+    } catch (x) {
+      if (context.mounted) toast(context, "Couldn't restore: $x");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _page('Back up & restore', [
+        _head('Back up', 'Saves your stats, places in books, bookmarks, library list and settings to one small file. Save it to Files, iCloud Drive or Google Drive.'),
+        Builder(builder: (c) => PillButton('Back up now', primary: true, onTap: () => _backup(c))),
+        _head('Restore', 'Pick a backup file to bring everything back, for example after reinstalling the app or on a new phone.'),
+        PillButton('Restore from a backup', onTap: () => _restore(context)),
+        const SizedBox(height: 16),
+        const Text('Book files themselves are not in the backup, and neither is your TorBox key. Re-add books from Library afterwards.',
+            style: TextStyle(color: C.muted, fontSize: 13)),
+      ]);
+}
+
+// ---------- About ----------
+
+class AboutPage extends StatelessWidget {
+  const AboutPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => _page('About', [
+        const SizedBox(height: 16),
+        const Text('Bad Wolf', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+        const Text('Version $appVersion', style: TextStyle(color: C.muted)),
+        _head('Where books come from'),
+        const Text(
+            'Book details, covers and page counts: Open Library\nFree ebooks: Project Gutenberg\nFree audiobooks: LibriVox (Internet Archive)\nYour own files: this phone and your TorBox',
+            style: TextStyle(color: C.muted, height: 1.6)),
+      ]);
 }
 
 // ---------- book pages ----------
@@ -305,6 +806,7 @@ class _EbookDetailState extends State<EbookDetail> {
   Future<String>? about;
   Future<List<Ebook>>? freeCopies;
   Future<List<Book>>? freeAudio;
+  Future<List<Book>>? audioMatches;
 
   Ebook get e => widget.book;
 
@@ -314,6 +816,17 @@ class _EbookDetailState extends State<EbookDetail> {
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
       matches = TorBox.files(Store.apiKey).then((fs) =>
           fs.where((f) => !isAudio(f.name) && (TorBox.matches(e.title, f.name) || TorBox.matches(e.title, f.downloadName))).toList());
+    }
+    if (Store.apiKey.isNotEmpty && e.url.startsWith('ol:')) {
+      audioMatches = TorBox.files(Store.apiKey).then((fs) {
+        final seen = <String>{};
+        return [
+          for (final f in fs)
+            if (isAudio(f.name) && TorBox.matches(e.title, f.downloadName) && seen.add('${f.kind}:${f.downloadId}'))
+              Book('tbx:${f.kind}:${f.downloadId}', f.downloadName, 'In your TorBox')
+        ];
+      }).catchError((_) => <Book>[]);
+      matches = matches?.catchError((_) => <TbFile>[]);
     }
     if (e.url.startsWith('ol:')) {
       // A catalog book: look for copies the user can read for free.
@@ -334,7 +847,7 @@ class _EbookDetailState extends State<EbookDetail> {
       freeAudio = IA
           .search('$short ${e.author}'.trim())
           .then((l) async => l.isNotEmpty ? l : await IA.search(short))
-          .then((l) => l.where((x) => same(x.title)).take(3).toList())
+          .then((l) => l.where((x) => same(x.title)).take(6).toList())
           .timeout(const Duration(seconds: 30))
           .catchError((_) => <Book>[]);
     }
@@ -394,47 +907,28 @@ class _EbookDetailState extends State<EbookDetail> {
                     child: Text(s.data!.split('\n').first, maxLines: 8, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
                   ),
           ),
-        if (freeCopies != null)
-          FutureBuilder<List<Ebook>>(
-            future: freeCopies,
+        if (e.url.startsWith('ol:'))
+          FutureBuilder<List<Object>>(
+            future: Future.wait<Object>([
+              freeCopies ?? Future.value(<Ebook>[]),
+              freeAudio ?? Future.value(<Book>[]),
+              matches ?? Future.value(<TbFile>[]),
+              audioMatches ?? Future.value(<Book>[]),
+            ]),
             builder: (_, s) {
-              if (!s.hasData) return const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('Looking for free copies…', style: TextStyle(color: C.muted)));
+              if (!s.hasData) {
+                return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12), child: Text('Looking for copies you can read or listen to…', style: TextStyle(color: C.muted)));
+              }
+              final ebooks = _ebookOptions(s.data![0] as List<Ebook>, s.data![2] as List<TbFile>);
+              final audio = _audioOptions(s.data![1] as List<Book>, s.data![3] as List<Book>);
               return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                for (final x in s.data!)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: PillButton('Free ebook: ${x.title}', primary: true, onTap: () => openItem(context, Item.e(x))),
-                  ),
+                _optionSection('Ebook', Icons.menu_book, ebooks, 'No free ebook found. You can import your own copy from Library, + Add books.'),
+                _optionSection('Audiobook', Icons.headphones, audio, 'No free audiobook found.'),
               ]);
             },
           ),
-        if (freeAudio != null)
-          FutureBuilder<List<Book>>(
-            future: freeAudio,
-            builder: (_, s) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              for (final x in s.data ?? <Book>[])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: PillButton('Free audiobook: ${x.title}', onTap: () => openItem(context, Item.a(x))),
-                ),
-            ]),
-          ),
-        if (e.url.startsWith('ol:'))
-          FutureBuilder<List<Object>>(
-            future: Future.wait<Object>([freeCopies ?? Future.value(<Ebook>[]), freeAudio ?? Future.value(<Book>[]), matches ?? Future.value(<TbFile>[])]),
-            builder: (_, s) {
-              if (!s.hasData) return const SizedBox.shrink();
-              final none = s.data!.every((l) => (l as List).isEmpty);
-              return none
-                  ? const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text('No free copy found, and nothing matching in your TorBox. You can import your own copy from Library, + Add books.',
-                          style: TextStyle(color: C.muted)),
-                    )
-                  : const SizedBox.shrink();
-            },
-          ),
-        if (matches != null)
+        if (matches != null && !e.url.startsWith('ol:'))
           FutureBuilder<List<TbFile>>(
             future: matches,
             builder: (_, s) {
@@ -455,6 +949,123 @@ class _EbookDetailState extends State<EbookDetail> {
       ]),
     );
   }
+
+  // ---------- where each copy comes from, best first ----------
+
+  static String _ext(String name) => (RegExp(r'\.([A-Za-z0-9]+)$').firstMatch(name)?.group(1) ?? '').toUpperCase();
+
+  List<_Opt> _ebookOptions(List<Ebook> free, List<TbFile> mine) {
+    final out = <(int, _Opt)>[];
+    for (final f in mine) {
+      final ext = _ext(f.name);
+      final rank = switch (ext) { 'EPUB' => 0, 'PDF' => 1, _ => 2 };
+      out.add((rank, _Opt('In your TorBox', '$ext  ·  ${f.name}', 'Your own copy, downloads to this phone', () {
+        addAndOpen(context, () => _fromTorBox(f.kind, f.downloadId, f.fileId, f.name), 'Downloading from TorBox…');
+      })));
+    }
+    final byId = free.toList()..sort((a, b) => a.id.compareTo(b.id));
+    for (final x in byId) {
+      out.add((10, _Opt('Project Gutenberg', 'Free EPUB with pictures  ·  edition #${x.id}', 'Public domain, read online or download', () {
+        openItem(context, Item.e(x));
+      })));
+    }
+    out.sort((a, b) => a.$1.compareTo(b.$1));
+    return out.map((x) => x.$2).toList();
+  }
+
+  List<_Opt> _audioOptions(List<Book> free, List<Book> mine) {
+    final out = <(int, _Opt)>[];
+    for (final b in mine) {
+      out.add((0, _Opt('In your TorBox', b.title, 'Your own copy, streams from TorBox', () => openItem(context, Item.a(b)))));
+    }
+    var i = 0;
+    for (final b in free) {
+      final t = b.title.toLowerCase();
+      var rank = 10;
+      var kind = i == 0 ? 'Most listened' : 'Another reading';
+      if (RegExp(r'dramati[cz]').hasMatch(t)) {
+        rank += 3;
+        kind = 'Dramatic reading, several voices';
+      }
+      final v = RegExp(r'version\s*(\d+)').firstMatch(t);
+      if (v != null) {
+        rank += 1;
+        kind = 'Reading #${v.group(1)}';
+      }
+      if (RegExp(r'abridged|excerpt|selection|chapter').hasMatch(t)) {
+        rank += 2;
+        kind = 'Shortened or partial';
+      }
+      if (RegExp(r'\b(german|deutsch|french|fran[cç]ais|spanish|espa[nñ]ol|italian|dutch|portuguese|russian|chinese|japanese|polish|multilingual)\b').hasMatch(t)) {
+        rank += 5;
+        kind = 'Not in English';
+      }
+      out.add((rank, _Opt('LibriVox', '$kind  ·  ${b.title}', 'Free, read by volunteers', () => openItem(context, Item.a(b)))));
+      i++;
+    }
+    out.sort((a, b) => a.$1.compareTo(b.$1));
+    return out.map((x) => x.$2).toList();
+  }
+
+  Widget _optionSection(String title, IconData icon, List<_Opt> opts, String none) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 14, bottom: 8),
+        child: Row(children: [
+          Icon(icon, color: Colors.white, size: 20),
+          const SizedBox(width: 8),
+          Text(title, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        ]),
+      ),
+      if (opts.isEmpty) Text(none, style: const TextStyle(color: C.muted)),
+      if (opts.isNotEmpty) _optionCard(opts.first, best: true),
+      if (opts.length > 1)
+        const Padding(padding: EdgeInsets.only(top: 10, bottom: 6), child: Text('Other versions', style: TextStyle(color: C.muted, fontSize: 13))),
+      for (final o in opts.skip(1).take(5)) _optionCard(o),
+    ]);
+  }
+
+  Widget _optionCard(_Opt o, {bool best = false}) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Material(
+          color: best ? const Color(0xFF12352B) : C.card,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: best ? C.accent : C.stroke)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: o.onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+              child: Row(children: [
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      Text(o.source, style: TextStyle(color: best ? C.accent : Colors.white, fontWeight: FontWeight.bold)),
+                      if (best) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(color: C.accent, borderRadius: BorderRadius.circular(8)),
+                          child: const Text('Best pick', style: TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ]),
+                    const SizedBox(height: 3),
+                    Text(o.detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                    Text(o.note, style: const TextStyle(color: C.muted, fontSize: 12)),
+                  ]),
+                ),
+                Icon(Icons.chevron_right, color: best ? C.accent : C.muted),
+              ]),
+            ),
+          ),
+        ),
+      );
+}
+
+class _Opt {
+  final String source, detail, note;
+  final VoidCallback onTap;
+  const _Opt(this.source, this.detail, this.note, this.onTap);
 }
 
 class AudioDetail extends StatefulWidget {

@@ -457,14 +457,16 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _tiles() {
     final ebooks = Store.ebooks();
     final started = ebooks.where((e) => Store.progress(e.id) > 0).toList();
-    final finished = started.where((e) => Store.progress(e.id) >= 0.99).length;
+    final finished = Stats.finished;
+    final reading = started.where((e) => Store.progress(e.id) < 0.99).length;
     final audio = Store.library();
     final marks = ebooks.fold<int>(0, (n, e) => n + Store.bookmarks(e.id).length);
     return SizedBox(
       height: 110,
       child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(8, 12, 8, 0), children: [
         _tile('On this device', '${ebooks.where((e) => e.isLocal).length}', 'ebooks', C.accent),
-        _tile('Reading', '${started.length - finished}', 'in progress', C.blue),
+        _tile('Reading', '$reading', 'in progress', C.blue),
+        _tile('Time reading', fmtDuration(Stats.readMs + Stats.listenMs), Stats.streak > 0 ? '${Stats.streak}-day streak' : 'read today to start a streak', C.pink),
         _tile('Books finished', '$finished', finished == 1 ? 'book read' : 'books read', const Color(0xFF2DD4BF)),
         _tile('Audiobooks', '${audio.length}', '${audio.where((b) => Store.audioProgress(b.id) != null).length} started', C.amber),
         _tile('Bookmarks', '$marks', 'saved pages', C.purple),

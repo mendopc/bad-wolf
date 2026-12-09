@@ -19,7 +19,10 @@ class Audio {
   static Future<void> init() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.speech());
-    _saver = Timer.periodic(const Duration(seconds: 5), (_) => save());
+    _saver = Timer.periodic(const Duration(seconds: 5), (_) {
+      save();
+      if (player.playing) Stats.addListening(const Duration(seconds: 5));
+    });
     player.playerStateStream.listen((s) {
       if (!s.playing) save();
     });
@@ -30,6 +33,10 @@ class Audio {
     final i = player.currentIndex;
     if (b == null || i == null) return;
     Store.saveAudioProgress(b.id, i, player.position.inMilliseconds);
+    final dur = player.duration;
+    if (chapters.isNotEmpty && i >= chapters.length - 1 && dur != null && dur.inSeconds > 0 && dur - player.position < const Duration(seconds: 90)) {
+      Stats.finish('a${b.id}');
+    }
   }
 
   static Future<void> play(Book b, List<Chapter> chs, int index, int positionMs) async {
@@ -44,6 +51,7 @@ class Audio {
       initialPosition: Duration(milliseconds: positionMs),
     );
     await player.setSpeed(Store.speed);
+    if (Store.sleepDefault > 0 && sleepAt == null) setSleep(Store.sleepDefault);
     player.play();
   }
 
@@ -60,6 +68,9 @@ class Audio {
 
   static void dispose() => _saver?.cancel();
 }
+
+IconData skipBackIcon(int s) => switch (s) { 5 => Icons.replay_5, 10 => Icons.replay_10, 30 => Icons.replay_30, _ => Icons.replay };
+IconData skipAheadIcon(int s) => switch (s) { 5 => Icons.forward_5, 10 => Icons.forward_10, 30 => Icons.forward_30, _ => Icons.forward };
 
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({super.key});
@@ -152,8 +163,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           IconButton(iconSize: 36, icon: const Icon(Icons.skip_previous, color: Colors.white), onPressed: () => p.seekToPrevious()),
           IconButton(
               iconSize: 36,
-              icon: const Icon(Icons.replay_30, color: Colors.white),
-              onPressed: () => p.seek(p.position - const Duration(seconds: 30))),
+              icon: Icon(skipBackIcon(Store.skipSeconds), color: Colors.white),
+              onPressed: () => p.seek(p.position - Duration(seconds: Store.skipSeconds))),
           StreamBuilder<PlayerState>(
             stream: p.playerStateStream,
             builder: (_, s) {
@@ -167,8 +178,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           ),
           IconButton(
               iconSize: 36,
-              icon: const Icon(Icons.forward_30, color: Colors.white),
-              onPressed: () => p.seek(p.position + const Duration(seconds: 30))),
+              icon: Icon(skipAheadIcon(Store.skipSeconds), color: Colors.white),
+              onPressed: () => p.seek(p.position + Duration(seconds: Store.skipSeconds))),
           IconButton(iconSize: 36, icon: const Icon(Icons.skip_next, color: Colors.white), onPressed: () => p.seekToNext()),
         ]),
         const SizedBox(height: 8),

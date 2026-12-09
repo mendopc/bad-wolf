@@ -3,11 +3,30 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:pdfx/pdfx.dart';
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'data.dart';
 import 'readerjs.dart';
 import 'ui.dart';
+
+// Reading choices shared by the reader and Settings.
+const readerThemes = [('Dark', '#121212', '#E6E6E6'), ('Sepia', '#F4ECD8', '#3B2F2F'), ('Light', '#FFFFFF', '#111111'), ('Black', '#000000', '#CFCFCF')];
+const readerSpacings = [('Tight', '1.35'), ('Normal', '1.6'), ('Loose', '1.9')];
+const readerFonts = [('Serif', 'Georgia,serif'), ('Sans', 'Roboto,Helvetica,Arial,sans-serif')];
+const readerMargins = [('Narrow', 12), ('Normal', 22), ('Wide', 36)];
+const pageModes = ['Screen pages', 'Print pages', 'Match print'];
+bool get darkPages => Store.theme == 0 || Store.theme == 3;
+
+void stayAwake(bool on) {
+  try {
+    if (on && Store.keepAwake) {
+      WakelockPlus.enable();
+    } else {
+      WakelockPlus.disable();
+    }
+  } catch (_) {}
+}
 
 Future<void> openReader(BuildContext context, Ebook e) {
   Store.addEbook(e);
@@ -201,13 +220,18 @@ class EpubReader extends StatefulWidget {
 }
 
 class _EpubReaderState extends State<EpubReader> {
-  static const themes = [('Dark', '#121212', '#E6E6E6'), ('Sepia', '#F4ECD8', '#3B2F2F'), ('Light', '#FFFFFF', '#111111')];
-  static const spacings = [('Tight', '1.35'), ('Normal', '1.6'), ('Loose', '1.9')];
-  static const fonts = [('Serif', 'Georgia,serif'), ('Sans', 'Roboto,Helvetica,Arial,sans-serif')];
+  static const themes = readerThemes;
+  static const spacings = readerSpacings;
+  static const fonts = readerFonts;
 
   late final WebViewController web;
   int page = 0, total = 1;
   bool menu = false;
+  String printLabel = '', printLast = '';
+  int target = 0; // printed page count used by Match print
+  double? fitted; // text size that matches the printed book
+  bool fitAsked = false;
+  DateTime lastTurn = DateTime.now();
 
   Ebook get e => widget.book;
   double get frac => total > 1 ? page / (total - 1) : 0;
@@ -218,6 +242,7 @@ class _EpubReaderState extends State<EpubReader> {
   void initState() {
     super.initState();
     applyBrightness(Store.brightness);
+    stayAwake(true);
     final t = themes[Store.theme % themes.length];
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -242,8 +267,20 @@ class _EpubReaderState extends State<EpubReader> {
       setState(() {
         page = int.tryParse(parts[1]) ?? 0;
         total = int.tryParse(parts[2]) ?? 1;
+        printLabel = parts.length > 3 ? Uri.decodeComponent(parts[3]) : '';
+        printLast = parts.length > 4 ? Uri.decodeComponent(parts[4]) : '';
       });
       Store.setProgress(e.id, frac);
+      final now = DateTime.now();
+      Stats.addReading(now.difference(lastTurn));
+      lastTurn = now;
+      Stats.reachedPage(e.id, page, total);
+      if (Store.pageMode == 2 && !fitAsked) {
+        fitAsked = true;
+        _matchPrint();
+      }
+    } else if (m.startsWith('f:')) {
+      fitted = double.tryParse(m.substring(2));
     } else if (m.startsWith('t:')) {
       final zone = m.substring(2);
       if (menu) {
@@ -258,17 +295,62 @@ class _EpubReaderState extends State<EpubReader> {
     }
   }
 
+  // Match print: size the text so the screen has as many pages as the printed book.
+  Future<void> _matchPrint() async {
+    var n = int.tryParse(printLast) ?? 0;
+    if (n < 20) n = Store.printPages(e.id);
+    if (n < 20) {
+      try {
+        n = await OL.printedPages(Meta.clean(e.title), e.author).timeout(const Duration(seconds: 20));
+      } catch (_) {
+        n = 0;
+      }
+      if (n > 0) Store.setPrintPages(e.id, n);
+    }
+    if (!mounted) return;
+    if (n < 20) {
+      toast(context, "Couldn't find how many pages the printed book has, so this shows screen pages.");
+      return;
+    }
+    setState(() => target = n);
+    web.runJavaScript('window.bwFit && window.bwFit($n)');
+  }
+
   void _restyle() {
     final t = themes[Store.theme % themes.length];
     web.setBackgroundColor(_hex(t.$2));
-    web.runJavaScript("window.bwSetup && window.bwSetup(${Store.fontSize},'${t.$2}','${t.$3}',${Store.progress(e.id)},"
-        "${spacings[Store.spacing % spacings.length].$2},'${fonts[Store.font % fonts.length].$2}')");
+    fitAsked = false;
+    web.runJavaScript("window.bwSetup && window.bwSetup(${Store.pageMode == 2 && fitted != null ? fitted : Store.fontSize},'${t.$2}','${t.$3}',"
+        "${Store.progress(e.id)},${spacings[Store.spacing % spacings.length].$2},'${fonts[Store.font % fonts.length].$2}',"
+        "${readerMargins[Store.margin % readerMargins.length].$2})");
     setState(() {});
+  }
+
+  String get _label {
+    final screen = 'Page ${page + 1} of $total';
+    final mode = Store.pageMode;
+    if (mode == 0) return screen;
+    if (printLabel.isNotEmpty) {
+      return 'Page $printLabel${printLast.isNotEmpty ? ' of $printLast' : ''}  ·  screen ${page + 1}/$total';
+    }
+    if (mode == 2 && target > 0) return 'Page ${(frac * (target - 1)).round() + 1} of $target  ·  matched to print';
+    return mode == 1 ? '$screen  ·  no print page numbers in this book' : screen;
+  }
+
+  void _size(int d) {
+    if (Store.pageMode == 2) {
+      toast(context, 'Match print sets the text size. Change Pages to pick your own size.');
+      return;
+    }
+    Store.fontSize = (Store.fontSize + d).clamp(12, 36).toInt();
+    _restyle();
   }
 
   @override
   void dispose() {
     applyBrightness(-1);
+    stayAwake(false);
+    Stats.addReading(DateTime.now().difference(lastTurn));
     super.dispose();
   }
 
@@ -283,21 +365,15 @@ class _EpubReaderState extends State<EpubReader> {
           child: ReaderChrome(
             book: e,
             visible: menu,
-            pageLabel: 'Page ${page + 1} of $total',
+            pageLabel: _label,
             position: frac,
             onSeek: (v) => web.runJavaScript('window.bwGo && window.bwGo(${(v * (total - 1)).round()})'),
             marked: isMarked(e, frac, total),
             onMark: () => setState(() => toggleMark(context, e, frac, total)),
             buttonRows: [
               [
-                PillButton('A-', onTap: () {
-                  Store.fontSize = (Store.fontSize - 2).clamp(12, 36).toInt();
-                  _restyle();
-                }),
-                PillButton('A+', onTap: () {
-                  Store.fontSize = (Store.fontSize + 2).clamp(12, 36).toInt();
-                  _restyle();
-                }),
+                PillButton('A-', onTap: () => _size(-2)),
+                PillButton('A+', onTap: () => _size(2)),
                 PillButton(t.$1, onTap: () {
                   Store.theme = (Store.theme + 1) % themes.length;
                   _restyle();
@@ -311,6 +387,20 @@ class _EpubReaderState extends State<EpubReader> {
                 PillButton('Spacing: ${spacings[Store.spacing % spacings.length].$1}', onTap: () {
                   Store.spacing = (Store.spacing + 1) % spacings.length;
                   _restyle();
+                }),
+                PillButton('Margins: ${readerMargins[Store.margin % readerMargins.length].$1}', onTap: () {
+                  Store.margin = (Store.margin + 1) % readerMargins.length;
+                  _restyle();
+                }),
+              ],
+              [
+                PillButton('Pages: ${pageModes[Store.pageMode % pageModes.length]}', onTap: () {
+                  Store.pageMode = (Store.pageMode + 1) % pageModes.length;
+                  fitted = null;
+                  target = 0;
+                  _restyle();
+                  toast(context, const ['Showing pages as they fit this screen.', 'Showing the printed book\'s page numbers when the book has them.',
+                    'Sizing the text so pages match the printed book.'][Store.pageMode]);
                 }),
                 PillButton('Bookmarks', onTap: () {
                   showBookmarks(context, e, total, (f) => web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})'));
@@ -330,7 +420,8 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   Ebook get book;
   int page = 0, total = 1;
   bool menu = false;
-  bool dark = Store.theme == 0;
+  bool dark = darkPages;
+  DateTime lastTurn = DateTime.now();
   // How much to enlarge each page so book margins are trimmed and the text fills the screen.
   static const zooms = [(1.0, 'Fit page'), (1.12, 'Trim margins'), (1.25, 'Zoom in')];
   int zoom = Store.p.getInt('page_zoom') ?? 1;
@@ -342,6 +433,22 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   void pageChanged(int p) {
     setState(() => page = p);
     Store.setProgress(book.id, frac);
+    final now = DateTime.now();
+    Stats.addReading(now.difference(lastTurn));
+    lastTurn = now;
+    Stats.reachedPage(book.id, page, total);
+  }
+
+  void readerOpened() {
+    applyBrightness(Store.brightness);
+    stayAwake(true);
+    lastTurn = DateTime.now();
+  }
+
+  void readerClosed() {
+    applyBrightness(-1);
+    stayAwake(false);
+    Stats.addReading(DateTime.now().difference(lastTurn));
   }
 
   void onTap(TapUpDetails d, Size size) {
@@ -430,7 +537,7 @@ class _PdfReaderState extends State<PdfReader> with PagedReader<PdfReader> {
   @override
   void initState() {
     super.initState();
-    applyBrightness(Store.brightness);
+    readerOpened();
     _open();
   }
 
@@ -455,7 +562,7 @@ class _PdfReaderState extends State<PdfReader> with PagedReader<PdfReader> {
 
   @override
   void dispose() {
-    applyBrightness(-1);
+    readerClosed();
     ctl?.dispose();
     super.dispose();
   }
@@ -496,7 +603,7 @@ class _ComicReaderState extends State<ComicReader> with PagedReader<ComicReader>
   @override
   void initState() {
     super.initState();
-    applyBrightness(Store.brightness);
+    readerOpened();
     final dir = Directory(Store.path(book.url.substring(4)));
     images = dir.existsSync() ? (dir.listSync().whereType<File>().toList()..sort((a, b) => a.path.compareTo(b.path))) : <File>[];
     total = images.isEmpty ? 1 : images.length;
@@ -514,7 +621,7 @@ class _ComicReaderState extends State<ComicReader> with PagedReader<ComicReader>
 
   @override
   void dispose() {
-    applyBrightness(-1);
+    readerClosed();
     ctl.dispose();
     super.dispose();
   }

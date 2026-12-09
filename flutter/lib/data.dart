@@ -64,6 +64,7 @@ class Store {
   static Future<void> init() async {
     p = await SharedPreferences.getInstance();
     docs = (await getApplicationDocumentsDirectory()).path;
+    Stats.init();
   }
 
   static String path(String rel) => '$docs/$rel';
@@ -101,6 +102,7 @@ class Store {
   static double progress(int id) => p.getDouble('eprog_$id') ?? 0;
   static void setProgress(int id, double f) {
     p.setDouble('eprog_$id', f);
+    if (f >= 0.99) Stats.finish('e$id');
     p.setInt('seen_e$id', DateTime.now().millisecondsSinceEpoch);
   }
 
@@ -120,6 +122,66 @@ class Store {
   static set font(int v) => p.setInt('read_font', v);
   static double get brightness => p.getDouble('read_bright') ?? -1;
   static set brightness(double v) => p.setDouble('read_bright', v);
+  static int get margin => p.getInt('read_margin') ?? 1;
+  static set margin(int v) => p.setInt('read_margin', v);
+  // 0 = screen pages, 1 = printed page numbers when the book has them, 2 = match the printed book's page count.
+  static int get pageMode => p.getInt('page_mode') ?? 1;
+  static set pageMode(int v) => p.setInt('page_mode', v);
+  static bool get keepAwake => p.getBool('keep_awake') ?? true;
+  static set keepAwake(bool v) => p.setBool('keep_awake', v);
+  static int get skipSeconds => p.getInt('skip_secs') ?? 30;
+  static set skipSeconds(int v) => p.setInt('skip_secs', v);
+  static int get sleepDefault => p.getInt('sleep_default') ?? 0;
+  static set sleepDefault(int v) => p.setInt('sleep_default', v);
+  static int printPages(int id) => p.getInt('print_pages_$id') ?? 0;
+  static void setPrintPages(int id, int n) => p.setInt('print_pages_$id', n);
+
+  /// Forgets where you are in every book (books and bookmarks stay).
+  static void clearHistory() {
+    for (final k in p.getKeys().toList()) {
+      if (RegExp(r'^(eprog_|seen_e|seen_a|prog_)').hasMatch(k)) p.remove(k);
+    }
+  }
+
+  // ---------- backup ----------
+  static const _noBackup = {'api_key'};
+
+  /// Everything the app remembers except the TorBox key, as one JSON text.
+  static String backup() {
+    final out = <String, dynamic>{'_badwolf_backup': 1, '_made': DateTime.now().toIso8601String()};
+    for (final k in p.getKeys()) {
+      if (_noBackup.contains(k)) continue;
+      final v = p.get(k);
+      out[k] = v is Set ? v.toList() : v;
+    }
+    return const JsonEncoder.withIndent(' ').convert(out);
+  }
+
+  /// Puts a backup back. Returns how many values were restored.
+  static Future<int> restore(String text) async {
+    final j = jsonDecode(text);
+    if (j is! Map || j['_badwolf_backup'] == null) throw Exception("That file isn't a Bad Wolf backup");
+    var n = 0;
+    for (final e in j.entries) {
+      final k = e.key.toString(), v = e.value;
+      if (k.startsWith('_') || _noBackup.contains(k)) continue;
+      if (v is bool) {
+        await p.setBool(k, v);
+      } else if (v is int) {
+        await p.setInt(k, v);
+      } else if (v is double) {
+        await p.setDouble(k, v);
+      } else if (v is String) {
+        await p.setString(k, v);
+      } else if (v is List) {
+        await p.setStringList(k, v.map((x) => x.toString()).toList());
+      } else {
+        continue;
+      }
+      n++;
+    }
+    return n;
+  }
 
   // audiobooks
   static List<Book> library() {
@@ -162,6 +224,163 @@ class Store {
     hidden ? s.add(key) : s.remove(key);
     p.setStringList('hidden_rows', s.toList());
   }
+}
+
+// ---------- reading stats (counted on this phone) ----------
+
+class Stats {
+  static SharedPreferences get p => Store.p;
+
+  static void init() {
+    // Books already finished before stats existed still count.
+    if (!p.containsKey('st_done')) {
+      final done = <String, int>{};
+      for (final k in p.getKeys()) {
+        if (k.startsWith('eprog_') && (p.getDouble(k) ?? 0) >= 0.99) done['e${k.substring(6)}'] = 0;
+      }
+      p.setString('st_done', jsonEncode(done));
+    }
+  }
+
+  static String _day(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static Map<String, int> days() {
+    try {
+      return (jsonDecode(p.getString('st_days') ?? '{}') as Map).map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static void _addDay(int seconds) {
+    final d = days();
+    final k = _day(DateTime.now());
+    d[k] = (d[k] ?? 0) + seconds;
+    final keys = d.keys.toList()..sort();
+    for (final old in keys.take((keys.length - 420).clamp(0, 1 << 20).toInt())) {
+      d.remove(old);
+    }
+    p.setString('st_days', jsonEncode(d));
+  }
+
+  static int get readMs => p.getInt('st_read_ms') ?? 0;
+  static int get listenMs => p.getInt('st_listen_ms') ?? 0;
+  static int get pages => p.getInt('st_pages') ?? 0;
+
+  /// Time spent on a page, capped so a book left open does not count.
+  static void addReading(Duration d) {
+    final ms = d.inMilliseconds.clamp(0, 180000).toInt();
+    if (ms < 1000) return;
+    p.setInt('st_read_ms', readMs + ms);
+    _addDay(ms ~/ 1000);
+  }
+
+  static void addListening(Duration d) {
+    final ms = d.inMilliseconds;
+    if (ms <= 0) return;
+    p.setInt('st_listen_ms', listenMs + ms);
+    _addDay(ms ~/ 1000);
+  }
+
+  /// Counts pages only the first time you reach them.
+  static void reachedPage(int id, int page, int total) {
+    if (total < 2) return;
+    final f = page / (total - 1);
+    final best = p.getDouble('st_far_$id') ?? -1;
+    if (f <= best) return;
+    final gained = best < 0 ? 1 : ((f - best) * (total - 1)).round().clamp(1, 50).toInt();
+    p.setDouble('st_far_$id', f);
+    p.setInt('st_pages', pages + gained);
+  }
+
+  static Map<String, int> _done() {
+    try {
+      return (jsonDecode(p.getString('st_done') ?? '{}') as Map).map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static void finish(String key) {
+    final d = _done();
+    if (d.containsKey(key)) return;
+    d[key] = DateTime.now().millisecondsSinceEpoch;
+    p.setString('st_done', jsonEncode(d));
+  }
+
+  static int get finished => _done().length;
+  static int get finishedEbooks => _done().keys.where((k) => k.startsWith('e')).length;
+  static int get finishedAudio => _done().keys.where((k) => k.startsWith('a')).length;
+  static int get finishedThisYear {
+    final start = DateTime(DateTime.now().year).millisecondsSinceEpoch;
+    return _done().values.where((t) => t >= start).length;
+  }
+
+  static bool _active(Map<String, int> d, DateTime day) => (d[_day(day)] ?? 0) >= 60;
+
+  static int get streak {
+    final d = days();
+    var day = DateTime.now();
+    if (!_active(d, day)) day = day.subtract(const Duration(days: 1));
+    var n = 0;
+    while (_active(d, day)) {
+      n++;
+      day = day.subtract(const Duration(days: 1));
+    }
+    return n;
+  }
+
+  static int get longestStreak {
+    final keys = days().entries.where((e) => e.value >= 60).map((e) => DateTime.parse(e.key)).toList()..sort();
+    var best = 0, run = 0;
+    DateTime? prev;
+    for (final k in keys) {
+      run = (prev != null && k.difference(prev).inHours.abs() <= 25) ? run + 1 : 1;
+      if (run > best) best = run;
+      prev = k;
+    }
+    return best;
+  }
+
+  /// Seconds read or listened on each of the last [n] days, oldest first.
+  static List<(String, int)> lastDays(int n) {
+    final d = days();
+    const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return [
+      for (var i = n - 1; i >= 0; i--)
+        () {
+          final day = DateTime.now().subtract(Duration(days: i));
+          return (names[day.weekday - 1], d[_day(day)] ?? 0);
+        }()
+    ];
+  }
+
+  static String favoriteAuthor() {
+    final count = <String, int>{};
+    for (final e in Store.ebooks()) {
+      if (e.author.isEmpty || Store.progress(e.id) <= 0) continue;
+      count[e.author] = (count[e.author] ?? 0) + 1;
+    }
+    for (final b in Store.library()) {
+      if (b.author.isEmpty || Store.audioProgress(b.id) == null) continue;
+      count[b.author] = (count[b.author] ?? 0) + 1;
+    }
+    if (count.isEmpty) return '';
+    return count.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+  }
+
+  static void reset() {
+    for (final k in p.getKeys().toList()) {
+      if (k.startsWith('st_')) p.remove(k);
+    }
+    p.setString('st_done', '{}');
+  }
+}
+
+String fmtDuration(int ms) {
+  final m = ms ~/ 60000;
+  if (m < 60) return '${m}m';
+  return '${m ~/ 60}h ${m % 60}m';
 }
 
 // ---------- network ----------
@@ -355,6 +574,18 @@ class OL {
         .map((n) => Ebook(n, title, author, 'https://www.gutenberg.org/cache/epub/$n/pg$n.cover.medium.jpg',
             'https://www.gutenberg.org/ebooks/$n.html.images'))
         .toList();
+  }
+
+  /// How many pages the printed book has, from Open Library (0 when unknown).
+  static Future<int> printedPages(String title, String author) async {
+    final params = {'title': title, 'fields': 'number_of_pages_median', 'limit': '5'};
+    if (author.isNotEmpty) params['author'] = author;
+    final j = jsonDecode(await Net.text(Uri.https('openlibrary.org', '/search.json', params).toString())) as Map<String, dynamic>;
+    for (final d in ((j['docs'] ?? []) as List)) {
+      final n = (d['number_of_pages_median'] ?? 0) as num;
+      if (n > 20) return n.toInt();
+    }
+    return 0;
   }
 
   static Future<String> description(String workKey) async {

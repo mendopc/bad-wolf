@@ -1,6 +1,6 @@
 // Turns a book page into Kindle-style pages: one screen at a time, follows the finger, snaps to the next page.
 const readerJs = r'''
-(function(){if(!window.BW){window.BW={onPage:function(p,t){BWC.postMessage('p:'+p+':'+t);},tap:function(z){BWC.postMessage('t:'+z);},toggle:function(){BWC.postMessage('t:menu');}};}})();
+(function(){if(!window.BW){window.BW={onPage:function(p,t,l,n){BWC.postMessage('p:'+p+':'+t+':'+encodeURIComponent(l||'')+':'+encodeURIComponent(n||''));},tap:function(z){BWC.postMessage('t:'+z);},toggle:function(){BWC.postMessage('t:menu');},fit:function(s){BWC.postMessage('f:'+s);}};}})();
 
 (function(){
   if (window.bwReady) return;
@@ -17,34 +17,81 @@ const readerJs = r'''
   var st = document.createElement('style');
   document.head.appendChild(st);
   var page = 0, total = 1, period = 1, moved = false, sx = 0, sy = 0, t0 = 0, dragging = false;
+  var gap = 44, marks = [], lastPrint = '';
+  // Printed page numbers the publisher left in the book (EPUB page breaks, Gutenberg page numbers).
+  function findMarks() {
+    var els = bw.querySelectorAll('[epub\\:type~=pagebreak],[role=doc-pagebreak],.pagenum,.pageno,[class*=pagenum]');
+    var base = bw.getBoundingClientRect().left, out = [];
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var label = el.getAttribute('title') || el.getAttribute('aria-label') || el.textContent || '';
+      if (!label.trim()) { var m = (el.id || '').match(/(\d+)\s*$/); label = m ? m[1] : ''; }
+      label = label.replace(/[\[\]{}]/g, '').replace(/^\s*(page|p\.?)\s*/i, '').trim();
+      if (!label || label.length > 8) continue;
+      var x = el.getBoundingClientRect().left - base;
+      out.push([Math.max(0, Math.floor((x + 2) / period)), label]);
+    }
+    marks = out;
+    lastPrint = '';
+    for (var j = out.length - 1; j >= 0; j--) { if (/^\d+$/.test(out[j][1])) { lastPrint = out[j][1]; break; } }
+  }
+  function printLabel() {
+    var l = '';
+    for (var i = 0; i < marks.length; i++) { if (marks[i][0] <= page) l = marks[i][1]; else break; }
+    return l;
+  }
   function setX(x, anim) {
     bw.style.transition = anim ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none';
     bw.style.transform = 'translateX(' + x + 'px)';
   }
   function pw() { return Math.floor(window.innerWidth); }
   function layout() {
-    var sw = bw.scrollWidth + 44;
+    var sw = bw.scrollWidth + gap;
     total = Math.max(1, Math.round(sw / pw()));
     period = sw / total;
+    findMarks();
   }
   function show() {
     if (page > total - 1) page = total - 1;
     if (page < 0) page = 0;
     setX(-page * period, true);
-    BW.onPage(page, total);
+    BW.onPage(page, total, printLabel(), lastPrint);
   }
   function relayout() { var f = total > 1 ? page / (total - 1) : 0; layout(); page = Math.round(f * (total - 1)); show(); }
   window.bwGo = function(p) { page = p; show(); };
   window.bwStep = function(d) { page += d; show(); };
-  window.bwSetup = function(size, bg, fg, frac, lh, fam) {
-    st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;background:' + bg + '!important;color:' + fg + '!important;}'
-      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - 44) + 'px;padding:24px 0 32px 0;margin:0 22px;column-width:' + (pw() - 44) + 'px;column-gap:44px;column-fill:auto;font-size:' + size + 'px;line-height:' + (lh || 1.6) + ';font-family:' + (fam || 'Georgia,serif') + ';transition:transform .25s ease;}'
+  var cur = {};
+  function css(size) {
+    var c = cur, m = c.margin;
+    gap = m * 2;
+    st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;background:' + c.bg + '!important;color:' + c.fg + '!important;}'
+      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - gap) + 'px;padding:24px 0 32px 0;margin:0 ' + m + 'px;column-width:' + (pw() - gap) + 'px;column-gap:' + gap + 'px;column-fill:auto;font-size:' + size + 'px;line-height:' + (c.lh || 1.6) + ';font-family:' + (c.fam || 'Georgia,serif') + ';transition:transform .25s ease;}'
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
       + '#bw p{text-align:justify;}'
-      + '#bw .pagenum,#bw .pageno,#bw [class*=pagenum]{display:none!important;}'
+      + '#bw .pagenum,#bw .pageno,#bw [class*=pagenum],#bw [role=doc-pagebreak]{display:inline!important;font-size:0!important;line-height:0!important;}'
       + '#bw *{position:static!important;}';
+  }
+  window.bwSetup = function(size, bg, fg, frac, lh, fam, margin) {
+    cur = {bg: bg, fg: fg, lh: lh, fam: fam, margin: margin || 22};
+    css(size);
     setTimeout(function() { layout(); page = Math.round(frac * (total - 1)); show(); }, 300);
+  };
+  // Picks the text size whose page count is closest to the printed book's.
+  window.bwFit = function(target) {
+    var f = total > 1 ? page / (total - 1) : 0;
+    var lo = 10, hi = 34, best = 18, bestDiff = 1e9;
+    for (var i = 0; i < 9; i++) {
+      var mid = (lo + hi) / 2;
+      css(mid); layout();
+      var diff = Math.abs(total - target);
+      if (diff < bestDiff) { bestDiff = diff; best = mid; }
+      if (total > target) hi = mid; else lo = mid;
+    }
+    best = Math.round(best * 4) / 4;
+    css(best); layout();
+    page = Math.round(f * (total - 1)); show();
+    BW.fit(best);
   };
   document.querySelectorAll('img').forEach(function(i) { i.addEventListener('load', relayout); });
   window.addEventListener('resize', relayout);

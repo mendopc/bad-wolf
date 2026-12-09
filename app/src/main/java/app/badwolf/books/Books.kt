@@ -87,13 +87,17 @@ const val READER_JS = """
   document.body.appendChild(bw);
   var st = document.createElement('style');
   document.head.appendChild(st);
-  var page = 0, total = 1, moved = false, sx = 0, sy = 0;
+  var page = 0, total = 1, period = 1, moved = false, sx = 0, sy = 0;
   function pw() { return Math.floor(window.innerWidth); }
-  function layout() { total = Math.max(1, Math.ceil((bw.scrollWidth + 44) / pw() - 0.01)); }
+  function layout() {
+    var sw = bw.scrollWidth + 44;
+    total = Math.max(1, Math.round(sw / pw()));
+    period = sw / total;
+  }
   function show() {
     if (page > total - 1) page = total - 1;
     if (page < 0) page = 0;
-    bw.style.transform = 'translateX(' + (-page * pw()) + 'px)';
+    bw.style.transform = 'translateX(' + (-page * period) + 'px)';
     BW.onPage(page, total);
   }
   function relayout() { var f = total > 1 ? page / (total - 1) : 0; layout(); page = Math.round(f * (total - 1)); show(); }

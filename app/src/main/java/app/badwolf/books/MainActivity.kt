@@ -188,7 +188,8 @@ class MainActivity : ComponentActivity() {
     private fun render() {
         ticker = null
         content.removeAllViews()
-        content.addView(stack.last().invoke())
+        val screen: () -> View = stack[stack.size - 1]
+        content.addView(screen())
     }
 
     // ---------- screens ----------

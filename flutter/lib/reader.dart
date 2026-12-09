@@ -456,7 +456,8 @@ class _PdfReaderState extends State<PdfReader> with PagedReader<PdfReader> {
         controller: c,
         scrollDirection: Axis.horizontal,
         pageSnapping: true,
-        backgroundDecoration: const BoxDecoration(color: Colors.black),
+        // Dark pages inverts the whole viewer, so a white background turns black.
+        backgroundDecoration: BoxDecoration(color: dark ? Colors.white : Colors.black),
         onPageChanged: (p) => pageChanged(p - 1),
       ),
       allowDark: true,

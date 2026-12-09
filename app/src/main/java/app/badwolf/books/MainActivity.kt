@@ -48,6 +48,7 @@ import coil.load
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -207,11 +208,27 @@ class MainActivity : ComponentActivity() {
         render()
     }
 
+    private var ownBack = false
+
     private fun render() {
         ticker = null
+        ownBack = false
         content.removeAllViews()
         val screen: () -> View = stack[stack.size - 1]
-        content.addView(screen())
+        val v = screen()
+        if (stack.size > 1 && !ownBack) {
+            val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+            }
+            bar.addView(button("‹ Back") { onBackPressedDispatcher.onBackPressed() }, LinearLayout.LayoutParams(dp(100), dp(40)))
+            wrap.addView(bar)
+            wrap.addView(v, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            content.addView(wrap)
+        } else {
+            content.addView(v)
+        }
     }
 
     // ---------- home catalog ----------
@@ -841,7 +858,7 @@ class MainActivity : ComponentActivity() {
     private fun loadSources(box: LinearLayout, type: String, id: String, title: String, author: String, cover: String) {
         val addons = Addons.list(this).filter { it.sources }
         val useTb = store.apiKey.isNotBlank()
-        val usePublic = !(id.startsWith("pg:") || id.startsWith("ia:") || id.startsWith("lv:") || id.startsWith("tbx:"))
+        val usePublic = !id.startsWith("tbx:")
         if (addons.isEmpty() && !useTb && !usePublic) return
         box.addView(text("Find a copy", 18f, Color.WHITE, true).apply { setPadding(0, dp(20), 0, dp(4)) })
         val status = text("Searching your TorBox and free libraries…", 13f, muted)
@@ -855,7 +872,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (usePublic) {
-                for (hit in publicSources(type, title, author)) {
+                for (hit in publicSources(id, title, author)) {
                     box.addView(button(hit.first) { hit.second() }, full(8))
                     count++
                 }
@@ -905,26 +922,28 @@ class MainActivity : ComponentActivity() {
         return out
     }
 
-    // Free, legal copies: LibriVox, Project Gutenberg, Internet Archive scans, and Open Library loans.
-    private suspend fun publicSources(type: String, title: String, author: String): List<Pair<String, () -> Unit>> {
+    // Free, legal copies in every format, searched at the same time: LibriVox, Project Gutenberg,
+    // Internet Archive scans and Open Library loans. The book's own entry is left out.
+    private suspend fun publicSources(id: String, title: String, author: String): List<Pair<String, () -> Unit>> = coroutineScope {
+        val audioJob = async { runCatching { Archive.search(title) }.getOrDefault(emptyList()) }
+        val pgJob = async { runCatching { Gutenberg.search(title) }.getOrDefault(emptyList()) }
+        val iaJob = async { runCatching { Archive.searchTexts(title) }.getOrDefault(emptyList()) }
+        val olJob = async { runCatching { openLibraryBorrow(title, author) }.getOrNull() }
         val out = ArrayList<Pair<String, () -> Unit>>()
-        if (type == "audiobook") {
-            runCatching { Archive.search(title) }.getOrDefault(emptyList()).filter { TorBoxLibrary.matches(title, it.title) }.take(5).forEach { b ->
-                out.add(Pair("Listen free: " + b.title + " (LibriVox)", { push { audioDetail(b) } }))
-            }
-        } else {
-            runCatching { Gutenberg.search(title) }.getOrDefault(emptyList()).filter { TorBoxLibrary.matches(title, it.title) }.take(5).forEach { e ->
-                out.add(Pair("Free ebook: " + e.title + " (Project Gutenberg)", { push { ebookDetail(e) } }))
-            }
-            runCatching { Archive.searchTexts(title) }.getOrDefault(emptyList()).filter { TorBoxLibrary.matches(title, it.title) }.take(5).forEach { e ->
-                out.add(Pair("Free scan: " + e.title + " (Internet Archive)", { push { ebookDetail(e) } }))
-            }
+        audioJob.await().filter { TorBoxLibrary.matches(title, it.title) && "lv:" + it.id != id }.take(3).forEach { b ->
+            out.add(Pair("Audiobook: " + b.title + " (LibriVox)", { push { audioDetail(b) } }))
         }
-        val borrow = runCatching { openLibraryBorrow(title, author) }.getOrNull()
+        pgJob.await().filter { TorBoxLibrary.matches(title, it.title) && "pg:" + it.id != id }.take(3).forEach { e ->
+            out.add(Pair("Ebook: " + e.title + " (Project Gutenberg)", { push { ebookDetail(e) } }))
+        }
+        iaJob.await().filter { TorBoxLibrary.matches(title, it.title) && it.url != id }.take(3).forEach { e ->
+            out.add(Pair("Scanned book: " + e.title + " (Internet Archive)", { push { ebookDetail(e) } }))
+        }
+        val borrow = olJob.await()
         if (borrow != null) {
             out.add(Pair("Borrow free on Open Library", { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(borrow))) }))
         }
-        return out
+        out
     }
 
     private suspend fun openLibraryBorrow(title: String, author: String): String? {
@@ -977,6 +996,7 @@ class MainActivity : ComponentActivity() {
     // ---------- reader ----------
 
     private fun readerScreen(e: Ebook): View {
+        ownBack = true
         Shelf.add(this, e)
         val themes = listOf(
             Triple("Dark", "#121212", "#E6E6E6"),

@@ -318,8 +318,25 @@ class _EbookDetailState extends State<EbookDetail> {
     if (e.url.startsWith('ol:')) {
       // A catalog book: look for copies the user can read for free.
       about = OL.description(e.url.substring(3)).catchError((_) => '');
-      freeCopies = Gutenberg.search(e.title).then((l) => l.where((x) => Meta.similar(x.title, e.title)).take(3).toList()).catchError((_) => <Ebook>[]);
-      freeAudio = IA.search(e.title).then((l) => l.where((x) => Meta.similar(x.title, e.title)).take(3).toList()).catchError((_) => <Book>[]);
+      // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts.
+      bool same(String a) => Meta.similar(a, e.title) || Meta.similar(e.title, a);
+      final short = e.title.split(RegExp(r'[:;(]')).first.trim();
+      freeCopies = OL
+          .gutenbergCopies(e.url.substring(3), e.title, e.author)
+          .timeout(const Duration(seconds: 25))
+          .catchError((_) => <Ebook>[])
+          .then((l) async => l.isNotEmpty
+              ? l
+              : (await Gutenberg.search('$short ${e.author}'.trim()).timeout(const Duration(seconds: 25)).catchError((_) => <Ebook>[]))
+                  .where((x) => same(x.title))
+                  .take(3)
+                  .toList());
+      freeAudio = IA
+          .search('$short ${e.author}'.trim())
+          .then((l) async => l.isNotEmpty ? l : await IA.search(short))
+          .then((l) => l.where((x) => same(x.title)).take(3).toList())
+          .timeout(const Duration(seconds: 30))
+          .catchError((_) => <Book>[]);
     }
   }
 

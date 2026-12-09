@@ -16,7 +16,8 @@ class Importer {
   static Future<Ebook> importBytes(List<int> bytes, String fileName) async {
     if (bytes.length < 4) throw Exception('That file is empty');
     final head = String.fromCharCodes(bytes.take(4));
-    final baseName = p.basenameWithoutExtension(fileName).trim();
+    // Turn file names like Harry_Potter_and_the_Book.pdf into a readable title.
+    final baseName = Meta.clean(p.basenameWithoutExtension(fileName));
     if (head.startsWith('PK')) {
       final zip = ZipDecoder().decodeBytes(bytes);
       if (zip.findFile('META-INF/container.xml') != null) return _epub(zip, baseName);

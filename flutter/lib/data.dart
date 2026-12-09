@@ -1,0 +1,513 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// ---------- models ----------
+
+class Ebook {
+  final int id;
+  final String title;
+  final String author;
+  final String cover; // http(s) url, or "file:<path inside the app folder>"
+  final String url; // http(s) page, "ia:<id>", "local:<path>", "pdf:<path>", "cbz:<dir>", "tbx:<kind>:<download>:<file>"
+
+  const Ebook(this.id, this.title, this.author, this.cover, this.url);
+
+  Map<String, dynamic> toJson() => {'id': id, 'title': title, 'author': author, 'cover': cover, 'url': url};
+
+  static Ebook fromJson(Map<String, dynamic> j) =>
+      Ebook(j['id'] as int, (j['title'] ?? '') as String, (j['author'] ?? '') as String, (j['cover'] ?? '') as String, (j['url'] ?? '') as String);
+
+  Ebook copyWith({String? title, String? author, String? cover}) =>
+      Ebook(id, title ?? this.title, author ?? this.author, cover ?? this.cover, url);
+
+  bool get isLocal => url.startsWith('local:') || url.startsWith('pdf:') || url.startsWith('cbz:');
+}
+
+class Book {
+  final String id; // Internet Archive id, or "tbx:<kind>:<download>" for audiobooks in the user's TorBox
+  final String title;
+  final String author;
+
+  const Book(this.id, this.title, this.author);
+
+  String get cover => id.startsWith('tbx:') ? '' : 'https://archive.org/services/img/$id';
+
+  Map<String, dynamic> toJson() => {'id': id, 'title': title, 'author': author};
+
+  static Book fromJson(Map<String, dynamic> j) => Book(j['id'] as String, (j['title'] ?? '') as String, (j['author'] ?? '') as String);
+}
+
+class Chapter {
+  final String title;
+  final String url;
+  const Chapter(this.title, this.url);
+}
+
+class Progress {
+  final int chapter;
+  final int positionMs;
+  const Progress(this.chapter, this.positionMs);
+}
+
+// ---------- storage (everything stays on the phone) ----------
+
+class Store {
+  static late SharedPreferences p;
+  static late String docs;
+
+  static Future<void> init() async {
+    p = await SharedPreferences.getInstance();
+    docs = (await getApplicationDocumentsDirectory()).path;
+  }
+
+  static String path(String rel) => '$docs/$rel';
+
+  static String get apiKey => p.getString('api_key') ?? '';
+  static set apiKey(String v) => p.setString('api_key', v);
+
+  // ebooks
+  static List<Ebook> ebooks() {
+    final s = p.getString('ebooks');
+    if (s == null) return [];
+    return (jsonDecode(s) as List).map((e) => Ebook.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  static void _saveEbooks(List<Ebook> list) => p.setString('ebooks', jsonEncode(list.take(300).map((e) => e.toJson()).toList()));
+
+  static void addEbook(Ebook e) {
+    _saveEbooks([e, ...ebooks().where((x) => x.id != e.id)]);
+    if (!p.containsKey('added_${e.id}')) p.setInt('added_${e.id}', DateTime.now().millisecondsSinceEpoch);
+  }
+
+  static void updateEbook(Ebook e) => _saveEbooks(ebooks().map((x) => x.id == e.id ? e : x).toList());
+
+  static void removeEbook(Ebook e) {
+    _saveEbooks(ebooks().where((x) => x.id != e.id).toList());
+    p.remove('eprog_${e.id}');
+    final m = RegExp(r'^(?:local|pdf|cbz):(imports/book\d+)').firstMatch(e.url);
+    if (m != null) {
+      final d = Directory(path(m.group(1)!));
+      if (d.existsSync()) d.deleteSync(recursive: true);
+    }
+  }
+
+  static int added(int id) => p.getInt('added_$id') ?? 0;
+  static double progress(int id) => p.getDouble('eprog_$id') ?? 0;
+  static void setProgress(int id, double f) {
+    p.setDouble('eprog_$id', f);
+    p.setInt('seen_e$id', DateTime.now().millisecondsSinceEpoch);
+  }
+
+  static int lastRead(int id) => p.getInt('seen_e$id') ?? 0;
+
+  static List<double> bookmarks(int id) =>
+      (p.getString('bm_$id') ?? '').split(',').map((s) => double.tryParse(s)).whereType<double>().toList()..sort();
+  static void setBookmarks(int id, List<double> m) => p.setString('bm_$id', (m.toList()..sort()).join(','));
+
+  static int get fontSize => p.getInt('read_size') ?? 19;
+  static set fontSize(int v) => p.setInt('read_size', v);
+  static int get theme => p.getInt('read_theme') ?? 0;
+  static set theme(int v) => p.setInt('read_theme', v);
+  static int get spacing => p.getInt('read_spacing') ?? 1;
+  static set spacing(int v) => p.setInt('read_spacing', v);
+  static int get font => p.getInt('read_font') ?? 0;
+  static set font(int v) => p.setInt('read_font', v);
+  static double get brightness => p.getDouble('read_bright') ?? -1;
+  static set brightness(double v) => p.setDouble('read_bright', v);
+
+  // audiobooks
+  static List<Book> library() {
+    final s = p.getString('library');
+    if (s == null) return [];
+    return (jsonDecode(s) as List).map((e) => Book.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  static void addBook(Book b) =>
+      p.setString('library', jsonEncode([b, ...library().where((x) => x.id != b.id)].take(300).map((e) => e.toJson()).toList()));
+
+  static void removeBook(String id) {
+    p.setString('library', jsonEncode(library().where((x) => x.id != id).map((e) => e.toJson()).toList()));
+    p.remove('prog_$id');
+  }
+
+  static Progress? audioProgress(String id) {
+    final s = p.getString('prog_$id');
+    if (s == null) return null;
+    final parts = s.split('|');
+    return Progress(int.tryParse(parts[0]) ?? 0, parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0);
+  }
+
+  static void saveAudioProgress(String id, int chapter, int ms) {
+    p.setString('prog_$id', '$chapter|$ms');
+    p.setInt('seen_a$id', DateTime.now().millisecondsSinceEpoch);
+  }
+
+  static void clearAudioProgress(String id) => p.remove('prog_$id');
+  static int lastPlayed(String id) => p.getInt('seen_a$id') ?? 0;
+  static int chapterCount(String id) => p.getInt('count_$id') ?? 0;
+  static void setChapterCount(String id, int n) => p.setInt('count_$id', n);
+
+  static double get speed => p.getDouble('speed') ?? 1.0;
+  static set speed(double v) => p.setDouble('speed', v);
+
+  static Set<String> hiddenRows() => (p.getStringList('hidden_rows') ?? []).toSet();
+  static void setRowHidden(String key, bool hidden) {
+    final s = hiddenRows();
+    hidden ? s.add(key) : s.remove(key);
+    p.setStringList('hidden_rows', s.toList());
+  }
+}
+
+// ---------- network ----------
+
+class Net {
+  static final client = http.Client();
+  static const ua = {'User-Agent': 'BadWolf/0.2'};
+
+  static Future<String> text(String url, {String? auth}) async {
+    final h = Map<String, String>.from(ua);
+    if (auth != null) h['Authorization'] = 'Bearer $auth';
+    final r = await client.get(Uri.parse(url), headers: h).timeout(const Duration(seconds: 30));
+    if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
+    return utf8.decode(r.bodyBytes, allowMalformed: true);
+  }
+
+  static Future<List<int>> bytes(String url) async {
+    final r = await client.get(Uri.parse(url), headers: ua).timeout(const Duration(minutes: 5));
+    if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
+    return r.bodyBytes;
+  }
+
+  static Future<void> download(String url, File out) async {
+    final req = http.Request('GET', Uri.parse(url))..headers.addAll(ua);
+    final r = await client.send(req);
+    if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
+    final sink = out.openWrite();
+    await r.stream.pipe(sink);
+  }
+}
+
+String _str(dynamic v) {
+  if (v == null) return '';
+  if (v is List) return v.isEmpty ? '' : v.first.toString();
+  return v.toString();
+}
+
+// ---------- free libraries ----------
+
+class Gutenberg {
+  static Future<List<Ebook>> search(String query, {String? topic}) async {
+    final params = {'languages': 'en'};
+    if (query.trim().isNotEmpty) params['search'] = query.trim();
+    if (topic != null) params['topic'] = topic;
+    final j = jsonDecode(await Net.text(Uri.https('gutendex.com', '/books/', params).toString())) as Map<String, dynamic>;
+    final out = <Ebook>[];
+    for (final r in (j['results'] as List)) {
+      final formats = (r['formats'] ?? {}) as Map<String, dynamic>;
+      final html = (formats['text/html'] ?? '') as String;
+      if (html.isEmpty) continue;
+      final authors = (r['authors'] ?? []) as List;
+      var author = authors.isEmpty ? '' : (authors.first['name'] ?? '') as String;
+      final parts = author.split(', ');
+      if (parts.length == 2) author = '${parts[1]} ${parts[0]}';
+      out.add(Ebook(r['id'] as int, (r['title'] ?? '') as String, author, (formats['image/jpeg'] ?? '') as String, html));
+    }
+    return out;
+  }
+
+  static String epubUrl(int id) => 'https://www.gutenberg.org/ebooks/$id.epub3.images';
+}
+
+class IA {
+  static String _clean(String q) => q.replaceAll(RegExp(r'[^A-Za-z0-9 ]'), ' ').trim();
+
+  static Future<List<Map<String, dynamic>>> _search(String q, int rows) async {
+    final u = Uri.https('archive.org', '/advancedsearch.php', {
+      'q': q,
+      'fl[]': ['identifier', 'title', 'creator'],
+      'sort[]': 'downloads desc',
+      'rows': '$rows',
+      'output': 'json',
+    });
+    final j = jsonDecode(await Net.text(u.toString())) as Map<String, dynamic>;
+    return ((j['response']['docs']) as List).cast<Map<String, dynamic>>();
+  }
+
+  static Future<List<Book>> search(String query, {String? subject}) async {
+    final words = _clean(query);
+    var q = 'mediatype:audio AND (collection:librivoxaudio OR (collection:audio_bookspoetry AND licenseurl:*creativecommons*))';
+    if (subject != null) q += ' AND subject:($subject)';
+    if (words.isNotEmpty) q += ' AND (title:($words) OR creator:($words))';
+    final docs = await _search(q, 60);
+    return docs.map((d) => Book(d['identifier'] as String, _str(d['title']), _str(d['creator']))).toList();
+  }
+
+  static Future<List<Ebook>> searchTexts(String query) async {
+    final words = _clean(query);
+    var q = 'mediatype:texts AND format:EPUB AND year:[1 TO 1930] AND NOT collection:inlibrary AND NOT collection:printdisabled AND NOT collection:lendinglibrary';
+    if (words.isNotEmpty) q += ' AND (title:($words) OR creator:($words))';
+    final docs = await _search(q, 30);
+    return docs.map((d) {
+      final id = d['identifier'] as String;
+      return Ebook(0, _str(d['title']), _str(d['creator']), 'https://archive.org/services/img/$id', 'ia:$id');
+    }).toList();
+  }
+
+  static Future<List<Chapter>> chapters(String id) async {
+    final meta = jsonDecode(await Net.text('https://archive.org/metadata/$id')) as Map<String, dynamic>;
+    final files = ((meta['files'] ?? []) as List).cast<Map<String, dynamic>>();
+    final mp3 = files.where((f) => (f['name'] as String).toLowerCase().endsWith('.mp3')).toList();
+    final low = mp3.where((f) => f['format'] == '64Kbps MP3').toList();
+    final pick = (low.isNotEmpty ? low : mp3)..sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
+    return pick.map((f) {
+      final name = f['name'] as String;
+      final t = _str(f['title']);
+      return Chapter(t.isNotEmpty ? t : name.split('/').last.replaceAll('.mp3', ''), directUrl(id, name));
+    }).toList();
+  }
+
+  static String directUrl(String id, String name) =>
+      'https://archive.org/download/$id/${name.split('/').map(Uri.encodeComponent).join('/')}';
+
+  static Future<List<int>> epubBytes(String id) async {
+    final meta = jsonDecode(await Net.text('https://archive.org/metadata/$id')) as Map<String, dynamic>;
+    final files = ((meta['files'] ?? []) as List).cast<Map<String, dynamic>>();
+    final f = files.firstWhere((f) => (f['name'] as String).toLowerCase().endsWith('.epub') && f['private'] != 'true',
+        orElse: () => throw Exception('This book has no EPUB to download'));
+    return Net.bytes(directUrl(id, f['name'] as String));
+  }
+}
+
+bool isAudio(String name) {
+  final n = name.toLowerCase();
+  return ['.mp3', '.m4a', '.m4b', '.ogg', '.opus', '.flac', '.aac', '.wav'].any(n.endsWith);
+}
+
+// ---------- tidy names with Open Library ----------
+
+class BookMatch {
+  final String title, author, cover;
+  const BookMatch(this.title, this.author, this.cover);
+}
+
+class Meta {
+  static String decode(String s) {
+    if (!s.contains('&')) return s;
+    return s
+        .replaceAllMapped(RegExp(r'&#(\d+);'), (m) => String.fromCharCode(int.parse(m.group(1)!)))
+        .replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)))
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&amp;', '&');
+  }
+
+  static final _ext = RegExp(r'\.(epub|pdf|cbz|cbr|txt|html?|mobi|azw3?|m4b|mp3)$', caseSensitive: false);
+  static final _junk = RegExp(
+      r'\b(epub|pdf|mobi|azw3?|cbz|cbr|txt|retail|ebook|e-book|audiobook|unabridged|abridged|mp3|m4b|aac|\d{2,3} ?kbps|librivox|ocr|\d{3,4}p|x26[45]|hevc|webrip|bluray|z-library|libgen)\b',
+      caseSensitive: false);
+
+  static String clean(String raw) {
+    var s = decode(raw).trim().replaceAll(_ext, '');
+    s = s.replaceAll(RegExp(r'[\[{].*?[\]}]'), ' ').replaceAll('_', ' ');
+    if (!s.contains(' ') && '-'.allMatches(s).length >= 2) s = s.replaceAll('-', ' ');
+    if (!s.contains(' ') && '.'.allMatches(s).length >= 2) s = s.replaceAll('.', ' ');
+    s = s.replaceAll(_junk, ' ');
+    s = s.replaceAll(RegExp(r'\s+-\s+|--+'), ' - ').replaceAll(RegExp(r'\s+'), ' ');
+    return s.replaceAll(RegExp(r'^[\s\-.,;]+|[\s\-.,;]+$'), '');
+  }
+
+  static const _stop = {'the', 'and', 'of', 'a', 'an', 'by', 'in', 'to'};
+
+  static Set<String> words(String s) =>
+      s.toLowerCase().split(RegExp(r'[^\p{L}\p{N}]+', unicode: true)).where((w) => w.length > 1 && !_stop.contains(w)).toSet();
+
+  static bool similar(String found, String raw) {
+    final f = words(found);
+    if (f.isEmpty) return false;
+    final r = words(raw);
+    return f.where(r.contains).length * 3 >= f.length * 2;
+  }
+
+  static String _norm(String s) => (words(s).toList()..sort()).join(' ');
+
+  static bool differs(String title, String author, BookMatch m) =>
+      title.trim() != m.title.trim() || (m.author.isNotEmpty && _norm(author) != _norm(m.author));
+
+  static Future<BookMatch?> lookup(String raw, {String author = '', int maxQueries = 4}) async {
+    final c = clean(raw);
+    if (c.length < 3) return null;
+    final queries = <String>{};
+    final by = c.split(RegExp(r'\s+by\s+', caseSensitive: false));
+    if (by.length >= 2) queries.add('${by[0]} ${by.sublist(1).join(' ')}');
+    queries.add('$c $author'.trim());
+    final parts = c.split(' - ').map((s) => s.trim()).where((s) => s.length > 2).toList();
+    if (parts.length > 1) {
+      final longest = parts.reduce((a, b) => a.length >= b.length ? a : b);
+      queries.add('$longest ${parts.first}');
+      queries.add(longest);
+    }
+    queries.add(c.replaceAll(RegExp(r'\b\d{1,2}\b'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim());
+    for (final q in queries.where((q) => q.length >= 3).take(maxQueries)) {
+      try {
+        final u = Uri.https('openlibrary.org', '/search.json', {'q': q, 'limit': '5', 'fields': 'title,author_name,cover_i'});
+        final docs = (jsonDecode(await Net.text(u.toString()))['docs'] as List).cast<Map<String, dynamic>>();
+        for (final d in docs) {
+          final t = (d['title'] ?? '') as String;
+          if (t.isEmpty || !similar(t, c)) continue;
+          final al = d['author_name'] as List?;
+          final a = (al == null || al.isEmpty) ? '' : al.first.toString();
+          final cov = (d['cover_i'] ?? 0) as int;
+          return BookMatch(t, a, cov > 0 ? 'https://covers.openlibrary.org/b/id/$cov-L.jpg' : '');
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+}
+
+// ---------- TorBox (the user's own account) ----------
+
+class TbDownload {
+  final String kind;
+  final int id;
+  final String name;
+  final double progress;
+  final int size;
+  final String state;
+  final bool finished;
+  final String created;
+  const TbDownload(this.kind, this.id, this.name, this.progress, this.size, this.state, this.finished, this.created);
+
+  bool get failed {
+    final s = state.toLowerCase();
+    return s.contains('fail') || s.contains('error');
+  }
+}
+
+class TbFile {
+  final String kind;
+  final int downloadId;
+  final String downloadName;
+  final int fileId;
+  final String name;
+  const TbFile(this.kind, this.downloadId, this.downloadName, this.fileId, this.name);
+}
+
+class TorBox {
+  static const base = 'https://api.torbox.app/v1/api';
+  static List<Map<String, dynamic>>? _raw;
+  static int _rawAt = 0;
+
+  static Future<List<Map<String, dynamic>>> _mylist(String key, {bool refresh = false}) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!refresh && _raw != null && now - _rawAt < 60000) return _raw!;
+    final out = <Map<String, dynamic>>[];
+    var ok = false;
+    for (final kind in ['torrents', 'usenet', 'webdl']) {
+      try {
+        final j = jsonDecode(await Net.text('$base/$kind/mylist?bypass_cache=true', auth: key)) as Map<String, dynamic>;
+        ok = true;
+        for (final d in ((j['data'] ?? []) as List)) {
+          out.add({...(d as Map<String, dynamic>), '_kind': kind});
+        }
+      } catch (_) {}
+    }
+    if (!ok) throw Exception("Couldn't reach TorBox");
+    _raw = out;
+    _rawAt = now;
+    return out;
+  }
+
+  static Future<List<TbDownload>> downloads(String key, {bool refresh = false}) async {
+    final raw = await _mylist(key, refresh: refresh);
+    final list = raw
+        .map((d) => TbDownload(
+              d['_kind'] as String,
+              (d['id'] ?? 0) as int,
+              Meta.decode((d['name'] ?? '') as String),
+              ((d['progress'] ?? 0) as num).toDouble(),
+              ((d['size'] ?? 0) as num).toInt(),
+              (d['download_state'] ?? '') as String,
+              d['download_finished'] == true || d['download_present'] == true,
+              (d['created_at'] ?? '') as String,
+            ))
+        .toList();
+    list.sort((a, b) => b.created.compareTo(a.created));
+    return list;
+  }
+
+  static Future<List<TbFile>> files(String key, {bool refresh = false}) async {
+    final raw = await _mylist(key, refresh: refresh);
+    final out = <TbFile>[];
+    for (final d in raw) {
+      if (!(d['download_finished'] == true || d['download_present'] == true)) continue;
+      for (final f in ((d['files'] ?? []) as List)) {
+        final full = (f['name'] ?? '') as String;
+        final short = (f['short_name'] ?? '') as String;
+        final name = short.isNotEmpty ? short : full.split('/').last;
+        if (isAudio(name) || name.toLowerCase().endsWith('.epub') || name.toLowerCase().endsWith('.pdf')) {
+          out.add(TbFile(d['_kind'] as String, d['id'] as int, Meta.decode((d['name'] ?? '') as String), f['id'] as int, name));
+        }
+      }
+    }
+    return out;
+  }
+
+  static String fileUrl(String key, String kind, int downloadId, int fileId) {
+    final idParam = kind == 'usenet' ? 'usenet_id' : (kind == 'webdl' ? 'web_id' : 'torrent_id');
+    return '$base/$kind/requestdl?token=$key&$idParam=$downloadId&file_id=$fileId&redirect=true';
+  }
+
+  static Future<List<Chapter>> audioChapters(String key, String kind, int downloadId) async {
+    final fs = (await files(key)).where((f) => f.kind == kind && f.downloadId == downloadId && isAudio(f.name)).toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    if (fs.isEmpty) throw Exception('No audio files in this TorBox download');
+    return fs.map((f) => Chapter(f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), fileUrl(key, kind, downloadId, f.fileId))).toList();
+  }
+
+  static Future<void> addMagnet(String key, String magnet) async {
+    final req = http.MultipartRequest('POST', Uri.parse('$base/torrents/createtorrent'))
+      ..headers['Authorization'] = 'Bearer $key'
+      ..fields['magnet'] = magnet;
+    await _send(req);
+  }
+
+  static Future<void> addTorrentFile(String key, List<int> bytes, String name) async {
+    final req = http.MultipartRequest('POST', Uri.parse('$base/torrents/createtorrent'))
+      ..headers['Authorization'] = 'Bearer $key'
+      ..fields['name'] = name
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: '$name.torrent'));
+    await _send(req);
+  }
+
+  static Future<void> _send(http.MultipartRequest req) async {
+    final r = await http.Response.fromStream(await req.send());
+    final j = jsonDecode(r.body) as Map<String, dynamic>;
+    if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox refused the link').toString());
+    _raw = null;
+  }
+
+  static bool matches(String title, String name) {
+    final t = Meta.words(title.split(':').first.split(';').first);
+    if (t.isEmpty) return false;
+    final n = Meta.words(name);
+    final hit = t.where(n.contains).length;
+    return hit >= (t.length * 0.7).floor().clamp(1, 1000);
+  }
+}
+
+String sizeLabel(int bytes) => bytes >= 1000000000 ? '${(bytes / 1e9).toStringAsFixed(1)} GB' : '${(bytes / 1e6).round()} MB';
+
+String fmtMs(int ms) {
+  final s = ms ~/ 1000;
+  final h = s ~/ 3600, m = (s % 3600) ~/ 60, sec = s % 60;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '$m:${two(sec)}';
+}

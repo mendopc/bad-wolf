@@ -221,6 +221,15 @@ Future<Ebook> offerCleanup(BuildContext context, Ebook e, {bool quiet = true}) a
     m = await Meta.lookup(e.title, author: e.author).timeout(const Duration(seconds: 15));
   } catch (_) {}
   if (!context.mounted) return e;
+  // A PDF or comic cover is just its first page, which is often a blank page or a spine scan: use the real cover when Open Library has one.
+  final weakCover = e.cover.isEmpty || e.url.startsWith('pdf:') || e.url.startsWith('cbz:');
+  if (m != null && !Meta.differs(e.title, e.author, m) && weakCover && m.cover.isNotEmpty) {
+    final u = e.copyWith(cover: m.cover);
+    Store.updateEbook(u);
+    refreshApp();
+    if (!quiet) toast(context, 'Cover updated');
+    return u;
+  }
   if (m == null || !Meta.differs(e.title, e.author, m)) {
     if (!quiet) toast(context, m == null ? 'No match found in Open Library' : 'The name already matches Open Library');
     return e;
@@ -239,7 +248,7 @@ Future<Ebook> offerCleanup(BuildContext context, Ebook e, {bool quiet = true}) a
     ),
   );
   if (yes != true) return e;
-  final u = e.copyWith(title: found.title, author: found.author.isNotEmpty ? found.author : e.author, cover: e.cover.isEmpty ? found.cover : e.cover);
+  final u = e.copyWith(title: found.title, author: found.author.isNotEmpty ? found.author : e.author, cover: (weakCover && found.cover.isNotEmpty) ? found.cover : e.cover);
   Store.updateEbook(u);
   refreshApp();
   return u;

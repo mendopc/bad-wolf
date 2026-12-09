@@ -970,7 +970,7 @@ class _EbookDetailState extends State<EbookDetail> {
     if (catalog) {
       // A catalog book (Open Library or an addon): look for copies the user can read or listen to.
       final work = e.url.startsWith('ol:') ? Future.value(e.url.substring(3)) : OL.findWork(Meta.clean(e.title), e.author).catchError((_) => '');
-      about = work.then((k) => k.isEmpty ? '' : OL.description(k)).catchError((_) => '');
+      about = work.then<String>((k) async => k.isEmpty ? '' : await OL.description(k)).catchError((_) => '');
       // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts.
       bool same(String a) => Meta.similar(a, e.title) || Meta.similar(e.title, a);
       final short = e.title.split(RegExp(r'[:;(]')).first.trim();

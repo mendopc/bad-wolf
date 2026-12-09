@@ -218,7 +218,7 @@ Future<void> renameDialog(BuildContext context, String title, String author, voi
 Future<Ebook> offerCleanup(BuildContext context, Ebook e, {bool quiet = true}) async {
   BookMatch? m;
   try {
-    m = await Meta.lookup(e.title, author: e.author).timeout(const Duration(seconds: 15));
+    m = await Meta.lookup(e.title, author: e.author).timeout(const Duration(seconds: 30));
   } catch (_) {}
   if (!context.mounted) return e;
   // A PDF or comic cover is just its first page, which is often a blank page or a spine scan: use the real cover when Open Library has one.
@@ -291,26 +291,29 @@ List<RowSpec> homeRows() {
   if (Store.apiKey.isNotEmpty) rows.add(const RowSpec('TorBox downloads', 'd:'));
   final authors = recentItems().map((i) => i.author).where((a) => a.isNotEmpty).toSet().take(2);
   for (final a in authors) {
-    rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await Gutenberg.search(a)).map(Item.e).toList()));
+    rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await OL.byAuthor(a)).map(Item.e).toList()));
   }
-  rows.add(RowSpec('Top ebooks', 'e:', () async => (await Gutenberg.search('')).map(Item.e).toList()));
-  rows.add(RowSpec('Top audiobooks', 'a:', () async => (await IA.search('')).map(Item.a).toList()));
-  const topics = [
-    ('Mystery & detective', 'detective', 'mystery'),
-    ('Adventure', 'adventure', null),
-    ('Science fiction', 'science fiction', 'science fiction'),
-    ('Horror & ghost stories', 'horror', null),
-    ('Romance', 'love stories', null),
-    ('Fairy tales & fantasy', 'fairy tales', null),
-    ('Poetry', 'poetry', null),
+  rows.add(RowSpec('Trending today', 'o:trending', () async => (await OL.trending('daily')).map(Item.e).toList()));
+  rows.add(RowSpec('Popular this month', 'o:monthly', () async => (await OL.trending('monthly')).map(Item.e).toList()));
+  const subjects = [
+    ('Fantasy', 'fantasy'),
+    ('Science fiction', 'science_fiction'),
+    ('Mystery & detective', 'mystery_and_detective_stories'),
+    ('Thrillers', 'thrillers'),
+    ('Romance', 'romance'),
+    ('Horror', 'horror'),
+    ('Historical fiction', 'historical_fiction'),
+    ('Young adult', 'young_adult_fiction'),
+    ('Biography', 'biography'),
+    ('Self-help', 'self-help'),
+    ('Classics', 'classic_literature'),
   ];
-  for (final t in topics) {
-    rows.add(RowSpec(t.$1, 'e:topic:${t.$2}', () async => (await Gutenberg.search('', topic: t.$2)).map(Item.e).toList()));
-    final sub = t.$3;
-    if (sub != null) {
-      rows.add(RowSpec('${t.$1.split(' ').first} audiobooks', 'a:subject:$sub', () async => (await IA.search('', subject: sub)).map(Item.a).toList()));
-    }
+  for (final t in subjects) {
+    rows.add(RowSpec(t.$1, 'o:subject:${t.$2}', () async => (await OL.subject(t.$2)).map(Item.e).toList()));
   }
+  rows.add(RowSpec('Free audiobooks (LibriVox)', 'a:', () async => (await IA.search('')).map(Item.a).toList()));
+  rows.add(RowSpec('Mystery audiobooks', 'a:subject:mystery', () async => (await IA.search('', subject: 'mystery')).map(Item.a).toList()));
+  rows.add(RowSpec('Sci-fi audiobooks', 'a:subject:science fiction', () async => (await IA.search('', subject: 'science fiction')).map(Item.a).toList()));
   if (Store.apiKey.isNotEmpty) {
     rows.add(RowSpec('In your TorBox', 't:', () async => torboxItems()));
   }
@@ -389,7 +392,13 @@ class _HomeScreenState extends State<HomeScreen> {
         if (s.hasError) {
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             sectionTitle(r.title),
-            const Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: Text("Couldn't load this row", style: TextStyle(color: C.muted))),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: GestureDetector(
+                onTap: () => setState(() => rowCache.remove(r.title)),
+                child: const Text("Couldn't load this row. Tap to try again.", style: TextStyle(color: C.muted)),
+              ),
+            ),
           ]);
         }
         if (!s.hasData) {

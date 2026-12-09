@@ -110,9 +110,10 @@ object Net {
 object Archive {
     data class AudioFile(val name: String, val title: String)
 
-    suspend fun search(query: String): List<Book> {
+    suspend fun search(query: String, subject: String? = null): List<Book> {
         val words = query.filter { it.isLetterOrDigit() || it == ' ' }.trim()
-        val base = "mediatype:audio AND (collection:librivoxaudio OR (collection:audio_bookspoetry AND licenseurl:*creativecommons*))"
+        var base = "mediatype:audio AND (collection:librivoxaudio OR (collection:audio_bookspoetry AND licenseurl:*creativecommons*))"
+        if (subject != null) base += " AND subject:(" + subject + ")"
         val q = if (words.isEmpty()) base
         else base + " AND (title:(" + words + ") OR creator:(" + words + "))"
         val url = "https://archive.org/advancedsearch.php".toHttpUrl().newBuilder()
@@ -260,7 +261,7 @@ object TorBox {
 class Resolver(private val store: Store) {
     private suspend fun torboxChapters(book: Book, onStatus: (String) -> Unit): List<Chapter> {
         val key = store.apiKey
-        if (key.isBlank()) throw IOException("Add your TorBox key in Settings")
+        if (key.isBlank()) throw IOException("Add your TorBox API key in Settings first")
         val tid = book.id.removePrefix("tb_").toInt()
         onStatus("Checking TorBox…")
         val s = TorBox.status(key, tid)
@@ -271,51 +272,47 @@ class Resolver(private val store: Store) {
         return audio.map { Chapter(it.key.substringBeforeLast('.'), TorBox.streamUrl(key, tid, it.value)) }
     }
 
-    suspend fun chapters(book: Book, onStatus: (String) -> Unit): List<Chapter> {
+    // The listener picks the source: Internet Archive streaming, or TorBox. Nothing switches automatically.
+    suspend fun chapters(book: Book, viaTorBox: Boolean, onStatus: (String) -> Unit): List<Chapter> {
         if (book.id.startsWith("tb_")) return torboxChapters(book, onStatus)
         onStatus("Loading chapters…")
         val files = Archive.audioFiles(book.id)
         if (files.isEmpty()) throw IOException("No audio files found for this book")
-        val direct = files.map { Chapter(it.title, Archive.directUrl(book.id, it.name)) }
-        val key = store.apiKey
-        if (!store.useTorBox || key.isBlank()) {
+        if (!viaTorBox) {
             onStatus("Streaming from the Internet Archive")
-            return direct
+            return files.map { Chapter(it.title, Archive.directUrl(book.id, it.name)) }
         }
-        return try {
-            var tid = store.torrentId(book.id)
-            var status: TorBox.Status? = null
-            if (tid != null) status = try { TorBox.status(key, tid) } catch (e: Exception) { null }
-            if (status == null) {
-                onStatus("Sending to TorBox…")
-                val torrent = Net.bytes(Archive.torrentUrl(book.id))
-                val newId = TorBox.add(key, torrent, book.id)
-                store.setTorrentId(book.id, newId)
-                tid = newId
-            }
-            val id: Int = tid ?: throw IOException("No TorBox id")
-            var waited = 0
-            var s: TorBox.Status = TorBox.status(key, id)
-            while (!s.ready && waited < 45) {
-                onStatus("TorBox is fetching it… " + (s.progress * 100).toInt() + "%")
-                delay(3000)
-                waited += 3
-                s = TorBox.status(key, id)
-            }
-            if (!s.ready) {
-                onStatus("TorBox is still downloading, so streaming from the Internet Archive for now")
-                direct
-            } else {
-                onStatus("Streaming through TorBox")
-                files.mapIndexed { i, f ->
-                    val fid = s.files[f.name.substringAfterLast('/')]
-                    if (fid != null) Chapter(f.title, TorBox.streamUrl(key, id, fid)) else direct[i]
-                }
-            }
-        } catch (e: Exception) {
-            onStatus("TorBox problem (" + (e.message ?: "unknown") + "), streaming from the Internet Archive")
-            direct
+        val key = store.apiKey
+        if (key.isBlank()) throw IOException("Add your TorBox API key in Settings first")
+        var tid = store.torrentId(book.id)
+        var known: TorBox.Status? = null
+        if (tid != null) known = try { TorBox.status(key, tid) } catch (e: Exception) { null }
+        if (known == null) {
+            onStatus("Sending to TorBox…")
+            val newId = TorBox.add(key, Net.bytes(Archive.torrentUrl(book.id)), book.id)
+            store.setTorrentId(book.id, newId)
+            tid = newId
         }
+        val id: Int = tid ?: throw IOException("No TorBox id")
+        var s = TorBox.status(key, id)
+        var waited = 0
+        while (!s.ready && waited < 30) {
+            onStatus("TorBox is fetching it… " + (s.progress * 100).toInt() + "%")
+            delay(3000)
+            waited += 3
+            s = TorBox.status(key, id)
+        }
+        if (!s.ready) {
+            throw IOException("TorBox is still fetching this book (" + (s.progress * 100).toInt() + "%). It is in your TorBox list, so check back later, or stream from the Internet Archive.")
+        }
+        onStatus("Streaming through TorBox")
+        val done = s
+        val chapters = files.mapNotNull { f ->
+            val fid = done.files[f.name.substringAfterLast('/')]
+            if (fid != null) Chapter(f.title, TorBox.streamUrl(key, id, fid)) else null
+        }
+        if (chapters.isEmpty()) throw IOException("TorBox finished, but the audio files were not found in it")
+        return chapters
     }
 }
 

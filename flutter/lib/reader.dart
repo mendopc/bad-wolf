@@ -331,6 +331,9 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   int page = 0, total = 1;
   bool menu = false;
   bool dark = Store.theme == 0;
+  // How much to enlarge each page so book margins are trimmed and the text fills the screen.
+  static const zooms = [(1.0, 'Fit page'), (1.12, 'Trim margins'), (1.25, 'Zoom in')];
+  int zoom = Store.p.getInt('page_zoom') ?? 1;
 
   double get frac => total > 1 ? page / (total - 1) : 0;
   void goTo(int p);
@@ -365,11 +368,16 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
             behavior: HitTestBehavior.translucent,
             onTapUp: (d) => onTap(d, box.biggest),
             child: SafeArea(
-              child: dark && allowDark
-                  ? ColorFiltered(
-                      colorFilter: const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0]),
-                      child: pages)
-                  : pages,
+              child: ClipRect(
+                child: Transform.scale(
+                  scale: zooms[zoom % zooms.length].$1,
+                  child: dark && allowDark
+                      ? ColorFiltered(
+                          colorFilter: const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0]),
+                          child: pages)
+                      : pages,
+                ),
+              ),
             ),
           ),
           Positioned.fill(
@@ -389,6 +397,12 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
                       Store.theme = dark ? 0 : 2;
                     }),
                   PillButton('Bookmarks', onTap: () => showBookmarks(context, book, total, (f) => goTo((f * (total - 1)).round()))),
+                ],
+                [
+                  PillButton(zooms[zoom % zooms.length].$2, onTap: () {
+                    setState(() => zoom = (zoom + 1) % zooms.length);
+                    Store.p.setInt('page_zoom', zoom);
+                  }),
                 ],
               ],
             ),

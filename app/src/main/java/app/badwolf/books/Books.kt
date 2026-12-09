@@ -56,8 +56,12 @@ object Shelf {
         val all = listOf(e) + list(c).filter { it.id != e.id }
         val arr = JSONArray()
         all.take(200).forEach { arr.put(it.toJson()) }
-        prefs(c).edit().putString("ebooks", arr.toString()).apply()
+        val ed = prefs(c).edit().putString("ebooks", arr.toString())
+        if (!prefs(c).contains("added_" + e.id)) ed.putLong("added_" + e.id, System.currentTimeMillis())
+        ed.apply()
     }
+
+    fun added(c: Context, id: Int): Long = prefs(c).getLong("added_" + id, 0L)
 
     // Takes a book off the shelf; for downloaded or imported books, also deletes its files.
     fun remove(c: Context, e: Ebook) {

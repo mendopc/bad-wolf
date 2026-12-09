@@ -79,10 +79,47 @@ object Shelf {
         f.deleteRecursively()
     }
 
+    // Replaces a book's details (name, author, cover) without moving it on the shelf.
+    fun update(c: Context, e: Ebook) {
+        val arr = JSONArray()
+        list(c).forEach { arr.put(if (it.id == e.id) e.toJson() else it.toJson()) }
+        prefs(c).edit().putString("ebooks", arr.toString()).apply()
+    }
+
     fun progress(c: Context, id: Int): Float = prefs(c).getFloat("eprog_" + id, 0f)
 
     fun setProgress(c: Context, id: Int, f: Float) {
-        prefs(c).edit().putFloat("eprog_" + id, f).apply()
+        prefs(c).edit().putFloat("eprog_" + id, f).putLong("seen_e" + id, System.currentTimeMillis()).apply()
+    }
+
+    fun lastRead(c: Context, id: Int): Long = prefs(c).getLong("seen_e" + id, 0L)
+
+    fun bookmarks(c: Context, id: Int): List<Float> =
+        (prefs(c).getString("bm_" + id, "") ?: "").split(",").mapNotNull { it.toFloatOrNull() }.sorted()
+
+    fun setBookmarks(c: Context, id: Int, marks: List<Float>) {
+        prefs(c).edit().putString("bm_" + id, marks.sorted().joinToString(",")).apply()
+    }
+
+    // -1 means follow the phone's own brightness.
+    fun brightness(c: Context): Float = prefs(c).getFloat("read_bright", -1f)
+
+    fun setBrightness(c: Context, v: Float) {
+        prefs(c).edit().putFloat("read_bright", v).apply()
+    }
+
+    // 0 = tight, 1 = normal, 2 = loose
+    fun spacing(c: Context): Int = prefs(c).getInt("read_spacing", 1)
+
+    fun setSpacing(c: Context, v: Int) {
+        prefs(c).edit().putInt("read_spacing", v).apply()
+    }
+
+    // 0 = serif, 1 = sans
+    fun font(c: Context): Int = prefs(c).getInt("read_font", 0)
+
+    fun setFont(c: Context, v: Int) {
+        prefs(c).edit().putInt("read_font", v).apply()
     }
 
     fun fontSize(c: Context): Int = prefs(c).getInt("read_size", 19)
@@ -95,6 +132,80 @@ object Shelf {
 
     fun setTheme(c: Context, t: Int) {
         prefs(c).edit().putInt("read_theme", t).apply()
+    }
+}
+
+class BookMatch(val title: String, val author: String, val cover: String)
+
+// Cleans up messy file names and looks books up in Open Library to suggest a proper title, author and cover.
+object Meta {
+    fun decode(s: String): String =
+        if (s.contains('&')) android.text.Html.fromHtml(s, android.text.Html.FROM_HTML_MODE_LEGACY).toString() else s
+
+    private val ext = Regex("\\.(epub|pdf|cbz|cbr|txt|html?|mobi|azw3?|m4b|mp3)$", RegexOption.IGNORE_CASE)
+    private val junk = Regex(
+        "(?i)\\b(epub|pdf|mobi|azw3?|cbz|cbr|txt|retail|ebook|e-book|audiobook|unabridged|abridged|mp3|m4b|aac|\\d{2,3} ?kbps|librivox|ocr|\\d{3,4}p|x26[45]|hevc|webrip|bluray|z-library|libgen)\\b"
+    )
+
+    fun clean(raw: String): String {
+        var s = decode(raw).trim().replace(ext, "")
+        s = s.replace(Regex("[\\[{].*?[\\]}]"), " ").replace('_', ' ')
+        if (!s.contains(' ') && s.count { it == '-' } >= 2) s = s.replace('-', ' ')
+        if (!s.contains(' ') && s.count { it == '.' } >= 2) s = s.replace('.', ' ')
+        s = junk.replace(s, " ")
+        s = s.replace(Regex("\\s+-\\s+|--+"), " - ").replace(Regex("\\s+"), " ")
+        return s.trim(' ', '-', '.', ',', ';')
+    }
+
+    private val stop = setOf("the", "and", "of", "a", "an", "by", "in", "to")
+
+    private fun words(s: String): Set<String> =
+        s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 && it !in stop }.toSet()
+
+    // True when most of the found title's words appear in the name we started with.
+    fun similar(found: String, raw: String): Boolean {
+        val f = words(found)
+        if (f.isEmpty()) return false
+        val r = words(raw)
+        return f.count { it in r } * 3 >= f.size * 2
+    }
+
+    private fun norm(s: String): String = words(s).sorted().joinToString(" ")
+
+    fun differs(title: String, author: String, m: BookMatch): Boolean =
+        title.trim() != m.title.trim() || (m.author.isNotBlank() && norm(author) != norm(m.author))
+
+    suspend fun lookup(raw: String, author: String = "", maxQueries: Int = 4): BookMatch? {
+        val c = clean(raw)
+        if (c.length < 3) return null
+        val queries = LinkedHashSet<String>()
+        val by = c.split(Regex("(?i)\\s+by\\s+"), 2)
+        if (by.size == 2) queries.add(by[0] + " " + by[1])
+        queries.add((c + " " + author).trim())
+        val parts = c.split(" - ").map { it.trim() }.filter { it.length > 2 }
+        if (parts.size > 1) {
+            val longest = parts.maxByOrNull { it.length } ?: c
+            queries.add(longest + " " + parts.first())
+            queries.add(longest)
+        }
+        queries.add(c.replace(Regex("\\b\\d{1,2}\\b"), " ").replace(Regex("\\s+"), " ").trim())
+        for (q in queries.filter { it.length >= 3 }.take(maxQueries)) {
+            val url = "https://openlibrary.org/search.json".toHttpUrl().newBuilder()
+                .addQueryParameter("q", q)
+                .addQueryParameter("limit", "5")
+                .addQueryParameter("fields", "title,author_name,cover_i")
+                .build().toString()
+            val docs = runCatching { JSONObject(Net.text(url)).getJSONArray("docs") }.getOrNull() ?: continue
+            for (i in 0 until docs.length()) {
+                val d = docs.getJSONObject(i)
+                val t = d.optString("title")
+                if (t.isBlank() || !similar(t, c)) continue
+                val a = d.optJSONArray("author_name")?.optString(0) ?: ""
+                val cov = d.optInt("cover_i", 0)
+                return BookMatch(t, a, if (cov > 0) "https://covers.openlibrary.org/b/id/" + cov + "-L.jpg" else "")
+            }
+        }
+        return null
     }
 }
 
@@ -130,9 +241,9 @@ const val READER_JS = """
   function relayout() { var f = total > 1 ? page / (total - 1) : 0; layout(); page = Math.round(f * (total - 1)); show(); }
   window.bwGo = function(p) { page = p; show(); };
   window.bwStep = function(d) { page += d; show(); };
-  window.bwSetup = function(size, bg, fg, frac) {
+  window.bwSetup = function(size, bg, fg, frac, lh, fam) {
     st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;background:' + bg + '!important;color:' + fg + '!important;}'
-      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - 44) + 'px;padding:24px 0 32px 0;margin:0 22px;column-width:' + (pw() - 44) + 'px;column-gap:44px;column-fill:auto;font-size:' + size + 'px;line-height:1.6;font-family:Georgia,serif;transition:transform .25s ease;}'
+      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - 44) + 'px;padding:24px 0 32px 0;margin:0 22px;column-width:' + (pw() - 44) + 'px;column-gap:44px;column-fill:auto;font-size:' + size + 'px;line-height:' + (lh || 1.6) + ';font-family:' + (fam || 'Georgia,serif') + ';transition:transform .25s ease;}'
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
       + '#bw p{text-align:justify;}'

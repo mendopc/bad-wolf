@@ -277,6 +277,9 @@ Widget detailHeader(String cover, String title, String author, String kind) => C
 
 class _EbookDetailState extends State<EbookDetail> {
   Future<List<TbFile>>? matches;
+  Future<String>? about;
+  Future<List<Ebook>>? freeCopies;
+  Future<List<Book>>? freeAudio;
 
   Ebook get e => widget.book;
 
@@ -286,6 +289,12 @@ class _EbookDetailState extends State<EbookDetail> {
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
       matches = TorBox.files(Store.apiKey).then((fs) =>
           fs.where((f) => !isAudio(f.name) && (TorBox.matches(e.title, f.name) || TorBox.matches(e.title, f.downloadName))).toList());
+    }
+    if (e.url.startsWith('ol:')) {
+      // A catalog book: look for copies the user can read for free.
+      about = OL.description(e.url.substring(3)).catchError((_) => '');
+      freeCopies = Gutenberg.search(e.title).then((l) => l.where((x) => Meta.similar(x.title, e.title)).take(3).toList()).catchError((_) => <Ebook>[]);
+      freeAudio = IA.search(e.title).then((l) => l.where((x) => Meta.similar(x.title, e.title)).take(3).toList()).catchError((_) => <Book>[]);
     }
   }
 
@@ -302,7 +311,9 @@ class _EbookDetailState extends State<EbookDetail> {
             ? 'Scanned book  ·  Internet Archive'
             : e.url.startsWith('tbx:')
                 ? 'Ebook  ·  in your TorBox'
-                : 'Ebook  ·  Project Gutenberg';
+                : e.url.startsWith('ol:')
+                    ? 'Book  ·  Open Library'
+                    : 'Ebook  ·  Project Gutenberg';
     final pct = (Store.progress(e.id) * 100).round();
     final buttons = <Widget>[];
     if (e.isLocal) {
@@ -316,6 +327,8 @@ class _EbookDetailState extends State<EbookDetail> {
       buttons.add(PillButton('Download from your TorBox', primary: true, onTap: () {
         addAndOpen(context, () => _fromTorBox(parts[1], int.parse(parts[2]), int.parse(parts[3]), e.title), 'Downloading from TorBox…');
       }));
+    } else if (e.url.startsWith('ol:')) {
+      // Copies are listed below as they are found.
     } else {
       buttons.add(PillButton('Read online (Project Gutenberg)', primary: true, onTap: () => openReader(context, e)));
       buttons.add(PillButton('Download to this device', onTap: () {
@@ -329,6 +342,56 @@ class _EbookDetailState extends State<EbookDetail> {
         if (pct > 0) Text('$pct% read', textAlign: TextAlign.center, style: const TextStyle(color: C.accent)),
         const SizedBox(height: 16),
         for (final b in buttons) Padding(padding: const EdgeInsets.only(bottom: 8), child: b),
+        if (about != null)
+          FutureBuilder<String>(
+            future: about,
+            builder: (_, s) => (s.data ?? '').isEmpty
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(s.data!.split('\n').first, maxLines: 8, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
+                  ),
+          ),
+        if (freeCopies != null)
+          FutureBuilder<List<Ebook>>(
+            future: freeCopies,
+            builder: (_, s) {
+              if (!s.hasData) return const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('Looking for free copies…', style: TextStyle(color: C.muted)));
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                for (final x in s.data!)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: PillButton('Free ebook: ${x.title}', primary: true, onTap: () => openItem(context, Item.e(x))),
+                  ),
+              ]);
+            },
+          ),
+        if (freeAudio != null)
+          FutureBuilder<List<Book>>(
+            future: freeAudio,
+            builder: (_, s) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (final x in s.data ?? <Book>[])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: PillButton('Free audiobook: ${x.title}', onTap: () => openItem(context, Item.a(x))),
+                ),
+            ]),
+          ),
+        if (e.url.startsWith('ol:'))
+          FutureBuilder<List<Object>>(
+            future: Future.wait<Object>([freeCopies ?? Future.value(<Ebook>[]), freeAudio ?? Future.value(<Book>[]), matches ?? Future.value(<TbFile>[])]),
+            builder: (_, s) {
+              if (!s.hasData) return const SizedBox.shrink();
+              final none = s.data!.every((l) => (l as List).isEmpty);
+              return none
+                  ? const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text('No free copy found, and nothing matching in your TorBox. You can import your own copy from Library, + Add books.',
+                          style: TextStyle(color: C.muted)),
+                    )
+                  : const SizedBox.shrink();
+            },
+          ),
         if (matches != null)
           FutureBuilder<List<TbFile>>(
             future: matches,

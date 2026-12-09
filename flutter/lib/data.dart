@@ -334,6 +334,28 @@ class OL {
         'fields': 'key,title,author_name,cover_i',
       }).toString());
 
+  /// Project Gutenberg copies Open Library knows about for this book.
+  static Future<List<Ebook>> gutenbergCopies(String workKey, String title, String author) async {
+    final params = {'title': title, 'fields': 'key,title,id_project_gutenberg', 'limit': '10'};
+    if (author.isNotEmpty) params['author'] = author;
+    final j = jsonDecode(await Net.text(Uri.https('openlibrary.org', '/search.json', params).toString())) as Map<String, dynamic>;
+    final docs = ((j['docs'] ?? []) as List).cast<Map<String, dynamic>>();
+    docs.sort((a, b) => (a['key'] == workKey ? 0 : 1) - (b['key'] == workKey ? 0 : 1));
+    final ids = <int>[];
+    for (final d in docs) {
+      for (final g in (d['id_project_gutenberg'] ?? []) as List) {
+        final n = int.tryParse(g.toString());
+        if (n != null && !ids.contains(n)) ids.add(n);
+      }
+      if (ids.isNotEmpty) break;
+    }
+    return ids
+        .take(2)
+        .map((n) => Ebook(n, title, author, 'https://www.gutenberg.org/cache/epub/$n/pg$n.cover.medium.jpg',
+            'https://www.gutenberg.org/ebooks/$n.html.images'))
+        .toList();
+  }
+
   static Future<String> description(String workKey) async {
     final j = jsonDecode(await Net.text('https://openlibrary.org$workKey.json')) as Map<String, dynamic>;
     final d = j['description'];

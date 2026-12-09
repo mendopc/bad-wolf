@@ -35,6 +35,11 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
           sed -i 's#android:label="bad_wolf"#android:label="Bad Wolf"#' $M
+          # Some plugins still build against old Android versions; build them all against 36.
+          B=android/build.gradle.kts
+          printf '%s\n' 'subprojects {' '    if (name != "app") {' '        afterEvaluate {' '            extensions.findByName("android")?.let { ext ->' '                try { ext.javaClass.getMethod("compileSdkVersion", Int::class.javaPrimitiveType).invoke(ext, 36) } catch (e: Exception) { }' '            }' '        }' '    }' '}' > /tmp/force.kts
+          cat /tmp/force.kts $B > /tmp/b.kts && mv /tmp/b.kts $B
+          head -12 $B
       - name: Check the code
         working-directory: flutter
         run: flutter analyze --no-fatal-infos --no-fatal-warnings lib

@@ -320,3 +320,62 @@ fun isAudio(name: String): Boolean {
     val n = name.lowercase()
     return listOf(".mp3", ".m4a", ".m4b", ".ogg", ".opus", ".flac", ".aac", ".wav").any { n.endsWith(it) }
 }
+
+// Books the user already has in their own TorBox account (torrents, Usenet and web downloads).
+class TbFile(val kind: String, val downloadId: Int, val downloadName: String, val fileId: Int, val name: String)
+
+object TorBoxLibrary {
+    private var cache: List<TbFile>? = null
+    private var cachedAt = 0L
+
+    suspend fun files(key: String, refresh: Boolean = false): List<TbFile> {
+        val c = cache
+        if (!refresh && c != null && System.currentTimeMillis() - cachedAt < 300000) return c
+        val out = ArrayList<TbFile>()
+        for (kind in listOf("torrents", "usenet", "webdl")) {
+            val j = try {
+                JSONObject(Net.text("https://api.torbox.app/v1/api/" + kind + "/mylist?bypass_cache=true", key))
+            } catch (e: Exception) {
+                continue
+            }
+            val arr = j.optJSONArray("data") ?: continue
+            for (i in 0 until arr.length()) {
+                val d = arr.getJSONObject(i)
+                if (!(d.optBoolean("download_finished") || d.optBoolean("download_present"))) continue
+                val files = d.optJSONArray("files") ?: continue
+                for (k in 0 until files.length()) {
+                    val f = files.getJSONObject(k)
+                    val name = f.optString("short_name").ifBlank { f.optString("name").substringAfterLast('/') }
+                    if (isAudio(name) || name.lowercase().endsWith(".epub")) {
+                        out.add(TbFile(kind, d.getInt("id"), d.optString("name"), f.getInt("id"), name))
+                    }
+                }
+            }
+        }
+        cache = out
+        cachedAt = System.currentTimeMillis()
+        return out
+    }
+
+    fun url(key: String, f: TbFile): String {
+        val idParam = when (f.kind) {
+            "usenet" -> "usenet_id"
+            "webdl" -> "web_id"
+            else -> "torrent_id"
+        }
+        return "https://api.torbox.app/v1/api/" + f.kind + "/requestdl?token=" + key + "&" + idParam + "=" + f.downloadId + "&file_id=" + f.fileId + "&redirect=true"
+    }
+
+    private val stop = setOf("the", "and", "of", "an", "in", "to", "for")
+
+    private fun words(s: String): List<String> =
+        s.lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("").split(' ').filter { it.length > 1 && it !in stop }
+
+    // True when most of the book title's words appear in the file or download name.
+    fun matches(title: String, name: String): Boolean {
+        val t = words(title.substringBefore(';').substringBefore(':'))
+        if (t.isEmpty()) return false
+        val n = words(name).toSet()
+        return t.count { it in n } >= maxOf(1, (t.size * 0.7).toInt())
+    }
+}

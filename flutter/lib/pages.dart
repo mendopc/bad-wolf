@@ -23,7 +23,7 @@ class _SearchScreenState extends State<SearchScreen> {
   static String lastQuery = '';
   static List<(String, List<Item>)>? lastResults;
   final input = TextEditingController(text: lastQuery);
-  String status = 'Searches LibriVox, Project Gutenberg and the Internet Archive at once.';
+  String status = 'Searches every book in Open Library, your TorBox, and the free libraries.';
   bool busy = false;
 
   Future<void> _go() async {
@@ -35,17 +35,42 @@ class _SearchScreenState extends State<SearchScreen> {
       busy = true;
       status = 'Searching…';
     });
-    Future<List<T>> safe<T>(Future<List<T>> f) => f.catchError((_) => <T>[]);
+    final failed = <String>[];
+    Future<List<Item>> safe(String name, Future<List<Item>> f) =>
+        f.timeout(const Duration(seconds: 25)).catchError((_) {
+          failed.add(name);
+          return <Item>[];
+        });
+    Future<List<Item>> torbox() async {
+      if (Store.apiKey.isEmpty) return [];
+      final files = await TorBox.files(Store.apiKey);
+      final seen = <String>{};
+      final out = <Item>[];
+      for (final f in files) {
+        if (!(TorBox.matches(q, f.name) || TorBox.matches(q, f.downloadName))) continue;
+        if (isAudio(f.name)) {
+          final id = 'tbx:${f.kind}:${f.downloadId}';
+          if (seen.add(id)) out.add(Item.a(Book(id, f.downloadName, 'In your TorBox')));
+        } else {
+          out.add(Item.e(Ebook(f.fileId + 1500000000, f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), 'In your TorBox', '',
+              'tbx:${f.kind}:${f.downloadId}:${f.fileId}')));
+        }
+      }
+      return out;
+    }
+
     final r = await Future.wait([
-      safe(IA.search(q)).then((l) => l.map(Item.a).toList()),
-      safe(Gutenberg.search(q)).then((l) => l.map(Item.e).toList()),
-      safe(IA.searchTexts(q)).then((l) => l.map(Item.e).toList()),
+      safe('TorBox', torbox()),
+      safe('Open Library', OL.search(q).then((l) => l.map(Item.e).toList())),
+      safe('LibriVox', IA.search(q).then((l) => l.map(Item.a).toList())),
+      safe('Project Gutenberg', Gutenberg.search(q).then((l) => l.map(Item.e).toList())),
     ]);
-    lastResults = [('Audiobooks', r[0]), ('Ebooks', r[1]), ('Scanned books', r[2])];
+    lastResults = [('In your TorBox', r[0]), ('Books', r[1]), ('Free audiobooks', r[2]), ('Free ebooks', r[3])];
     if (mounted) {
       setState(() {
         busy = false;
-        status = '${r.fold<int>(0, (n, l) => n + l.length)} results';
+        final n = r.fold<int>(0, (n, l) => n + l.length);
+        status = '$n results' + (failed.isEmpty ? '' : '  ·  ${failed.join(', ')} didn\'t answer');
       });
     }
   }

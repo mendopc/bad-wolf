@@ -1,6 +1,8 @@
 package app.badwolf.books
 
 import android.content.Context
+import android.net.Uri
+import java.io.File
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,6 +57,26 @@ object Shelf {
         val arr = JSONArray()
         all.take(200).forEach { arr.put(it.toJson()) }
         prefs(c).edit().putString("ebooks", arr.toString()).apply()
+    }
+
+    // Takes a book off the shelf; for downloaded or imported books, also deletes its files.
+    fun remove(c: Context, e: Ebook) {
+        val arr = JSONArray()
+        list(c).filter { it.id != e.id }.forEach { arr.put(it.toJson()) }
+        prefs(c).edit().putString("ebooks", arr.toString()).remove("eprog_" + e.id).apply()
+        val path = when {
+            e.url.startsWith("file:") -> Uri.parse(e.url).path
+            e.url.startsWith("pdf:") || e.url.startsWith("cbz:") -> e.url.substringAfter(':')
+            else -> null
+        } ?: return
+        val root = File(c.filesDir, "imports").canonicalFile
+        var f = File(path).canonicalFile
+        while (true) {
+            val parent = f.parentFile ?: return
+            if (parent == root) break
+            f = parent
+        }
+        f.deleteRecursively()
     }
 
     fun progress(c: Context, id: Int): Float = prefs(c).getFloat("eprog_" + id, 0f)

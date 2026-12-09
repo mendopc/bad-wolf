@@ -4,15 +4,20 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.text.InputType
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -213,6 +219,7 @@ class MainActivity : ComponentActivity() {
     private fun render() {
         ticker = null
         ownBack = false
+        closePdf()
         content.removeAllViews()
         val screen: () -> View = stack[stack.size - 1]
         val v = screen()
@@ -488,13 +495,13 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(12), dp(8), dp(12), dp(4))
         }
-        actions.addView(button("Import EPUB", true) { importLauncher.launch(arrayOf("*/*")) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        actions.addView(button("Import book", true) { importLauncher.launch(arrayOf("*/*")) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
         actions.addView(button("Add from link") { push { linkScreen() } }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
         col.addView(actions)
 
         val ebooks = Shelf.list(this)
-        val onDevice = ebooks.filter { it.url.startsWith("file:") }
-        val online = ebooks.filter { !it.url.startsWith("file:") }
+        val onDevice = ebooks.filter { isLocal(it) }
+        val online = ebooks.filter { !isLocal(it) }
         val audio = store.library()
         val rows = ArrayList<Row>()
         rows.add(Row("On this device", "", null, null))
@@ -695,7 +702,7 @@ class MainActivity : ComponentActivity() {
     private fun ebookDetail(e: Ebook): View {
         val col = column()
         val kind = when {
-            e.url.startsWith("file:") -> "Ebook  ·  on this device"
+            isLocal(e) -> "Ebook  ·  on this device"
             e.url.startsWith("ia:") -> "Scanned book  ·  Internet Archive"
             e.id >= 1000000000 -> "Ebook  ·  from an addon"
             else -> "Ebook  ·  Project Gutenberg"
@@ -708,7 +715,7 @@ class MainActivity : ComponentActivity() {
         })
         col.addView(text("Choose where to read it from:", 14f, muted).apply { setPadding(0, dp(16), 0, dp(8)) })
         when {
-            e.url.startsWith("file:") -> col.addView(button("Read", true) { push { readerScreen(e) } }, full(0))
+            isLocal(e) -> col.addView(button("Read", true) { push { readerScreen(e) } }, full(0))
             e.id >= 1000000000 -> col.addView(button("Read online", true) { push { readerScreen(e) } }, full(0))
             e.url.startsWith("ia:") -> col.addView(button("Download from Internet Archive", true) {
                 downloadEbook(e.title) { Archive.downloadEpub(this, e.url.removePrefix("ia:")) }
@@ -718,7 +725,7 @@ class MainActivity : ComponentActivity() {
                 col.addView(button("Download to this device") { downloadEbook(e.title) { gutenbergEpub(e.id) } }, full(8))
             }
         }
-        if (!e.url.startsWith("file:") && e.id < 1000000000) {
+        if (!isLocal(e) && e.id < 1000000000) {
             loadSources(col, "ebook", if (e.url.startsWith("ia:")) e.url else "pg:" + e.id, e.title, e.author, e.cover)
         }
         return scroll(col)
@@ -748,7 +755,7 @@ class MainActivity : ComponentActivity() {
         toast("Importing…")
         lifecycleScope.launch {
             try {
-                val book = withContext(Dispatchers.IO) { Importer.importEpub(this@MainActivity, uri) }
+                val book = withContext(Dispatchers.IO) { Importer.importAny(this@MainActivity, uri) }
                 Shelf.add(this@MainActivity, book)
                 toast("Added " + book.title)
                 push { readerScreen(book) }
@@ -1022,9 +1029,121 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------- PDF and comic pages ----------
+
+    private fun isLocal(e: Ebook): Boolean =
+        e.url.startsWith("file:") || e.url.startsWith("pdf:") || e.url.startsWith("cbz:")
+
+    private var openPdf: PdfRenderer? = null
+
+    private fun closePdf() {
+        try {
+            openPdf?.close()
+        } catch (x: Exception) {
+            // already closed
+        }
+        openPdf = null
+    }
+
+    private fun pageBookScreen(e: Ebook): View {
+        Shelf.add(this, e)
+        val isPdf = e.url.startsWith("pdf:")
+        val path = e.url.substringAfter(':')
+        val pdf = if (isPdf) runCatching { PdfRenderer(ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)) }.getOrNull() else null
+        if (isPdf && pdf == null) return column().apply { addView(text("Couldn't open this PDF", 15f, muted)) }
+        openPdf = pdf
+        val images = if (isPdf) emptyList() else (File(path).listFiles() ?: emptyArray()).filter { it.isFile }.sortedBy { it.name }
+        val count = pdf?.pageCount ?: images.size
+        val screenW = resources.displayMetrics.widthPixels
+        val cache = LruCache<Int, Bitmap>(4)
+        val invert = ColorMatrixColorFilter(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
+        var dark = Shelf.theme(this) == 0
+
+        fun pageBitmap(i: Int): Bitmap? {
+            val p = pdf ?: return null
+            val hit = cache.get(i)
+            if (hit != null) return hit
+            return try {
+                val page = p.openPage(i)
+                val h = (screenW.toLong() * page.height / page.width).toInt()
+                val bmp = Bitmap.createBitmap(screenW, h, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                page.close()
+                cache.put(i, bmp)
+                bmp
+            } catch (x: Exception) {
+                null
+            }
+        }
+
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(2), dp(12), dp(6))
+        }
+        val label = text(e.title, 13f, muted).apply { maxLines = 1 }
+        top.addView(label, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val list = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+            setBackgroundColor(Color.BLACK)
+        }
+        val adapter = object : BaseAdapter() {
+            override fun getCount(): Int = count
+            override fun getItem(position: Int): Any = position
+            override fun getItemId(position: Int): Long = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val iv = (convertView as? ImageView) ?: ImageView(this@MainActivity).apply {
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    layoutParams = AbsListView.LayoutParams(MATCH, WRAP)
+                    setPadding(0, 0, 0, dp(4))
+                }
+                if (pdf != null) {
+                    iv.setImageBitmap(pageBitmap(position))
+                    if (dark) iv.colorFilter = invert else iv.clearColorFilter()
+                } else {
+                    iv.clearColorFilter()
+                    iv.load(images[position])
+                }
+                return iv
+            }
+        }
+        if (pdf != null) {
+            val themeBtn = button(if (dark) "Dark pages" else "Light pages") {}
+            themeBtn.setOnClickListener {
+                dark = !dark
+                Shelf.setTheme(this, if (dark) 0 else 2)
+                themeBtn.text = if (dark) "Dark pages" else "Light pages"
+                adapter.notifyDataSetChanged()
+            }
+            top.addView(themeBtn, LinearLayout.LayoutParams(dp(130), dp(40)))
+        }
+        col.addView(top)
+        col.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        if (count == 0) {
+            label.text = "This book has no pages"
+            return col
+        }
+        list.adapter = adapter
+        val start = (Shelf.progress(this, e.id) * (count - 1) + 0.5f).toInt().coerceIn(0, count - 1)
+        list.setSelection(start)
+        list.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
+            override fun onScroll(view: AbsListView?, first: Int, visible: Int, total: Int) {
+                label.text = "Page " + (first + 1) + " of " + count + "  ·  " + e.title
+                Shelf.setProgress(this@MainActivity, e.id, if (count > 1) first.toFloat() / (count - 1) else 0f)
+            }
+        })
+        return col
+    }
+
     // ---------- reader ----------
 
     private fun readerScreen(e: Ebook): View {
+        if (e.url.startsWith("pdf:") || e.url.startsWith("cbz:")) return pageBookScreen(e)
         ownBack = true
         Shelf.add(this, e)
         val themes = listOf(

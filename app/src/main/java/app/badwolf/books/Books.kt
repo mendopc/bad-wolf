@@ -88,11 +88,12 @@ const val READER_JS = """
   var st = document.createElement('style');
   document.head.appendChild(st);
   var page = 0, total = 1, moved = false, sx = 0, sy = 0;
-  function layout() { total = Math.max(1, Math.ceil((bw.scrollWidth + 44) / window.innerWidth - 0.01)); }
+  function pw() { return Math.floor(window.innerWidth); }
+  function layout() { total = Math.max(1, Math.ceil((bw.scrollWidth + 44) / pw() - 0.01)); }
   function show() {
     if (page > total - 1) page = total - 1;
     if (page < 0) page = 0;
-    bw.style.transform = 'translateX(' + (-page * window.innerWidth) + 'px)';
+    bw.style.transform = 'translateX(' + (-page * pw()) + 'px)';
     BW.onPage(page, total);
   }
   function relayout() { var f = total > 1 ? page / (total - 1) : 0; layout(); page = Math.round(f * (total - 1)); show(); }
@@ -100,10 +101,12 @@ const val READER_JS = """
   window.bwStep = function(d) { page += d; show(); };
   window.bwSetup = function(size, bg, fg, frac) {
     st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;background:' + bg + '!important;color:' + fg + '!important;}'
-      + '#bw{box-sizing:border-box;height:100vh;padding:24px 0 32px 0;margin:0 22px;column-width:calc(100vw - 44px);column-gap:44px;column-fill:auto;font-size:' + size + 'px;line-height:1.6;font-family:Georgia,serif;transition:transform .25s ease;}'
+      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - 44) + 'px;padding:24px 0 32px 0;margin:0 22px;column-width:' + (pw() - 44) + 'px;column-gap:44px;column-fill:auto;font-size:' + size + 'px;line-height:1.6;font-family:Georgia,serif;transition:transform .25s ease;}'
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
-      + '#bw p{text-align:justify;}';
+      + '#bw p{text-align:justify;}'
+      + '#bw .pagenum,#bw .pageno,#bw [class*=pagenum]{display:none!important;}'
+      + '#bw *{position:static!important;}';
     setTimeout(function() { layout(); page = Math.round(frac * (total - 1)); show(); }, 300);
   };
   document.querySelectorAll('img').forEach(function(i) { i.addEventListener('load', relayout); });

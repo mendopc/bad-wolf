@@ -68,6 +68,16 @@ class Store(context: Context) {
         prefs.edit().putString("prog_" + bookId, chapter.toString() + "|" + positionMs).apply()
     }
 
+    fun removeFromLibrary(id: String) {
+        val arr = JSONArray()
+        library().filter { it.id != id }.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("library", arr.toString()).remove("prog_" + id).apply()
+    }
+
+    fun clearProgress(id: String) {
+        prefs.edit().remove("prog_" + id).apply()
+    }
+
     fun chapterCount(bookId: String): Int = prefs.getInt("count_" + bookId, 0)
 
     fun setChapterCount(bookId: String, count: Int) {

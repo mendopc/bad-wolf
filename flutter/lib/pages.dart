@@ -120,7 +120,7 @@ class _SearchScreenState extends State<SearchScreen> {
           if (items.isNotEmpty) ...[
             () => _sectionHead(title, items.length),
             for (final i in items.take(_expanded.contains(title) ? items.length : _preview))
-              () => listEntry(context, i, i.author.isEmpty ? (i.audio != null ? 'Audiobook' : 'Ebook') : i.author),
+              () => listEntry(context, i, i.author.isEmpty ? (isAudiobook(i) ? 'Audiobook' : 'Ebook') : i.author, showKind: true),
           ],
     ];
     return ListView.builder(itemCount: rows.length, itemBuilder: (_, k) => rows[k]());

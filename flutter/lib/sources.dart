@@ -257,6 +257,31 @@ String _note(RankedSource r) => switch (r.speed) {
       _ => _sourceNote(r.src),
     };
 
+/// Audiobook or ebook, and the file type if known (e.g. M4B, EPUB). Null when there's no way to tell.
+(bool, String)? _kindOf(AddonSource s) {
+  final f = s.format.isNotEmpty ? s.format.toUpperCase() : _guessFormat('${s.detail} ${s.name}');
+  if (s.kind == 'audio' || f == 'M4B' || f == 'MP3' || RegExp(r'\b(audiobook|unabridged|narrated)\b', caseSensitive: false).hasMatch('${s.detail} ${s.name}')) {
+    return (true, f == 'M4B' || f == 'MP3' ? f : '');
+  }
+  if (s.kind == 'epub' || s.kind == 'html' || const {'EPUB', 'PDF', 'KINDLE', 'COMIC'}.contains(f.toUpperCase())) {
+    final up = f.toUpperCase();
+    return (false, up == 'KINDLE' ? 'Kindle' : up == 'COMIC' ? 'Comic' : (s.kind == 'html' && f.isEmpty ? 'Web' : up));
+  }
+  return null;
+}
+
+Widget _formatTag(bool audio, String fmt) => Container(
+      margin: const EdgeInsets.only(bottom: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(color: audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F), borderRadius: BorderRadius.circular(8)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(audio ? Icons.headphones : Icons.menu_book, size: 12, color: Colors.white),
+        const SizedBox(width: 4),
+        Text('${audio ? 'Audiobook' : 'Ebook'}${fmt.isNotEmpty ? '  ·  $fmt' : ''}',
+            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+      ]),
+    );
+
 Widget _sourceCard(BuildContext context, RankedSource r, String title, String author, String cover, {bool best = false}) {
   final s = r.src;
   final (label, color) = _badge(r);
@@ -287,6 +312,8 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                   ],
                 ]),
                 const SizedBox(height: 3),
+                if (_kindOf(s) case final k?)
+                  Padding(padding: const EdgeInsets.only(top: 4), child: _formatTag(k.$1, k.$2)),
                 Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),

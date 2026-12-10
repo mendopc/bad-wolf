@@ -105,7 +105,25 @@ Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? 
       ),
     );
 
-Widget listEntry(BuildContext context, Item i, String subtitle) => InkWell(
+/// Whether an item is an audiobook (addon items say which in their own listing).
+bool isAudiobook(Item i) => i.audio != null || (i.ebook!.url.startsWith('addon:') && Addons.typeOf(i.ebook!) == 'audiobook');
+
+/// A small "Audiobook" / "Ebook" tag, so it's obvious at a glance which one a result is.
+Widget kindTag(bool audio) => Container(
+      margin: const EdgeInsets.only(bottom: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(audio ? Icons.headphones : Icons.menu_book, size: 12, color: Colors.white),
+        const SizedBox(width: 4),
+        Text(audio ? 'Audiobook' : 'Ebook', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+      ]),
+    );
+
+Widget listEntry(BuildContext context, Item i, String subtitle, {bool showKind = false}) => InkWell(
       onTap: () => openItem(context, i),
       onLongPress: () => bookMenu(context, i),
       child: Padding(
@@ -115,6 +133,7 @@ Widget listEntry(BuildContext context, Item i, String subtitle) => InkWell(
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (showKind) kindTag(isAudiobook(i)),
               Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
               Text(subtitle, maxLines: 2, style: const TextStyle(color: C.muted, fontSize: 13)),
             ]),

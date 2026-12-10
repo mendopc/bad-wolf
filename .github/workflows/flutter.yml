@@ -29,6 +29,9 @@ jobs:
       - name: Create platform folders
         working-directory: flutter
         run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
+      - name: App icon
+        working-directory: flutter
+        run: dart run flutter_launcher_icons
       - name: Android settings
         working-directory: flutter
         run: |
@@ -67,6 +70,9 @@ jobs:
       - name: Create platform folders
         working-directory: flutter
         run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
+      - name: App icon
+        working-directory: flutter
+        run: dart run flutter_launcher_icons
       - name: iPhone settings
         working-directory: flutter
         run: |

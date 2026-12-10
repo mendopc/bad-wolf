@@ -625,6 +625,7 @@ class AddonSource {
   const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters,
       {this.infoHash = '', this.format = '', this.seeders, this.size, this.score});
   bool get toTorBox => kind == 'magnet' || kind == 'torrent';
+  bool get usenet => kind == 'nzb';
 }
 
 // ---------- network ----------
@@ -1347,30 +1348,41 @@ class TorBox {
     return id;
   }
 
+  /// Sends an NZB file to TorBox's Usenet downloader (needs a TorBox plan with Usenet). Returns its Usenet download id.
+  static Future<int?> addNzbFile(String key, List<int> bytes, String name) async {
+    final req = http.MultipartRequest('POST', Uri.parse('$base/usenet/createusenetdownload'))
+      ..headers['Authorization'] = 'Bearer $key'
+      ..fields['name'] = name
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: '$name.nzb'));
+    final id = await _send(req);
+    if (id != null) remember('usenet', id);
+    return id;
+  }
+
   static Future<int?> _send(http.MultipartRequest req) async {
     final r = await http.Response.fromStream(await req.send());
     final j = jsonDecode(r.body) as Map<String, dynamic>;
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox refused the link').toString());
     _raw = null;
     final d = j['data'];
-    final id = d is Map ? (d['torrent_id'] ?? d['id']) : null;
+    final id = d is Map ? (d['torrent_id'] ?? d['usenetdownload_id'] ?? d['id']) : null;
     return id is num ? id.toInt() : int.tryParse('${id ?? ''}');
   }
 
-  /// One torrent in the user's TorBox: how far along it is, and its files once it's done.
-  static Future<(bool ready, double progress, String name, List<TbFile> files)> torrent(String key, int id) async {
-    final j = jsonDecode(await Net.text('$base/torrents/mylist?bypass_cache=true&id=$id', auth: key)) as Map<String, dynamic>;
+  /// One torrent (or Usenet download, kind 'usenet') in the user's TorBox: how far along it is, and its files once it's done.
+  static Future<(bool ready, double progress, String name, List<TbFile> files)> torrent(String key, int id, {String kind = 'torrents'}) async {
+    final j = jsonDecode(await Net.text('$base/$kind/mylist?bypass_cache=true&id=$id', auth: key)) as Map<String, dynamic>;
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox error').toString());
     var d = j['data'];
     if (d is List) d = d.isEmpty ? null : d.first;
-    if (d is! Map) throw Exception('That torrent is not in your TorBox');
+    if (d is! Map) throw Exception(kind == 'usenet' ? 'That Usenet download is not in your TorBox' : 'That torrent is not in your TorBox');
     final name = Meta.decode((d['name'] ?? '').toString());
     final ready = d['download_finished'] == true || d['download_present'] == true;
     final files = <TbFile>[];
     for (final f in ((d['files'] ?? []) as List)) {
       if (f is! Map) continue;
       final short = (f['short_name'] ?? '').toString();
-      files.add(TbFile('torrents', id, name, (f['id'] as num).toInt(), short.isNotEmpty ? short : (f['name'] ?? '').toString().split('/').last));
+      files.add(TbFile(kind, id, name, (f['id'] as num).toInt(), short.isNotEmpty ? short : (f['name'] ?? '').toString().split('/').last));
     }
     return (ready, ((d['progress'] ?? 0) as num).toDouble(), name, files);
   }

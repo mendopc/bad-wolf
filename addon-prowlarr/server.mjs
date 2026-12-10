@@ -58,7 +58,10 @@ async function prowlarrIndexers() {
     const r = await fetch(PROWLARR_URL + '/api/v1/indexer', { headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: AbortSignal.timeout(5000) });
     if (r.status === 401) throw new Error('Prowlarr rejected the API key');
     const all = await r.json();
-    const list = (Array.isArray(all) ? all : []).filter((i) => i.enable && (i.protocol ?? 'torrent') === 'torrent').map((i) => ({ id: String(i.id), name: i.name || 'Prowlarr #' + i.id }));
+    // Torrent indexers, and Usenet ones (NZBgeek etc.): TorBox downloads both.
+    const list = (Array.isArray(all) ? all : [])
+      .filter((i) => i.enable && ['torrent', 'usenet'].includes(i.protocol ?? 'torrent'))
+      .map((i) => ({ id: String(i.id), name: i.name || 'Prowlarr #' + i.id }));
     prowlarrIndexerCache = { at: Date.now(), list };
     return list;
   } catch (e) {
@@ -81,9 +84,9 @@ async function prowlarrSearch(query, type, indexerId, deadline, withCategories =
   if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 120).replace(/\s+/g, ' '));
   const list = await r.json();
   return (Array.isArray(list) ? list : [])
-    .filter((x) => (x.protocol ?? 'torrent') === 'torrent')
+    .filter((x) => ['torrent', 'usenet'].includes(x.protocol ?? 'torrent'))
     .filter((x) => x.magnetUrl || x.infoHash || x.downloadUrl)
-    .map((x) => ({ ...x, source: 'Prowlarr', viaProwlarr: true }));
+    .map((x) => ({ ...x, source: 'Prowlarr', viaProwlarr: true, usenet: x.protocol === 'usenet' }));
 }
 
 // ---------- Torznab (Jackett, bitmagnet, Zilean, DMM, a Prowlarr indexer feed...) ----------
@@ -269,6 +272,9 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
 // A download link (Prowlarr's or a Torznab feed's) sometimes redirects to a magnet and sometimes serves
 // a .torrent file. Turn every release into something the phone can use without ever seeing a key.
 async function resolve(rel) {
+  // Usenet: nothing to fetch yet. The NZB is downloaded from the indexer only when the reader taps it (see /nzb/),
+  // so browsing doesn't use up the indexer's daily download limit.
+  if (rel.usenet) return rel.downloadUrl ? { kind: 'nzb' } : null;
   if (rel.magnetUrl?.startsWith('magnet:')) return { kind: 'magnet', url: rel.magnetUrl, hash: (rel.infoHash || hashFromMagnet(rel.magnetUrl)).toLowerCase() };
   if (rel.infoHash) return { kind: 'magnet', url: magnetFromHash(rel.infoHash, rel.title), hash: rel.infoHash.toLowerCase() };
   let link = rel.magnetUrl || rel.downloadUrl;
@@ -445,9 +451,10 @@ function formatRank(f, type) {
 // The app re-ranks with what TorBox already has cached, which beats everything else.
 function speedScore(rel, f, type) {
   // Past ~30 seeders a small book downloads about as fast as it can, so more doesn't help.
-  const seeds = Math.min(rel.seeders ?? 0, 30);
+  // Usenet doesn't have seeders and is usually quick: count it as plenty, plus a little so it comes first.
+  const seeds = rel.usenet ? 30 : Math.min(rel.seeders ?? 0, 30);
   const sizeMB = (rel.size ?? 0) / 1e6;
-  let s = Math.log2(seeds + 1) * 10; // 0 seeds = 0, 1 = 10, 7 = 30, 30+ = 50
+  let s = Math.log2(seeds + 1) * 10 + (rel.usenet ? 10 : 0); // 0 seeds = 0, 1 = 10, 7 = 30, 30+ = 50, Usenet 60
   if (type === 'audiobook') s -= formatRank(f, type) * 3;
   else s -= formatRank(f, type) * 6; // EPUB 0, PDF 6, Kindle 9, unknown 12, comic 18
   if (type !== 'audiobook' && sizeMB > 150) s -= 20; // packs: slower, and you have to pick a book
@@ -470,7 +477,8 @@ function size(bytes) {
 }
 
 function detail(rel, f) {
-  return [f || null, size(rel.size) || null, rel.seeders != null ? rel.seeders + ' seeders' : null, rel.indexer || null, decodeEntities(rel.title)]
+  const health = rel.usenet ? 'Usenet' + (rel.grabs ? ' · ' + rel.grabs + ' grabs' : '') : rel.seeders != null ? rel.seeders + ' seeders' : null;
+  return [f || null, size(rel.size) || null, health, rel.indexer || null, decodeEntities(rel.title)]
     .filter(Boolean)
     .join('  ·  ');
 }
@@ -588,6 +596,32 @@ async function withCovers(items, budgetMs = 3000) {
   return items;
 }
 
+// ---------- Usenet: the NZB file, fetched from the indexer when the reader taps the copy ----------
+
+const nzbs = new Map(); // key -> { bytes, at }
+
+async function fetchNzb(k) {
+  const had = nzbs.get(k);
+  if (had && Date.now() - had.at < TTL) return had.bytes;
+  const x = recall(k);
+  if (!x?.rel?.usenet || !x.rel.downloadUrl) return null;
+  let link = x.rel.downloadUrl;
+  for (let hop = 0; hop < 5; hop++) {
+    // The Prowlarr key only ever goes to Prowlarr. The indexer's own key stays inside Prowlarr's download link.
+    const toProwlarr = x.rel.viaProwlarr && new URL(link).origin === new URL(PROWLARR_URL).origin;
+    const r = await fetch(link, { redirect: 'manual', headers: toProwlarr ? { 'X-Api-Key': PROWLARR_API_KEY } : {}, signal: AbortSignal.timeout(20000) });
+    const loc = r.headers.get('location');
+    if (r.status >= 300 && r.status < 400 && loc) { link = new URL(loc, link).href; continue; }
+    if (!r.ok) throw new Error('NZB download failed: HTTP ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 120).replace(/\s+/g, ' '));
+    const bytes = Buffer.from(await r.arrayBuffer());
+    if (!/<nzb\b/i.test(bytes.subarray(0, 4000).toString())) throw new Error("The indexer didn't send an NZB (daily limit reached, or the key is wrong?)");
+    nzbs.set(k, { bytes, at: Date.now() });
+    while (nzbs.size > 100) nzbs.delete(nzbs.keys().next().value);
+    return bytes;
+  }
+  return null;
+}
+
 // ---------- building responses ----------
 
 async function toSource(rel, type, base) {
@@ -606,7 +640,10 @@ async function toSource(rel, type, base) {
     score: Math.round(speedScore(rel, f, type)),
   };
   if (got.kind === 'magnet') out.url = got.url;
-  else {
+  else if (got.kind === 'nzb') {
+    out.name = 'Usenet' + (rel.indexer ? ' · ' + rel.indexer : '');
+    out.url = base + 'nzb/' + k + '.nzb';
+  } else {
     torrents.set(k, { bytes: got.bytes, at: Date.now() });
     while (torrents.size > 200) torrents.delete(torrents.keys().next().value);
     out.url = base + 'torrent/' + k + '.torrent';
@@ -671,7 +708,7 @@ async function searchItems(type, q) {
       id: 'r_' + remember(rel, type),
       type,
       title: decodeEntities(rel.title),
-      author: [f, size(rel.size), rel.seeders != null ? rel.seeders + ' seeders' : ''].filter(Boolean).join(' · '),
+      author: [f, size(rel.size), rel.usenet ? 'Usenet' : rel.seeders != null ? rel.seeders + ' seeders' : ''].filter(Boolean).join(' · '),
       cover: '',
       _t: p.title,
       _a: p.author,
@@ -684,7 +721,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.4.0',
+  version: '1.5.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -741,6 +778,13 @@ const server = http.createServer(async (req, res) => {
       }
       const sources = await sourcesFor(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base);
       return send(res, 200, { sources });
+    }
+
+    if (a === 'nzb' && b?.endsWith('.nzb')) {
+      const k = b.slice(0, -4);
+      const nzb = await fetchNzb(k);
+      if (!nzb) return send(res, 404, { error: 'expired or not found, open the book again' });
+      return send(res, 200, nzb, 'application/x-nzb');
     }
 
     if (a === 'torrent' && b?.endsWith('.torrent')) {

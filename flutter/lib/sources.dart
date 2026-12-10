@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -32,6 +33,7 @@ String sourceIdFor(Addon a, Ebook e) {
 
 String _sourceNote(AddonSource s) => switch (s.kind) {
       'magnet' || 'torrent' => 'Sends to your TorBox, then downloads to this phone',
+      'nzb' => 'Sends to your TorBox Usenet, then downloads to this phone',
       'epub' => 'Downloads to this phone',
       'html' => 'Read online',
       'audio' => 'Streams ${s.chapters.length} chapter${s.chapters.length == 1 ? '' : 's'}',
@@ -40,7 +42,7 @@ String _sourceNote(AddonSource s) => switch (s.kind) {
 
 // ---------- ranking: most likely to be on the phone soonest, first ----------
 
-enum Speed { instant, owned, fast, ok, slow }
+enum Speed { instant, owned, usenet, fast, ok, slow }
 
 class RankedSource {
   final AddonSource src;
@@ -82,7 +84,11 @@ String _guessFormat(String t) {
     // The same torrent from two indexers: keep the first (they're identical once in TorBox).
     if (s.infoHash.isNotEmpty && !seen.add(s.infoHash)) continue;
     final pen = _formatPenalty(s);
-    if (!s.toTorBox) {
+    if (s.usenet) {
+      // Usenet doesn't depend on seeders and is usually quick: above any torrent TorBox still has to fetch,
+      // below copies that are already in (or cached by) TorBox, which are ready right away.
+      good.add(RankedSource(s, Speed.usenet, 90 - pen));
+    } else if (!s.toTorBox) {
       good.add(RankedSource(s, Speed.instant, 100 - pen));
     } else if (owned.containsKey(s.infoHash)) {
       good.add(RankedSource(s, Speed.owned, 120 - pen, ownedId: owned[s.infoHash]));
@@ -264,6 +270,7 @@ class _SourcesSectionState extends State<_SourcesSection> {
 (String, Color) _badge(RankedSource r) => switch (r.speed) {
       Speed.owned => ('In your TorBox', C.accent),
       Speed.instant => (r.src.toTorBox ? '⚡ Ready now' : '⚡ Direct', C.accent),
+      Speed.usenet => ('Usenet', Colors.white),
       Speed.fast => ('Fast · ${r.src.seeders} seeders', Colors.white),
       Speed.ok => (r.src.seeders == null ? 'Torrent' : 'OK · ${r.src.seeders} seeders', Colors.white),
       Speed.slow => ('Slow · ${r.src.seeders ?? 0} seeder${r.src.seeders == 1 ? '' : 's'}', C.red),
@@ -273,6 +280,7 @@ String _note(RankedSource r) => switch (r.speed) {
       Speed.owned => 'Already finished in your TorBox, downloads to this phone now',
       Speed.instant => r.src.toTorBox ? 'TorBox already has it, so it downloads to this phone right away' : _sourceNote(r.src),
       Speed.slow => 'TorBox may take a long time to get this, or never finish',
+      Speed.usenet => 'Sends to your TorBox Usenet, then downloads to this phone',
       _ => _sourceNote(r.src),
     };
 
@@ -346,7 +354,7 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),
             ),
-            Icon(s.toTorBox ? Icons.cloud_download_outlined : Icons.chevron_right, color: best ? C.accent : C.muted),
+            Icon(s.toTorBox || s.usenet ? Icons.cloud_download_outlined : Icons.chevron_right, color: best ? C.accent : C.muted),
           ]),
         ),
       ),
@@ -378,6 +386,8 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
     case 'torrent':
       if (ownedId != null) return _fromOwned(context, ownedId);
       return _viaTorBox(context, s, title);
+    case 'nzb':
+      return _viaTorBoxUsenet(context, s, title);
     default:
       toast(context, "Bad Wolf doesn't know how to open a '${s.kind}' source");
   }
@@ -407,6 +417,46 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
   await _openFromTorBox(context, id, files);
 }
 
+// ---------- nzb: TorBox's Usenet downloader, then this phone ----------
+// The addon fetches the NZB on the user's computer (so their indexer key never leaves it); TorBox does the downloading.
+
+Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title) async {
+  final key = Store.apiKey;
+  if (key.isEmpty) return toast(context, 'Save your TorBox key in Settings first');
+  toast(context, 'Sending to TorBox Usenet…');
+  int? id;
+  try {
+    final r = await Net.client.get(Uri.parse(s.url), headers: Net.ua).timeout(const Duration(seconds: 45));
+    if (r.statusCode >= 400) {
+      // The addon says why (indexer limit reached, wrong key...), so pass that on.
+      var why = 'HTTP ${r.statusCode}';
+      try {
+        why = (jsonDecode(utf8.decode(r.bodyBytes)) as Map)['error']?.toString() ?? why;
+      } catch (_) {}
+      throw Exception("Couldn't get the NZB from your indexer: $why");
+    }
+    final nzb = r.bodyBytes;
+    id = await TorBox.addNzbFile(key, nzb, title);
+  } catch (x) {
+    final why = x.toString().replaceFirst('Exception: ', '');
+    if (context.mounted) {
+      toast(context, RegExp(r'plan|pro|upgrade|permission', caseSensitive: false).hasMatch(why)
+          ? 'TorBox: Usenet needs a TorBox plan that includes it ($why)'
+          : 'TorBox Usenet: $why');
+    }
+    return;
+  }
+  refreshApp();
+  if (!context.mounted) return;
+  if (id == null) {
+    toast(context, 'Sent. It will show under Downloading now on Home.');
+    return;
+  }
+  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet'));
+  if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
+  await _openFromTorBox(context, id, files, kind: 'usenet');
+}
+
 // Already finished in the user's TorBox: skip adding it again and go straight to the files.
 Future<void> _fromOwned(BuildContext context, int id) async {
   try {
@@ -429,14 +479,14 @@ int _bookRank(String name) {
   return 4;
 }
 
-Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files) async {
+Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {String kind = 'torrents'}) async {
   final key = Store.apiKey;
   final books = files.where((f) => _isBook(f.name)).toList()..sort((a, b) => _bookRank(a.name).compareTo(_bookRank(b.name)));
   final audio = files.where((f) => isAudio(f.name)).toList();
 
   if (books.isEmpty && audio.isNotEmpty) {
     final name = files.first.downloadName;
-    openItem(context, Item.a(Book('tbx:torrents:$id', name, 'In your TorBox')));
+    openItem(context, Item.a(Book('tbx:$kind:$id', name, 'In your TorBox')));
     return;
   }
   if (books.isEmpty) {
@@ -463,14 +513,15 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files) a
     pick = chosen;
   }
   if (!context.mounted) return;
-  await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, 'torrents', id, pick.fileId)), pick.name),
+  await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name),
       'Downloading from TorBox…');
 }
 
 /// Watches one torrent in TorBox. Closes with its files when it's ready, or with null if the reader stops waiting.
 class _TorBoxWait extends StatefulWidget {
   final int id;
-  const _TorBoxWait(this.id);
+  final String kind; // 'torrents' or 'usenet'
+  const _TorBoxWait(this.id, {this.kind = 'torrents'});
   @override
   State<_TorBoxWait> createState() => _TorBoxWaitState();
 }
@@ -501,7 +552,7 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
     if (_busy) return;
     _busy = true;
     try {
-      final t = await TorBox.torrent(Store.apiKey, widget.id);
+      final t = await TorBox.torrent(Store.apiKey, widget.id, kind: widget.kind);
       if (!mounted) return;
       checks++;
       if (t.$1 && t.$4.isNotEmpty) {

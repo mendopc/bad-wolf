@@ -59,6 +59,15 @@ Where to get a feed link:
 
 Using Jackett instead of Prowlarr? Leave Prowlarr with no indexers. It does no harm. Or, if you run the addon yourself, leave `PROWLARR_API_KEY` empty.
 
+## Usenet (NZBgeek and other Newznab indexers)
+
+Usenet copies go through TorBox too, so you don't need a Usenet provider of your own, but your TorBox plan has to include Usenet.
+
+1. In Prowlarr (http://localhost:9696): Indexers, Add Indexer, pick NZBgeek (or another Usenet indexer), paste its API key, Save.
+2. That's all. The addon searches Prowlarr's Usenet indexers along with the torrent ones, and they show in Bad Wolf as "Usenet".
+
+The NZB file is only downloaded from the indexer when you tap a Usenet copy (on this computer, so your indexer key never reaches the phone), so browsing books doesn't use up the indexer's daily download limit. TorBox accepts about 25 new Usenet downloads an hour.
+
 ## Away from home
 
 The link above only works on your home Wi-Fi. To use it anywhere, install [Tailscale](https://tailscale.com) on the PC and the phone, then run this on the PC:

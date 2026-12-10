@@ -444,9 +444,16 @@ class Addons {
     if (!url.startsWith('http')) url = 'https://$url';
     if (!url.endsWith('.json')) url = '${url.replaceAll(RegExp(r'/+$'), '')}/manifest.json';
     Map<String, dynamic> j;
+    final local = RegExp(r'^http://(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/]*\.local[:/])').hasMatch(url);
     try {
-      j = (jsonDecode(await Net.text(url)) as Map).cast<String, dynamic>();
-    } catch (_) {
+      final body = await Net.client.get(Uri.parse(url), headers: Net.ua).timeout(Duration(seconds: local ? 12 : 30));
+      if (body.statusCode != 200) throw Exception('HTTP ${body.statusCode}');
+      j = (jsonDecode(body.body) as Map).cast<String, dynamic>();
+    } catch (x) {
+      if (local && (x is TimeoutException || x is SocketException || x is http.ClientException)) {
+        throw Exception("Couldn't reach your computer. Check the phone is on the same Wi-Fi, Bad Wolf is allowed under "
+            'Local Network in your phone\'s privacy settings, and the PC\'s network is set to Private.');
+      }
       throw Exception("Couldn't read an addon at that link");
     }
     if (j['id'] == null) throw Exception("That link isn't a Bad Wolf addon (its manifest has no id)");

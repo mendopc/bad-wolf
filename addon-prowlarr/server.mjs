@@ -28,8 +28,9 @@ const INDEXER_IDS = env('INDEXER_IDS'); // optional, e.g. "3,7". Empty = every e
 // The app hides slow ones itself once it knows what TorBox has.
 const MIN_SEEDERS = Number(env('MIN_SEEDERS', '0'));
 const MAX_SOURCES = Number(env('MAX_SOURCES', '15'));
-// Slow indexers don't hold the app up for long; whatever answered by then is returned.
-const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '30000'));
+// The app gives up on an addon after 30 seconds, so every search has to be done well before that.
+// Each indexer is asked on its own; whichever ones answer within this time are used, slow ones are skipped.
+const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '20000'));
 
 // Newznab categories: 7000 Books (7020 EBook), 3030 Audio/Audiobook.
 const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030] };
@@ -46,14 +47,34 @@ function fail(msg) {
 
 // ---------- Prowlarr ----------
 
-async function prowlarrSearch(query, type) {
+const left = (deadline) => AbortSignal.timeout(Math.max(1000, deadline - Date.now()));
+
+// Prowlarr's own search waits for its slowest indexer, so ask each enabled indexer on its own.
+let prowlarrIndexerCache = { at: 0, list: [] };
+async function prowlarrIndexers() {
+  if (INDEXER_IDS) return INDEXER_IDS.split(',').map((x) => x.trim()).filter(Boolean).map((id) => ({ id, name: 'Prowlarr #' + id }));
+  if (prowlarrIndexerCache.list.length && Date.now() - prowlarrIndexerCache.at < 10 * 60e3) return prowlarrIndexerCache.list;
+  try {
+    const r = await fetch(PROWLARR_URL + '/api/v1/indexer', { headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: AbortSignal.timeout(5000) });
+    if (r.status === 401) throw new Error('Prowlarr rejected the API key');
+    const all = await r.json();
+    const list = (Array.isArray(all) ? all : []).filter((i) => i.enable && (i.protocol ?? 'torrent') === 'torrent').map((i) => ({ id: String(i.id), name: i.name || 'Prowlarr #' + i.id }));
+    prowlarrIndexerCache = { at: Date.now(), list };
+    return list;
+  } catch (e) {
+    // Couldn't list them: one search across all of Prowlarr, as before.
+    return [{ id: '', name: 'Prowlarr' }];
+  }
+}
+
+async function prowlarrSearch(query, type, indexerId, deadline) {
   const u = new URL(PROWLARR_URL + '/api/v1/search');
   u.searchParams.set('query', query);
   u.searchParams.set('type', 'search');
   u.searchParams.set('limit', '100');
   for (const c of CATEGORIES[type] ?? CATEGORIES.ebook) u.searchParams.append('categories', String(c));
-  if (INDEXER_IDS) for (const id of INDEXER_IDS.split(',')) u.searchParams.append('indexerIds', id.trim());
-  const r = await fetch(u, { headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
+  if (indexerId) u.searchParams.append('indexerIds', indexerId);
+  const r = await fetch(u, { headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: left(deadline) });
   if (r.status === 401) throw new Error('Prowlarr rejected the API key');
   if (!r.ok) throw new Error('Prowlarr HTTP ' + r.status);
   const list = await r.json();
@@ -130,14 +151,39 @@ function torznabItem(block, feed) {
 
 const TORZNAB_ERRORS = { 100: 'wrong API key', 101: 'account suspended', 102: 'no permission', 900: 'server error' };
 
-async function torznabSearch(feed, query, type, withCategories = true) {
+// Jackett's "all indexers" feed waits for its slowest indexer too: turn it into one feed per indexer.
+const feedCache = new Map();
+async function feedsOf(feed) {
+  if (!/\/indexers\/all\/results\/torznab/i.test(feed.url.pathname)) return [feed];
+  const hit = feedCache.get(feed.url.href);
+  if (hit && Date.now() - hit.at < 10 * 60e3) return hit.feeds;
+  try {
+    const u = new URL(feed.url);
+    u.searchParams.set('t', 'indexers');
+    u.searchParams.set('configured', 'true');
+    const xml = await (await fetch(u, { signal: AbortSignal.timeout(5000) })).text();
+    const ids = [...xml.matchAll(/<indexer\b([^>]*)>/gi)].map((m) => xmlAttrs(m[1])).filter((a) => a.id && a.configured !== 'false').map((a) => a.id);
+    if (!ids.length) return [feed];
+    const feeds = ids.map((id) => {
+      const v = new URL(feed.url);
+      v.pathname = v.pathname.replace(/\/indexers\/all\//i, '/indexers/' + encodeURIComponent(id) + '/');
+      return { url: v, name: feed.name, part: id };
+    });
+    feedCache.set(feed.url.href, { at: Date.now(), feeds });
+    return feeds;
+  } catch (_) {
+    return [feed];
+  }
+}
+
+async function torznabSearch(feed, query, type, deadline, withCategories = true) {
   const u = new URL(feed.url);
   u.searchParams.set('t', 'search');
   u.searchParams.set('q', query);
   u.searchParams.set('limit', '100');
   u.searchParams.set('extended', '1');
   if (withCategories) u.searchParams.set('cat', (CATEGORIES[type] ?? CATEGORIES.ebook).join(','));
-  const r = await fetch(u, { headers: { 'User-Agent': 'BadWolfAddon/1.3', Accept: 'application/rss+xml, application/xml, text/xml' }, signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
+  const r = await fetch(u, { headers: { 'User-Agent': 'BadWolfAddon/1.4', Accept: 'application/rss+xml, application/xml, text/xml' }, signal: left(deadline) });
   if (r.status === 401 || r.status === 403) throw new Error(feed.name + ' rejected the API key');
   if (!r.ok) throw new Error(feed.name + ' HTTP ' + r.status);
   const xml = await r.text();
@@ -146,7 +192,7 @@ async function torznabSearch(feed, query, type, withCategories = true) {
     const a = xmlAttrs(err[1]);
     const code = Number(a.code);
     // Some feeds don't know the book categories (error 201/203): ask again without them, sameBook() still filters.
-    if (withCategories && !TORZNAB_ERRORS[code]) return torznabSearch(feed, query, type, false);
+    if (withCategories && !TORZNAB_ERRORS[code]) return torznabSearch(feed, query, type, deadline, false);
     throw new Error(feed.name + ': ' + (TORZNAB_ERRORS[code] ?? a.description ?? 'error ' + a.code));
   }
   if (!/<rss\b|<channel\b/i.test(xml)) throw new Error(feed.name + " didn't answer with a Torznab feed");
@@ -159,22 +205,32 @@ async function torznabSearch(feed, query, type, withCategories = true) {
 
 const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map((f) => f.name)];
 
-// Asks Prowlarr and every Torznab feed together. One that's down or slow doesn't hide the others;
-// only when all of them fail does the error reach the app (as "nothing found").
-async function searchAll(query, type) {
-  const names = backends();
-  const jobs = [];
-  if (PROWLARR_API_KEY) jobs.push(prowlarrSearch(query, type));
-  for (const f of FEEDS) jobs.push(torznabSearch(f, query, type));
-  const done = await Promise.allSettled(jobs);
-  const failed = done.filter((d) => d.status === 'rejected');
+// Asks every indexer (each Prowlarr indexer, each Jackett indexer, every other Torznab feed) at once.
+// Whatever has answered by the deadline is used; slow or broken ones are skipped and named in the log.
+// Only when every one of them fails does the error reach the app (as "nothing found").
+async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS) {
+  const jobs = []; // { name, promise }
+  if (PROWLARR_API_KEY) {
+    for (const ix of await prowlarrIndexers()) jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', promise: prowlarrSearch(query, type, ix.id, deadline) });
+  }
+  for (const f of FEEDS) {
+    for (const part of await feedsOf(f)) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, promise: torznabSearch(part, query, type, deadline) });
+  }
+  if (!jobs.length) return [];
+  const done = await Promise.allSettled(jobs.map((j) => j.promise));
+  const failed = [], slow = [];
   done.forEach((d, i) => {
     if (d.status !== 'rejected') return;
     const why = d.reason?.message ?? String(d.reason);
-    // "fetch failed" alone doesn't say which one; name it unless the message already does.
-    console.error(new Date().toISOString(), 'search', JSON.stringify(query), why.startsWith(names[i]) ? why : names[i] + ': ' + why);
+    if (/abort|timeout/i.test(why)) slow.push(jobs[i].name);
+    else failed.push(why.startsWith(jobs[i].name) ? why : jobs[i].name + ': ' + why);
   });
-  if (failed.length === done.length) throw failed[0].reason;
+  const answered = done.length - failed.length - slow.length;
+  if (slow.length || failed.length) {
+    console.error(new Date().toISOString(), 'search', JSON.stringify(query), answered + '/' + done.length + ' answered' +
+      (slow.length ? '; too slow: ' + slow.join(', ') : '') + (failed.length ? '; failed: ' + failed.join('; ') : ''));
+  }
+  if (!answered) throw done.find((d) => d.status === 'rejected').reason;
   // The same release from two backends (Jackett and Prowlarr often share indexers): keep the one with more seeders.
   const best = new Map();
   for (const rel of done.flatMap((d) => (d.status === 'fulfilled' ? d.value : []))) {
@@ -196,7 +252,7 @@ async function resolve(rel) {
     for (let hop = 0; hop < 4 && /^https?:/i.test(link ?? ''); hop++) {
       // The Prowlarr key only ever goes to Prowlarr. Torznab feeds put their key in the link itself.
       const toProwlarr = rel.viaProwlarr && new URL(link).origin === new URL(PROWLARR_URL).origin;
-      const r = await fetch(link, { redirect: 'manual', headers: toProwlarr ? { 'X-Api-Key': PROWLARR_API_KEY } : {}, signal: AbortSignal.timeout(15000) });
+      const r = await fetch(link, { redirect: 'manual', headers: toProwlarr ? { 'X-Api-Key': PROWLARR_API_KEY } : {}, signal: AbortSignal.timeout(5000) });
       const loc = r.headers.get('location') ?? '';
       if (loc.startsWith('magnet:')) return { kind: 'magnet', url: loc, hash: hashFromMagnet(loc) };
       if (r.status >= 300 && r.status < 400 && loc) { link = new URL(loc, link).href; continue; }
@@ -544,8 +600,10 @@ async function sourcesFor(type, id, title, author, base) {
   if (!title) return [];
   const short = shortTitle(title);
   const ln = lastName(author);
-  let found = await searchAll((short + ' ' + ln).trim(), type);
-  if (!found.length && ln) found = await searchAll(short, type);
+  // One deadline for the whole request; a second, wider search only if there's time left for it.
+  const deadline = Date.now() + SEARCH_TIMEOUT_MS;
+  let found = await searchAll((short + ' ' + ln).trim(), type, deadline);
+  if (!found.length && ln && deadline - Date.now() > 6000) found = await searchAll(short, type, deadline);
   const ok = rank(found.filter((r) => sameBook(title, author, r.title)), type).slice(0, MAX_SOURCES);
   const out = await Promise.all(ok.map((x) => toSource(x.rel, type, base)));
   return out.filter(Boolean);

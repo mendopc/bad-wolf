@@ -228,7 +228,8 @@ const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map(
 // Whatever has answered by the deadline is used; slow or broken ones are skipped and named in the log.
 // Only when every one of them fails does the error reach the app (as "nothing found").
 // onBatch (optional) gets each indexer's new releases the moment that indexer answers, so they can be sent on right away.
-async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS, onBatch = null) {
+// anyCategory: ask without the book categories too, for indexers that file books under "Other" (LimeTorrents does).
+async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS, onBatch = null, anyCategory = false) {
   // Work out every indexer to ask first, then start them all together, so each error is caught.
   const [prowlarrList, feedLists] = await Promise.all([
     PROWLARR_API_KEY ? prowlarrIndexers() : Promise.resolve([]),
@@ -236,10 +237,10 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
   ]);
   const jobs = []; // { name, run }
   for (const ix of prowlarrList) {
-    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: () => prowlarrSearch(query, type, ix.id, deadline, true, ix.usenet ? 3 : 1) });
+    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: () => prowlarrSearch(query, type, ix.id, deadline, !anyCategory, ix.usenet ? 3 : 1) });
   }
   FEEDS.forEach((f, i) => {
-    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: () => torznabSearch(part, query, type, deadline) });
+    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: () => torznabSearch(part, query, type, deadline, !anyCategory) });
   });
   if (!jobs.length) return [];
   const sent = new Set();
@@ -427,9 +428,17 @@ function titleMatches(title, releaseName) {
 
 // Is this release the same book? The title has to match, and so does the author, unless the release
 // doesn't name one and its title is exactly the book's title. Stops "Twist" from matching "Oliver Twist".
+// Release names put the author first ("Frank Herbert - Dune") or last ("The Lesser Dead - Christopher Buehlman"):
+// try both readings.
 function sameBook(title, author, releaseName) {
+  return sameBookAs(title, author, releaseName, false) || sameBookAs(title, author, releaseName, true);
+}
+
+function sameBookAs(title, author, releaseName, swapped) {
   if (!titleMatches(title, releaseName)) return false;
-  const p = parseRelease(releaseName);
+  const q = parseRelease(releaseName);
+  if (swapped && !q.author) return false;
+  const p = swapped ? { title: q.author, author: q.title } : q;
   const want = words(shortTitle(title));
   const authorWords = words(author);
   // Extra words in the release's title are fine only if they describe a pack or edition, or are the author's name.
@@ -445,7 +454,7 @@ function sameBook(title, author, releaseName) {
 }
 
 const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
-  'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
+  'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'audiobook', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
 
 function format(name) {
   const n = name.toLowerCase();
@@ -710,8 +719,11 @@ async function streamSources(type, id, title, author, base, write) {
     }));
   };
   const quiet = (e) => console.error(new Date().toISOString(), 'stream', JSON.stringify(title), e.message);
-  await searchAll((short + ' ' + ln).trim(), type, deadline, onBatch).catch(quiet);
-  // Nothing matched with the author's name in the search: try the title alone if there's time.
+  const q = (short + ' ' + ln).trim();
+  await searchAll(q, type, deadline, onBatch).catch(quiet);
+  // Nothing matched: ask again in any category (some indexers file books under "Other"), then the title alone.
+  // Copies already sent aren't sent twice.
+  if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true).catch(quiet);
   if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch).catch(quiet);
   await Promise.all(writes);
 }
@@ -738,7 +750,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.5.1',
+  version: '1.5.2',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

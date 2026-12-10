@@ -186,6 +186,28 @@ function titleMatches(title, releaseName) {
   return hits >= Math.max(1, Math.floor(t.length * 0.75));
 }
 
+// Is this release the same book? The title has to match, and so does the author, unless the release
+// doesn't name one and its title is exactly the book's title. Stops "Twist" from matching "Oliver Twist".
+function sameBook(title, author, releaseName) {
+  if (!titleMatches(title, releaseName)) return false;
+  const p = parseRelease(releaseName);
+  const want = words(shortTitle(title));
+  const authorWords = words(author);
+  // Extra words in the release's title are fine only if they describe a pack or edition, or are the author's name.
+  // "Red Rising Trilogy" stays; "Dune Messiah" (a different book) goes.
+  const extras = words(p.title).filter((w) => !want.includes(w) && !authorWords.includes(w) && !PACK_WORDS.has(w) && !/^\d+$/.test(w));
+  if (extras.length) return false;
+  if (p.author) {
+    // The release names an author: every word of it must belong to ours ("Brian Herbert" isn't "Frank Herbert").
+    const theirs = words(p.author);
+    return authorWords.length > 0 && theirs.every((w) => authorWords.includes(w));
+  }
+  return true; // no author named, and the title is this book's
+}
+
+const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
+  'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
+
 function format(name) {
   const n = name.toLowerCase();
   if (/\bepub\b/.test(n)) return 'EPUB';
@@ -386,7 +408,7 @@ async function sourcesFor(type, id, title, author, base) {
   const ln = lastName(author);
   let found = await prowlarrSearch((short + ' ' + ln).trim(), type);
   if (!found.length && ln) found = await prowlarrSearch(short, type);
-  const ok = rank(found.filter((r) => titleMatches(title, r.title)), type).slice(0, MAX_SOURCES);
+  const ok = rank(found.filter((r) => sameBook(title, author, r.title)), type).slice(0, MAX_SOURCES);
   const out = await Promise.all(ok.map((x) => toSource(x.rel, type, base)));
   return out.filter(Boolean);
 }

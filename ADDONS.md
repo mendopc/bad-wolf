@@ -45,6 +45,8 @@ Called for your own items, and for every built-in book too, so an addon can work
       { "name": "Torrent", "kind": "magnet", "url": "magnet:?xt=..." }
     ] }
 
+Each source can also carry an optional "detail" line (format, size, seeders…) that is shown under its name.
+
 Kinds: epub (downloaded to the device), html (read online), audio (streamed chapters), magnet or torrent (sent to TorBox).
 
 Return { "sources": [] } when you have nothing. Bad Wolf shows every source as a button, and nothing runs until you tap one.

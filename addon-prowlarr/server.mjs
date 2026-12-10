@@ -61,7 +61,7 @@ async function prowlarrIndexers() {
     // Torrent indexers, and Usenet ones (NZBgeek etc.): TorBox downloads both.
     const list = (Array.isArray(all) ? all : [])
       .filter((i) => i.enable && ['torrent', 'usenet'].includes(i.protocol ?? 'torrent'))
-      .map((i) => ({ id: String(i.id), name: i.name || 'Prowlarr #' + i.id }));
+      .map((i) => ({ id: String(i.id), name: i.name || 'Prowlarr #' + i.id, usenet: i.protocol === 'usenet' }));
     prowlarrIndexerCache = { at: Date.now(), list };
     return list;
   } catch (e) {
@@ -70,8 +70,20 @@ async function prowlarrIndexers() {
   }
 }
 
-async function prowlarrSearch(query, type, indexerId, deadline, withCategories = true) {
+// pages > 1: keep reading while each page comes back full. Usenet indexers like NZBgeek list newest first, so
+// the book you want (Dune) can sit behind 100 newer spin-offs; they answer fast, so a few pages are cheap.
+async function prowlarrSearch(query, type, indexerId, deadline, withCategories = true, pages = 1) {
+  if (pages > 1) {
+    const all = [];
+    for (let p = 0; p < pages; p++) {
+      const got = await prowlarrSearch(query, type, indexerId, deadline, withCategories, -p);
+      all.push(...got);
+      if (got.raw < 100 || Date.now() > deadline - 2000) break;
+    }
+    return all;
+  }
   const u = new URL(PROWLARR_URL + '/api/v1/search');
+  if (pages < 0) u.searchParams.set('offset', String(-pages * 100));
   u.searchParams.set('query', query);
   u.searchParams.set('type', 'search');
   u.searchParams.set('limit', '100');
@@ -80,13 +92,15 @@ async function prowlarrSearch(query, type, indexerId, deadline, withCategories =
   const r = await fetch(u, { headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: left(deadline) });
   if (r.status === 401) throw new Error('Prowlarr rejected the API key');
   // 400 usually means this indexer can't search the book categories: ask again without them (sameBook() still filters).
-  if (r.status === 400 && withCategories) return prowlarrSearch(query, type, indexerId, deadline, false);
+  if (r.status === 400 && withCategories) return prowlarrSearch(query, type, indexerId, deadline, false, pages);
   if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 120).replace(/\s+/g, ' '));
   const list = await r.json();
-  return (Array.isArray(list) ? list : [])
+  const out = (Array.isArray(list) ? list : [])
     .filter((x) => ['torrent', 'usenet'].includes(x.protocol ?? 'torrent'))
     .filter((x) => x.magnetUrl || x.infoHash || x.downloadUrl)
     .map((x) => ({ ...x, source: 'Prowlarr', viaProwlarr: true, usenet: x.protocol === 'usenet' }));
+  out.raw = Array.isArray(list) ? list.length : 0; // how full the page was, before filtering
+  return out;
 }
 
 // ---------- Torznab (Jackett, bitmagnet, Zilean, DMM, a Prowlarr indexer feed...) ----------
@@ -221,7 +235,9 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
     Promise.all(FEEDS.map(feedsOf)),
   ]);
   const jobs = []; // { name, run }
-  for (const ix of prowlarrList) jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: () => prowlarrSearch(query, type, ix.id, deadline) });
+  for (const ix of prowlarrList) {
+    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: () => prowlarrSearch(query, type, ix.id, deadline, true, ix.usenet ? 3 : 1) });
+  }
   FEEDS.forEach((f, i) => {
     for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: () => torznabSearch(part, query, type, deadline) });
   });
@@ -418,7 +434,7 @@ function sameBook(title, author, releaseName) {
   const authorWords = words(author);
   // Extra words in the release's title are fine only if they describe a pack or edition, or are the author's name.
   // "Red Rising Trilogy" stays; "Dune Messiah" (a different book) goes.
-  const extras = words(p.title).filter((w) => !want.includes(w) && !authorWords.includes(w) && !PACK_WORDS.has(w) && !/^\d+$/.test(w));
+  const extras = words(p.title).filter((w) => !want.includes(w) && !authorWords.includes(w) && !PACK_WORDS.has(w) && !/^\d+(st|nd|rd|th)?$/.test(w));
   if (extras.length) return false;
   if (p.author) {
     // The release names an author: every word of it must belong to ours ("Brian Herbert" isn't "Frank Herbert").
@@ -684,7 +700,8 @@ async function streamSources(type, id, title, author, base, write) {
   let count = 0;
   const writes = [];
   const onBatch = (rels) => {
-    const ok = rank(rels.filter((r) => sameBook(title, author, r.title)), type).slice(0, Math.max(0, MAX_SOURCES - count));
+    // Each indexer gets its own MAX_SOURCES: a cap shared by all would be used up by whichever indexers answer first.
+    const ok = rank(rels.filter((r) => sameBook(title, author, r.title)), type).slice(0, MAX_SOURCES);
     if (!ok.length) return;
     count += ok.length;
     writes.push(Promise.all(ok.map((x) => toSource(x.rel, type, base).catch(() => null))).then((l) => {
@@ -721,7 +738,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.5.0',
+  version: '1.5.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

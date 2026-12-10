@@ -825,6 +825,16 @@ class OL {
     return docs.isEmpty ? '' : (docs.first['key'] ?? '').toString();
   }
 
+  /// When an Open Library work was first published, as they write it ("1965", "August 1, 1965"); "" if unknown.
+  static Future<String> firstPublished(String workKey) async {
+    try {
+      final j = jsonDecode(await Net.text('https://openlibrary.org$workKey.json').timeout(const Duration(seconds: 10)));
+      return j is Map ? '${j['first_publish_date'] ?? ''}'.trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   static Future<String> description(String workKey) async {
     final j = jsonDecode(await Net.text('https://openlibrary.org$workKey.json')) as Map<String, dynamic>;
     final d = j['description'];
@@ -944,6 +954,37 @@ class AppleBooks {
   /// Descriptions for Apple books, by their url, so the book page can show one without another lookup.
   static final Map<String, String> about = {};
 
+  /// Release dates for Apple books, by their url. A date in the future means it's a pre-order: not out yet.
+  static final Map<String, DateTime> released = {};
+
+  /// When this Apple book comes out, if that's still in the future (null if it's out, or unknown).
+  static Future<DateTime?> notOutUntil(String url) async {
+    final d = await releaseDate(url);
+    return d != null && d.isAfter(DateTime.now()) ? d : null;
+  }
+
+  /// This Apple book's release date (past or future), looked up once if the catalog didn't include it.
+  static Future<DateTime?> releaseDate(String url) async {
+    if (!url.startsWith('apple:')) return null;
+    var d = released[url];
+    if (d == null) {
+      try {
+        final j = jsonDecode(await Net.text('https://itunes.apple.com/lookup?country=us&id=${Uri.encodeComponent(url.substring(6))}')
+            .timeout(const Duration(seconds: 8)));
+        final r = (j is Map ? j['results'] : null) as List?;
+        if (r != null && r.isNotEmpty && r.first is Map) d = DateTime.tryParse('${r.first['releaseDate'] ?? ''}');
+        if (d != null) released[url] = d;
+      } catch (_) {}
+    }
+    return d;
+  }
+
+  static String niceDate(DateTime d) {
+    const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final l = d.toLocal();
+    return '${m[l.month - 1]} ${l.day}, ${l.year}';
+  }
+
   static int _id(String k) {
     var h = 0x811c9dc5;
     for (final c in k.codeUnits) {
@@ -960,10 +1001,12 @@ class AppleBooks {
       .replaceAll(RegExp(r'\n{3,}'), '\n\n')
       .trim();
 
-  static Ebook? _book(String id, String title, String author, String art, String description) {
+  static Ebook? _book(String id, String title, String author, String art, String description, [String release = '']) {
     if (id.isEmpty || title.isEmpty || art.isEmpty) return null;
     final url = 'apple:$id';
     if (description.isNotEmpty) about[url] = _plain(description);
+    final when = DateTime.tryParse(release);
+    if (when != null) released[url] = when;
     return Ebook(_id(url), title, author, _big(art), url);
   }
 
@@ -977,7 +1020,7 @@ class AppleBooks {
     final j = jsonDecode(await Net.text(u.toString()));
     final list = ((j is Map ? j['results'] : null) ?? []) as List;
     return _unique(list.whereType<Map>().map((x) => _book('${x['trackId'] ?? ''}', '${x['trackName'] ?? ''}', '${x['artistName'] ?? ''}',
-        '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}')));
+        '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}', '${x['releaseDate'] ?? ''}')));
   }
 
   static Future<List<Ebook>> search(String q) => _search({'term': q, 'limit': '40'});
@@ -1001,7 +1044,7 @@ class AppleBooks {
       final art = imgs is List && imgs.isNotEmpty ? l(imgs.last) : '';
       final idAttr = x['id'] is Map ? x['id']['attributes'] : null;
       final id = idAttr is Map ? '${idAttr['im:id'] ?? ''}' : '';
-      return _book(id, l(x['im:name']), l(x['im:artist']), art, l(x['summary']));
+      return _book(id, l(x['im:name']), l(x['im:artist']), art, l(x['summary']), l(x['im:releaseDate']));
     }));
   }
 }

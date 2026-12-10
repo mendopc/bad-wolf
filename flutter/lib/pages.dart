@@ -965,6 +965,8 @@ class _EbookDetailState extends State<EbookDetail> {
   Future<List<Book>>? freeAudio;
   Future<List<Book>>? audioMatches;
   Future<List<AddonSource>>? addonSources;
+  DateTime? notOutUntil; // a pre-order: the book isn't released yet
+  String released = ''; // "Released Mar 9, 2021" or "First published 1965", shown under the title
 
   Ebook get e => widget.book;
   bool get catalog => e.url.startsWith('ol:') || e.url.startsWith('addon:') || e.url.startsWith('apple:');
@@ -972,6 +974,23 @@ class _EbookDetailState extends State<EbookDetail> {
   @override
   void initState() {
     super.initState();
+    if (e.url.startsWith('apple:')) {
+      AppleBooks.releaseDate(e.url).then((d) {
+        if (d == null || !mounted) return;
+        setState(() {
+          if (d.isAfter(DateTime.now())) {
+            notOutUntil = d;
+          } else {
+            released = 'Released ${AppleBooks.niceDate(d)}';
+          }
+        });
+      });
+    } else if (e.url.startsWith('ol:')) {
+      final key = e.url.substring(3);
+      OL.firstPublished(key.startsWith('/') ? key : '/works/$key').then((t) {
+        if (t.isNotEmpty && mounted) setState(() => released = 'First published $t');
+      });
+    }
     if (!e.isLocal && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
       addonSources = Addons.allSources(e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook', (a) => sourceIdFor(a, e), e.title, e.author);
     }
@@ -1073,7 +1092,21 @@ class _EbookDetailState extends State<EbookDetail> {
     return Scaffold(
       appBar: AppBar(),
       body: ListView(padding: const EdgeInsets.all(16), children: [
-        detailHeader(e.cover, e.title, e.author, kind),
+        detailHeader(e.cover, e.title, e.author, released.isEmpty ? kind : '$kind  ·  $released'),
+        if (notOutUntil != null)
+          Center(
+            child: Container(
+              margin: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(color: const Color(0x33FFB020), borderRadius: BorderRadius.circular(20)),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.event, color: Color(0xFFFFB020), size: 16),
+                const SizedBox(width: 6),
+                Text('Not out yet  ·  ${AppleBooks.niceDate(notOutUntil!)}',
+                    style: const TextStyle(color: Color(0xFFFFB020), fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ),
         if (pct > 0) Text('$pct% read', textAlign: TextAlign.center, style: const TextStyle(color: C.accent)),
         const SizedBox(height: 16),
         for (final b in buttons) Padding(padding: const EdgeInsets.only(bottom: 8), child: b),
@@ -1108,7 +1141,7 @@ class _EbookDetailState extends State<EbookDetail> {
               ]);
             },
           ),
-        addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover),
+        addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil),
         if (matches != null && !catalog)
           FutureBuilder<List<TbFile>>(
             future: matches,

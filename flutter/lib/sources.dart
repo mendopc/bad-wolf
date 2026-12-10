@@ -109,15 +109,17 @@ Future<(List<RankedSource>, List<RankedSource>)> rankSources(List<AddonSource> l
 }
 
 /// A section of source cards, quickest first. Hidden when no addon offers sources, or none came back.
-Widget addonSourcesSection(BuildContext context, Future<List<AddonSource>>? future, {required String title, required String author, required String cover}) {
+Widget addonSourcesSection(BuildContext context, Future<List<AddonSource>>? future,
+    {required String title, required String author, required String cover, DateTime? notOutUntil}) {
   if (future == null) return const SizedBox.shrink();
-  return _SourcesSection(future, title, author, cover);
+  return _SourcesSection(future, title, author, cover, notOutUntil);
 }
 
 class _SourcesSection extends StatefulWidget {
   final Future<List<AddonSource>> future;
   final String title, author, cover;
-  const _SourcesSection(this.future, this.title, this.author, this.cover);
+  final DateTime? notOutUntil;
+  const _SourcesSection(this.future, this.title, this.author, this.cover, this.notOutUntil);
   @override
   State<_SourcesSection> createState() => _SourcesSectionState();
 }
@@ -149,16 +151,21 @@ class _SourcesSectionState extends State<_SourcesSection> {
           final good = s.data?.$1 ?? const <RankedSource>[];
           final slow = s.data?.$2 ?? const <RankedSource>[];
           if (good.isEmpty && slow.isEmpty) {
-            return const Padding(
-              padding: EdgeInsets.only(top: 14, bottom: 8),
+            final soon = widget.notOutUntil;
+            return Padding(
+              padding: const EdgeInsets.only(top: 14, bottom: 8),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
+                const Row(children: [
                   Icon(Icons.extension, color: Colors.white, size: 20),
                   SizedBox(width: 8),
                   Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                 ]),
-                SizedBox(height: 8),
-                Text("Your addons didn't find this book. Your indexers don't have a copy right now.", style: TextStyle(color: C.muted)),
+                const SizedBox(height: 8),
+                Text(
+                    soon != null
+                        ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet. Check back after it's released."
+                        : "Your addons didn't find this book. Your indexers don't have a copy right now.",
+                    style: const TextStyle(color: C.muted)),
               ]),
             );
           }

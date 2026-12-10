@@ -762,14 +762,18 @@ async function seriesOf(title, author) {
   if (seriesCache.has(k)) return seriesCache.get(k);
   let name = '';
   try {
-    const u = 'https://openlibrary.org/search.json?fields=title,series&limit=5&title=' + encodeURIComponent(title) + '&author=' + encodeURIComponent(author);
-    const r = await fetch(u, { headers: { 'User-Agent': 'BadWolfAddon/1.6' }, signal: AbortSignal.timeout(5000) });
+    const u = 'https://openlibrary.org/search.json?fields=title,series_name&limit=5&title=' + encodeURIComponent(title) + '&author=' + encodeURIComponent(author);
+    const r = await fetch(u, { headers: { 'User-Agent': 'BadWolfAddon/1.7' }, signal: AbortSignal.timeout(6000) });
+    if (!r.ok) return '';
     const j = await r.json();
     for (const d of j.docs ?? []) {
-      const s = Array.isArray(d.series) ? d.series[0] : d.series;
+      // Open Library's field is series_name; some records only have it in the title: "Wilder - The Renegades #1".
+      const s = (Array.isArray(d.series_name) ? d.series_name[0] : d.series_name) || / - (.+?)\s*#\s*\d+\s*$/.exec(d.title ?? '')?.[1];
       if (s && words(s).length) { name = String(s).replace(/\s*[#(].*$/, '').trim(); break; }
     }
-  } catch (_) {}
+  } catch (_) {
+    return ''; // didn't answer: try again next time
+  }
   seriesCache.set(k, name);
   while (seriesCache.size > 2000) seriesCache.delete(seriesCache.keys().next().value);
   return name;
@@ -811,7 +815,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.0',
+  version: '1.7.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

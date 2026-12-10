@@ -997,23 +997,33 @@ class _EbookDetailState extends State<EbookDetail> {
       about = apple.isNotEmpty
           ? Future.value(apple)
           : work.then<String>((k) async => k.isEmpty ? '' : await OL.description(k)).catchError((_) => '');
-      // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts.
-      bool same(String a) => Meta.similar(a, e.title) || Meta.similar(e.title, a);
+      // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts,
+      // but the author has to match too, or "Twist" by Alice Feeney would turn up Oliver Twist.
+      bool same(String a, String by) {
+        final close = Meta.similar(a, e.title) && Meta.similar(e.title, a);
+        if (!(close || Meta.similar(a, e.title) || Meta.similar(e.title, a))) return false;
+        final mine = Meta.words(e.author).where((w) => w.length > 2).toSet();
+        final theirs = Meta.words(by).where((w) => w.length > 2).toSet();
+        if (mine.isEmpty) return close;
+        if (theirs.isEmpty) return close;
+        return mine.any(theirs.contains);
+      }
       final short = e.title.split(RegExp(r'[:;(]')).first.trim();
       freeCopies = OL
           .gutenbergCopies(e.url.startsWith('ol:') ? e.url.substring(3) : '', e.title, e.author)
           .timeout(const Duration(seconds: 25))
           .catchError((_) => <Ebook>[])
+          .then((l) => l.where((x) => same(x.title, x.author)).toList())
           .then((l) async => l.isNotEmpty
               ? l
               : (await Gutenberg.search('$short ${e.author}'.trim()).timeout(const Duration(seconds: 25)).catchError((_) => <Ebook>[]))
-                  .where((x) => same(x.title))
+                  .where((x) => same(x.title, x.author))
                   .take(3)
                   .toList());
       freeAudio = IA
           .search('$short ${e.author}'.trim())
           .then((l) async => l.isNotEmpty ? l : await IA.search(short))
-          .then((l) => l.where((x) => same(x.title)).take(6).toList())
+          .then((l) => l.where((x) => same(x.title, x.author)).take(6).toList())
           .timeout(const Duration(seconds: 30))
           .catchError((_) => <Book>[]);
     }

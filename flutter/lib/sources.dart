@@ -148,7 +148,20 @@ class _SourcesSectionState extends State<_SourcesSection> {
           }
           final good = s.data?.$1 ?? const <RankedSource>[];
           final slow = s.data?.$2 ?? const <RankedSource>[];
-          if (good.isEmpty && slow.isEmpty) return const SizedBox.shrink();
+          if (good.isEmpty && slow.isEmpty) {
+            return const Padding(
+              padding: EdgeInsets.only(top: 14, bottom: 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Icon(Icons.extension, color: Colors.white, size: 20),
+                  SizedBox(width: 8),
+                  Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                ]),
+                SizedBox(height: 8),
+                Text("Your addons didn't find this book. Your indexers don't have a copy right now.", style: TextStyle(color: C.muted)),
+              ]),
+            );
+          }
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Padding(
               padding: EdgeInsets.only(top: 14, bottom: 8),

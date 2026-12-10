@@ -278,15 +278,50 @@ Future<void> renameDialog(BuildContext context, String title, String author, voi
   }
 }
 
+/// True when a name already looks like a real title and author, not a file name:
+/// no underscores, file extensions, [tags], (retail)/(epub) notes, "Author - Title" dashes or site names.
+bool looksClean(String title, String author) {
+  if (author.trim().isEmpty || title.trim().isEmpty) return false;
+  final t = title.trim();
+  if (t.contains('_') || t.contains('[') || t.contains(']')) return false;
+  if (RegExp(r'\.(epub|pdf|mobi|azw3?|cbz|cbr|txt|fb2)$', caseSensitive: false).hasMatch(t)) return false;
+  if (RegExp(r'\((retail|epub|pdf|mobi|azw3?|kindle|ebook|z-?lib[^)]*|anna[^)]*)\)', caseSensitive: false).hasMatch(t)) return false;
+  if (t.contains(' - ') || RegExp(r'\w\.\w+\.\w').hasMatch(t)) return false; // "Author - Title", "Dots.For.Spaces"
+  return true;
+}
+
+/// Two author names share a surname-sized word ("J.K. Rowling" and "Rowling, J. K." do; Hugh Howey and Tami Hoag don't).
+bool sameAuthor(String a, String b) {
+  final x = Meta.words(a).where((w) => w.length > 2).toSet();
+  final y = Meta.words(b).where((w) => w.length > 2).toSet();
+  return x.isEmpty || y.isEmpty || x.any(y.contains);
+}
+
 // Looks the book up in Open Library and asks before using the cleaner name.
+// quiet (after a download or import): only for names that look like file names, never for one that's already clean.
 Future<Ebook> offerCleanup(BuildContext context, Ebook e, {bool quiet = true}) async {
+  // A PDF or comic cover is just its first page, which is often a blank page or a spine scan: use the real cover when Open Library has one.
+  final weakCover = e.cover.isEmpty || e.url.startsWith('pdf:') || e.url.startsWith('cbz:');
+  final clean = quiet && looksClean(e.title, e.author);
+  if (clean && !weakCover) return e;
   BookMatch? m;
   try {
     m = await Meta.lookup(e.title, author: e.author).timeout(const Duration(seconds: 30));
   } catch (_) {}
   if (!context.mounted) return e;
-  // A PDF or comic cover is just its first page, which is often a blank page or a spine scan: use the real cover when Open Library has one.
-  final weakCover = e.cover.isEmpty || e.url.startsWith('pdf:') || e.url.startsWith('cbz:');
+  // A different author means a different book ("Dust" by Hugh Howey isn't "Dust to Dust" by Tami Hoag).
+  if (m != null && e.author.trim().isNotEmpty && !sameAuthor(e.author, m.author)) m = null;
+  // Clean name, weak cover: take Open Library's cover if it's the same book, but never rename.
+  if (clean) {
+    final mm = m;
+    if (mm != null && mm.cover.isNotEmpty && Meta.similar(mm.title, e.title) && Meta.similar(e.title, mm.title)) {
+      final u = e.copyWith(cover: mm.cover);
+      Store.updateEbook(u);
+      refreshApp();
+      return u;
+    }
+    return e;
+  }
   if (m != null && !Meta.differs(e.title, e.author, m) && weakCover && m.cover.isNotEmpty) {
     final u = e.copyWith(cover: m.cover);
     Store.updateEbook(u);

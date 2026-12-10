@@ -509,8 +509,9 @@ function size(bytes) {
 }
 
 function detail(rel, f) {
+  const pack = rel.packOf ? 'Series pack (' + rel.packOf + ')' : null;
   const health = rel.usenet ? 'Usenet' + (rel.grabs ? ' · ' + rel.grabs + ' grabs' : '') : rel.seeders != null ? rel.seeders + ' seeders' : null;
-  return [f || null, size(rel.size) || null, health, rel.indexer || null, decodeEntities(rel.title)]
+  return [pack, f || null, size(rel.size) || null, health, rel.indexer || null, decodeEntities(rel.title)]
     .filter(Boolean)
     .join('  ·  ');
 }
@@ -714,10 +715,10 @@ async function streamSources(type, id, title, author, base, write) {
   const ln = lastName(author);
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   let count = 0;
+  const sentKeys = new Set(); // across every round, so a copy is never sent twice
   const writes = [];
-  const onBatch = (rels) => {
-    // Each indexer gets its own MAX_SOURCES: a cap shared by all would be used up by whichever indexers answer first.
-    const ok = rank(rels.filter((r) => sameBook(title, author, r.title)), type).slice(0, MAX_SOURCES);
+  const send = (ok) => {
+    ok = ok.filter((x) => !sentKeys.has(keyOf(x.rel)) && sentKeys.add(keyOf(x.rel))).slice(0, MAX_SOURCES);
     if (!ok.length) return;
     count += ok.length;
     writes.push(Promise.all(ok.map((x) => toSource(x.rel, type, base).catch(() => null))).then((l) => {
@@ -725,14 +726,67 @@ async function streamSources(type, id, title, author, base, write) {
       if (s.length) write(s);
     }));
   };
+  // Each indexer gets its own MAX_SOURCES: a cap shared by all would be used up by whichever indexers answer first.
+  const onBatch = (rels) => send(rank(rels.filter((r) => sameBook(title, author, r.title)), type));
   const quiet = (e) => console.error(new Date().toISOString(), 'stream', JSON.stringify(title), e.message);
   const q = (short + ' ' + ln).trim();
+
+  // Alongside: the book's series (from Open Library), to find packs that hold it but don't name it,
+  // like "Rebecca Yarros - Renegades T1-2-3 - Epub" for Wilder (The Renegades #1).
+  const packs = seriesOf(short, author).then(async (series) => {
+    if (!series || !ln) return;
+    const onPack = (rels) => {
+      const ok = rels.filter((r) => samePack(series, author, r.title) && !sameBook(title, author, r.title));
+      for (const r of ok) r.packOf = series;
+      send(rank(ok, type));
+    };
+    const pq = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + ln).trim();
+    await searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet);
+  }).catch(quiet);
+
   await searchAll(q, type, deadline, onBatch).catch(quiet);
   // Nothing matched: ask again in any category (some indexers file books under "Other"), then the title alone.
-  // Copies already sent aren't sent twice.
   if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true).catch(quiet);
   if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch).catch(quiet);
+  await packs;
   await Promise.all(writes);
+}
+
+// ---------- series packs ----------
+
+const seriesCache = new Map(); // "title|author" -> series name or ''
+
+// The book's series name from Open Library ("The Renegades" for Wilder), or '' if it isn't in one.
+async function seriesOf(title, author) {
+  const k = (title + '|' + author).toLowerCase();
+  if (seriesCache.has(k)) return seriesCache.get(k);
+  let name = '';
+  try {
+    const u = 'https://openlibrary.org/search.json?fields=title,series&limit=5&title=' + encodeURIComponent(title) + '&author=' + encodeURIComponent(author);
+    const r = await fetch(u, { headers: { 'User-Agent': 'BadWolfAddon/1.6' }, signal: AbortSignal.timeout(5000) });
+    const j = await r.json();
+    for (const d of j.docs ?? []) {
+      const s = Array.isArray(d.series) ? d.series[0] : d.series;
+      if (s && words(s).length) { name = String(s).replace(/\s*[#(].*$/, '').trim(); break; }
+    }
+  } catch (_) {}
+  seriesCache.set(k, name);
+  while (seriesCache.size > 2000) seriesCache.delete(seriesCache.keys().next().value);
+  return name;
+}
+
+// A pack of this series by this author: the series name and the author's last name are both in it, and it
+// says it's more than one book ("T1-2-3", "1-3", "Books 1-6", "Collection", "Box Set", "Series").
+// Other book titles in its name are fine ("Renegades: Wilder, Nova, Rebel").
+function samePack(series, author, releaseName) {
+  const got = new Set(words(releaseName));
+  const want = words(series);
+  if (!want.length || !want.every((w) => got.has(w) || got.has(w + 's') || (w.endsWith('s') && got.has(w.slice(0, -1))))) return false;
+  const ln = words(lastName(author));
+  if (!ln.length || !ln.every((w) => got.has(w))) return false;
+  const name = releaseName ?? '';
+  return /\b(t|books?|vol(ume)?s?|tomes?|#)?\s*\d+\s*(-|to|&|,)\s*(t)?\d+/i.test(name) ||
+    /\b(collection|box(ed)?\s*set|complete|series|saga|trilogy|omnibus|bundle|pack)\b/i.test(name);
 }
 
 async function searchItems(type, q) {
@@ -757,7 +811,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.6.0',
+  version: '1.7.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

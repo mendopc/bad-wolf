@@ -1,4 +1,5 @@
-// Bad Wolf addon that searches your own Prowlarr and hands the results to the app as
+// Bad Wolf addon that searches your own Prowlarr and any Torznab feeds (Jackett, bitmagnet,
+// Zilean, a Prowlarr indexer's own feed...) and hands the results to the app as
 // magnet / torrent sources. The app sends them to TorBox and downloads the finished
 // EPUB/PDF to the phone, so nothing is stored on this server.
 //
@@ -17,6 +18,11 @@ const PORT = Number(env('PORT', '7171'));
 const PROWLARR_URL = env('PROWLARR_URL', 'http://prowlarr:9696').replace(/\/+$/, '');
 const PROWLARR_API_KEY = env('PROWLARR_API_KEY');
 const ADDON_TOKEN = env('ADDON_TOKEN');
+// Torznab feeds, separated by spaces, commas or semicolons. Each is the feed link with its key, e.g.
+//   http://localhost:9117/api/v2.0/indexers/all/results/torznab/?apikey=KEY   (Jackett, every indexer)
+//   http://localhost:3333/torznab/                                            (bitmagnet)
+// "/api" is added when the link doesn't end with it, like Sonarr and Radarr do.
+const TORZNAB_URLS = env('TORZNAB_URLS');
 const INDEXER_IDS = env('INDEXER_IDS'); // optional, e.g. "3,7". Empty = every enabled indexer.
 // 0 by default: a torrent with no seeders can still be instant if TorBox already has it cached.
 // The app hides slow ones itself once it knows what TorBox has.
@@ -28,7 +34,9 @@ const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '30000'));
 // Newznab categories: 7000 Books (7020 EBook), 3030 Audio/Audiobook.
 const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030] };
 
-if (!PROWLARR_API_KEY) fail('PROWLARR_API_KEY is not set. Copy it from Prowlarr, Settings, General.');
+const FEEDS = TORZNAB_URLS.split(/[\s,;]+/).filter(Boolean).map(parseFeed);
+
+if (!PROWLARR_API_KEY && !FEEDS.length) fail('Nothing to search. Set PROWLARR_API_KEY (Prowlarr, Settings, General) or TORZNAB_URLS (a Jackett or other Torznab feed link).');
 if (ADDON_TOKEN.length < 16) fail('ADDON_TOKEN must be at least 16 characters. Make one with: node -e "console.log(require(\'crypto\').randomBytes(18).toString(\'base64url\'))"');
 
 function fail(msg) {
@@ -52,24 +60,153 @@ async function prowlarrSearch(query, type) {
   return (Array.isArray(list) ? list : [])
     .filter((x) => (x.protocol ?? 'torrent') === 'torrent')
     .filter((x) => x.magnetUrl || x.infoHash || x.downloadUrl)
-    .filter((x) => (x.seeders ?? MIN_SEEDERS) >= MIN_SEEDERS);
+    .map((x) => ({ ...x, source: 'Prowlarr', viaProwlarr: true }));
 }
 
-// Prowlarr's downloadUrl sometimes redirects to a magnet and sometimes serves a .torrent file.
-// Turn every release into something the phone can use without ever seeing the Prowlarr key.
+// ---------- Torznab (Jackett, bitmagnet, Zilean, DMM, a Prowlarr indexer feed...) ----------
+
+function parseFeed(raw) {
+  let u;
+  try { u = new URL(raw); } catch (_) { fail('TORZNAB_URLS: not a link: ' + raw.replace(/apikey=[^&]*/i, 'apikey=…')); }
+  if (!/\/api\/?$/.test(u.pathname)) u.pathname = u.pathname.replace(/\/+$/, '') + '/api';
+  return { url: u, name: feedName(u) };
+}
+
+// A short name for log lines and source buttons. Never includes the key.
+function feedName(u) {
+  const jackett = /\/indexers\/([^/]+)\/results\/torznab/i.exec(u.pathname);
+  if (jackett) return jackett[1] === 'all' ? 'Jackett' : 'Jackett · ' + jackett[1];
+  if (u.port === '9696') return 'Prowlarr feed';
+  if (/bitmagnet/i.test(u.hostname) || u.port === '3333') return 'bitmagnet';
+  if (/zilean/i.test(u.hostname) || u.port === '8181') return 'Zilean';
+  return u.host;
+}
+
+function xmlText(s) {
+  return decodeEntities((s ?? '').replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, '$1').trim());
+}
+
+function xmlAttrs(s) {
+  const out = {};
+  for (const m of (s ?? '').matchAll(/([\w:-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) out[m[1].toLowerCase()] = decodeEntities(m[3] ?? m[4] ?? '');
+  return out;
+}
+
+function xmlTag(block, tag) {
+  const m = new RegExp('<' + tag + '\\b[^>]*>([\\s\\S]*?)</' + tag + '>', 'i').exec(block);
+  return m ? xmlText(m[1]) : '';
+}
+
+// One <item> of a Torznab feed, in the same shape Prowlarr's API uses, so the rest of the file doesn't care.
+function torznabItem(block, feed) {
+  const attr = {};
+  for (const m of block.matchAll(/<(?:torznab|newznab):attr\b([^>]*?)\/?>/gi)) {
+    const a = xmlAttrs(m[1]);
+    if (a.name) attr[a.name.toLowerCase()] = a.value ?? '';
+  }
+  const enc = xmlAttrs(/<enclosure\b([^>]*?)\/?>/i.exec(block)?.[1]);
+  if (/nzb/i.test(enc.type ?? '')) return null; // Usenet, not a torrent
+  const link = xmlTag(block, 'link');
+  const guid = xmlTag(block, 'guid');
+  const candidates = [attr.magneturl, enc.url, link, guid];
+  const magnetUrl = candidates.find((x) => x?.startsWith('magnet:')) ?? '';
+  const downloadUrl = candidates.slice(1).find((x) => /^https?:/i.test(x ?? '')) ?? '';
+  const num = (x) => (x === undefined || x === '' || isNaN(Number(x)) ? null : Number(x));
+  let infoHash = (attr.infohash ?? '').toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(infoHash)) infoHash = hashFromMagnet(magnetUrl);
+  const indexer = xmlTag(block, 'jackettindexer') || xmlTag(block, 'prowlarrindexer') || xmlTag(block, 'indexer');
+  return {
+    title: xmlTag(block, 'title'),
+    guid: guid || infoHash || downloadUrl,
+    magnetUrl,
+    downloadUrl,
+    infoHash,
+    seeders: num(attr.seeders),
+    size: num(attr.size) ?? num(xmlTag(block, 'size')) ?? num(enc.length),
+    indexer: indexer && indexer !== feed.name ? indexer : '',
+    source: feed.name,
+  };
+}
+
+const TORZNAB_ERRORS = { 100: 'wrong API key', 101: 'account suspended', 102: 'no permission', 900: 'server error' };
+
+async function torznabSearch(feed, query, type, withCategories = true) {
+  const u = new URL(feed.url);
+  u.searchParams.set('t', 'search');
+  u.searchParams.set('q', query);
+  u.searchParams.set('limit', '100');
+  u.searchParams.set('extended', '1');
+  if (withCategories) u.searchParams.set('cat', (CATEGORIES[type] ?? CATEGORIES.ebook).join(','));
+  const r = await fetch(u, { headers: { 'User-Agent': 'BadWolfAddon/1.3', Accept: 'application/rss+xml, application/xml, text/xml' }, signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
+  if (r.status === 401 || r.status === 403) throw new Error(feed.name + ' rejected the API key');
+  if (!r.ok) throw new Error(feed.name + ' HTTP ' + r.status);
+  const xml = await r.text();
+  const err = /<error\b([^>]*)\/?>/i.exec(xml);
+  if (err) {
+    const a = xmlAttrs(err[1]);
+    const code = Number(a.code);
+    // Some feeds don't know the book categories (error 201/203): ask again without them, sameBook() still filters.
+    if (withCategories && !TORZNAB_ERRORS[code]) return torznabSearch(feed, query, type, false);
+    throw new Error(feed.name + ': ' + (TORZNAB_ERRORS[code] ?? a.description ?? 'error ' + a.code));
+  }
+  if (!/<rss\b|<channel\b/i.test(xml)) throw new Error(feed.name + " didn't answer with a Torznab feed");
+  return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)]
+    .map((m) => torznabItem(m[1], feed))
+    .filter((x) => x && x.title && (x.magnetUrl || x.infoHash || x.downloadUrl));
+}
+
+// ---------- every backend at once ----------
+
+const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map((f) => f.name)];
+
+// Asks Prowlarr and every Torznab feed together. One that's down or slow doesn't hide the others;
+// only when all of them fail does the error reach the app (as "nothing found").
+async function searchAll(query, type) {
+  const names = backends();
+  const jobs = [];
+  if (PROWLARR_API_KEY) jobs.push(prowlarrSearch(query, type));
+  for (const f of FEEDS) jobs.push(torznabSearch(f, query, type));
+  const done = await Promise.allSettled(jobs);
+  const failed = done.filter((d) => d.status === 'rejected');
+  done.forEach((d, i) => {
+    if (d.status !== 'rejected') return;
+    const why = d.reason?.message ?? String(d.reason);
+    // "fetch failed" alone doesn't say which one; name it unless the message already does.
+    console.error(new Date().toISOString(), 'search', JSON.stringify(query), why.startsWith(names[i]) ? why : names[i] + ': ' + why);
+  });
+  if (failed.length === done.length) throw failed[0].reason;
+  // The same release from two backends (Jackett and Prowlarr often share indexers): keep the one with more seeders.
+  const best = new Map();
+  for (const rel of done.flatMap((d) => (d.status === 'fulfilled' ? d.value : []))) {
+    if ((rel.seeders ?? MIN_SEEDERS) < MIN_SEEDERS) continue;
+    const k = rel.infoHash?.toLowerCase() || (rel.title ?? '').toLowerCase() + '|' + (rel.size ?? '');
+    const had = best.get(k);
+    if (!had || (rel.seeders ?? -1) > (had.seeders ?? -1)) best.set(k, rel);
+  }
+  return [...best.values()];
+}
+
+// A download link (Prowlarr's or a Torznab feed's) sometimes redirects to a magnet and sometimes serves
+// a .torrent file. Turn every release into something the phone can use without ever seeing a key.
 async function resolve(rel) {
   if (rel.magnetUrl?.startsWith('magnet:')) return { kind: 'magnet', url: rel.magnetUrl, hash: (rel.infoHash || hashFromMagnet(rel.magnetUrl)).toLowerCase() };
   if (rel.infoHash) return { kind: 'magnet', url: magnetFromHash(rel.infoHash, rel.title), hash: rel.infoHash.toLowerCase() };
-  const link = rel.magnetUrl || rel.downloadUrl;
+  let link = rel.magnetUrl || rel.downloadUrl;
   try {
-    const r = await fetch(link, { redirect: 'manual', headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: AbortSignal.timeout(15000) });
-    const loc = r.headers.get('location') ?? '';
-    if (loc.startsWith('magnet:')) return { kind: 'magnet', url: loc, hash: hashFromMagnet(loc) };
-    if (r.ok) {
-      const bytes = Buffer.from(await r.arrayBuffer());
-      if (bytes.length > 0 && bytes[0] === 0x64 /* 'd', a bencoded .torrent */) {
-        return { kind: 'torrent', bytes, hash: hashFromTorrent(bytes) };
+    for (let hop = 0; hop < 4 && /^https?:/i.test(link ?? ''); hop++) {
+      // The Prowlarr key only ever goes to Prowlarr. Torznab feeds put their key in the link itself.
+      const toProwlarr = rel.viaProwlarr && new URL(link).origin === new URL(PROWLARR_URL).origin;
+      const r = await fetch(link, { redirect: 'manual', headers: toProwlarr ? { 'X-Api-Key': PROWLARR_API_KEY } : {}, signal: AbortSignal.timeout(15000) });
+      const loc = r.headers.get('location') ?? '';
+      if (loc.startsWith('magnet:')) return { kind: 'magnet', url: loc, hash: hashFromMagnet(loc) };
+      if (r.status >= 300 && r.status < 400 && loc) { link = new URL(loc, link).href; continue; }
+      if (r.ok) {
+        const bytes = Buffer.from(await r.arrayBuffer());
+        if (bytes.length > 0 && bytes[0] === 0x64 /* 'd', a bencoded .torrent */) {
+          return { kind: 'torrent', bytes, hash: hashFromTorrent(bytes) };
+        }
       }
+      break;
     }
   } catch (_) {}
   return null;
@@ -266,9 +403,11 @@ function detail(rel, f) {
 
 function decodeEntities(t) {
   return (t ?? '')
-    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&amp;/g, '&'); // last, so "&amp;lt;" stays "&lt;"
 }
 
 // "Red Rising (Red Rising, 1) by Pierce Brown EPUB" -> { title: 'Red Rising', author: 'Pierce Brown' }
@@ -378,7 +517,7 @@ async function toSource(rel, type, base) {
   const got = await resolve(rel);
   if (!got) return null;
   const out = {
-    name: 'Prowlarr' + (rel.indexer ? ' · ' + rel.indexer : ''),
+    name: (rel.source || 'Prowlarr') + (rel.indexer ? ' · ' + rel.indexer : ''),
     kind: got.kind,
     detail: detail(rel, f),
     infoHash: got.hash || '',
@@ -406,8 +545,8 @@ async function sourcesFor(type, id, title, author, base) {
   if (!title) return [];
   const short = shortTitle(title);
   const ln = lastName(author);
-  let found = await prowlarrSearch((short + ' ' + ln).trim(), type);
-  if (!found.length && ln) found = await prowlarrSearch(short, type);
+  let found = await searchAll((short + ' ' + ln).trim(), type);
+  if (!found.length && ln) found = await searchAll(short, type);
   const ok = rank(found.filter((r) => sameBook(title, author, r.title)), type).slice(0, MAX_SOURCES);
   const out = await Promise.all(ok.map((x) => toSource(x.rel, type, base)));
   return out.filter(Boolean);
@@ -415,7 +554,7 @@ async function sourcesFor(type, id, title, author, base) {
 
 async function searchItems(type, q) {
   if (!q.trim()) return [];
-  const found = rank(await prowlarrSearch(q.trim(), type), type).slice(0, 60);
+  const found = rank(await searchAll(q.trim(), type), type).slice(0, 60);
   const items = found.map(({ rel, f }) => {
     const p = parseRelease(rel.title);
     return {
@@ -433,9 +572,10 @@ async function searchItems(type, q) {
 
 const manifest = {
   id: 'local.badwolf.prowlarr',
-  name: 'Prowlarr',
-  version: '1.2.0',
-  description: 'Searches your Prowlarr indexers. Results go to TorBox, then to this phone.',
+  // Same id as before, so phones that installed the Prowlarr-only version keep working.
+  name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
+  version: '1.3.0',
+  description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
   sources: true,
@@ -497,6 +637,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log('Bad Wolf Prowlarr addon on port ' + PORT);
+  console.log('Bad Wolf addon on port ' + PORT + ', searching: ' + backends().join(', '));
   console.log('Install link: http://<this-computer>:' + PORT + '/<ADDON_TOKEN>/manifest.json');
 });

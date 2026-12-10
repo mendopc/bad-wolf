@@ -53,10 +53,25 @@ try {
     Step 3 'Writing addon settings...'
     $envFile = Join-Path $here 'settings.cmd'
     $token = $null
+    $torznab = ''
     if (Test-Path $envFile) {
         $m = Select-String -Path $envFile -Pattern '^set ADDON_TOKEN=(.+)$'
         if ($m) { $token = $m.Matches[0].Groups[1].Value.Trim() }
+        # Keep Torznab feeds added by hand. In a .cmd file % is written %%.
+        $m = Select-String -Path $envFile -Pattern '^set "?TORZNAB_URLS=([^"]*)"?$'
+        if ($m) { $torznab = $m.Matches[0].Groups[1].Value.Trim().Replace('%%', '%') }
     }
+    # Jackett installed too? Search all of its indexers as a Torznab feed.
+    $jackettCfg = "$env:ProgramData\Jackett\ServerConfig.json"
+    if (-not $torznab -and (Test-Path $jackettCfg)) {
+        $j = Get-Content $jackettCfg -Raw | ConvertFrom-Json
+        if ($j.APIKey) {
+            $port = if ($j.Port) { $j.Port } else { 9117 }
+            $torznab = "http://localhost:$port/api/v2.0/indexers/all/results/torznab/?apikey=$($j.APIKey)"
+            Write-Host '  Found Jackett: its indexers will be searched too'
+        }
+    }
+    if ($torznab) { Write-Host '  Torznab feeds: on' }
     if (-not $token) {
         $bytes = New-Object byte[] 24
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -70,6 +85,7 @@ set ADDON_TOKEN=$token
 set PORT=7171
 set MIN_SEEDERS=0
 set INDEXER_IDS=
+set "TORZNAB_URLS=$($torznab.Replace('%', '%%'))"
 "@ | Set-Content -Encoding ASCII $envFile
     @"
 @echo off

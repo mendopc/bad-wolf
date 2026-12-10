@@ -40,9 +40,10 @@ const readerJs = r'''
     for (var i = 0; i < marks.length; i++) { if (marks[i][0] <= page) l = marks[i][1]; else break; }
     return l;
   }
+  // Whole pixels only, so a page never lands a sliver off and shows the edge of the next one.
   function setX(x, anim) {
-    bw.style.transition = anim ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none';
-    bw.style.transform = 'translateX(' + x + 'px)';
+    bw.style.transition = anim ? 'transform .18s cubic-bezier(.2,.8,.2,1)' : 'none';
+    bw.style.transform = 'translate3d(' + Math.round(x) + 'px,0,0)';
   }
   function pw() { return Math.floor(window.innerWidth); }
   function layout() {
@@ -64,8 +65,8 @@ const readerJs = r'''
   function css(size) {
     var c = cur, m = c.margin;
     gap = m * 2;
-    st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;background:' + c.bg + '!important;color:' + c.fg + '!important;}'
-      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - gap) + 'px;padding:24px 0 32px 0;margin:0 ' + m + 'px;column-width:' + (pw() - gap) + 'px;column-gap:' + gap + 'px;column-fill:auto;font-size:' + size + 'px;line-height:' + (c.lh || 1.6) + ';font-family:' + (c.fam || 'Georgia,serif') + ';transition:transform .25s ease;}'
+    st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;touch-action:none!important;overscroll-behavior:none!important;background:' + c.bg + '!important;color:' + c.fg + '!important;}'
+      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - gap) + 'px;padding:24px 0 32px 0;margin:0 ' + m + 'px;column-width:' + (pw() - gap) + 'px;column-gap:' + gap + 'px;column-fill:auto;font-size:' + size + 'px;line-height:' + (c.lh || 1.6) + ';font-family:' + (c.fam || 'Georgia,serif') + ';transition:transform .18s ease;will-change:transform;}'
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
       + '#bw p{text-align:justify;}'
@@ -115,8 +116,15 @@ const readerJs = r'''
     var dx = e.changedTouches[0].clientX - sx;
     var v = dx / Math.max(1, Date.now() - t0);
     var w = pw();
-    if (dx < -w * 0.2 || v < -0.4) page += 1;
-    else if (dx > w * 0.2 || v > 0.4) page -= 1;
+    if (dx < -w * 0.2 || v < -0.3) page += 1;
+    else if (dx > w * 0.2 || v > 0.3) page -= 1;
+    show();
+  }, {passive: true});
+  // If the phone interrupts a swipe (back gesture, notification…), settle on the nearest page instead of stopping halfway.
+  document.addEventListener('touchcancel', function() {
+    if (!dragging) return;
+    dragging = false;
+    moved = true;
     show();
   }, {passive: true});
   // Tap the right side for the next page, the left side to go back, the top or middle for the menu.
@@ -125,7 +133,9 @@ const readerJs = r'''
     e.stopPropagation();
     if (moved) { moved = false; return; }
     var x = e.clientX / window.innerWidth, y = e.clientY / window.innerHeight;
-    BW.tap(y < 0.18 ? 'menu' : x < 0.35 ? 'prev' : x > 0.65 ? 'next' : 'menu');
+    var zone = y < 0.18 ? 'menu' : x < 0.35 ? 'prev' : x > 0.65 ? 'next' : 'menu';
+    if (!window.bwMenu && zone != 'menu') { page += zone == 'next' ? 1 : -1; show(); return; }
+    BW.tap(zone);
   }, true);
 })();
 

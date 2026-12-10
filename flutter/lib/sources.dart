@@ -26,7 +26,7 @@ String sourceIdFor(Addon a, Ebook e) {
     if (i > 0 && rest.substring(0, i) == a.id) return rest.substring(i + 1);
     return e.url;
   }
-  if (e.url.startsWith('ia:') || e.url.startsWith('ol:')) return e.url;
+  if (e.url.startsWith('ia:') || e.url.startsWith('ol:') || e.url.startsWith('apple:')) return e.url;
   return 'pg:${e.id}';
 }
 

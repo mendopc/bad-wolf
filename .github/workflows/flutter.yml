@@ -80,6 +80,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" $P || true
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P || true
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" $P || true
+          # iOS asks before an app can reach devices on your Wi-Fi (like the addon on your PC).
+          plutil -insert NSLocalNetworkUsageDescription -string "Bad Wolf connects to addons running on your own computer, like the Prowlarr addon." $P || true
       - name: Build unsigned iPhone app
         working-directory: flutter
         run: |

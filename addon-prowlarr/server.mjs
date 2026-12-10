@@ -400,6 +400,7 @@ function words(s) {
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
+    .replace(/['’]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
     .filter((w) => w && !STOP.has(w));
@@ -426,32 +427,38 @@ function titleMatches(title, releaseName) {
   return hits >= Math.max(1, Math.floor(t.length * 0.75));
 }
 
-// Is this release the same book? The title has to match, and so does the author, unless the release
-// doesn't name one and its title is exactly the book's title. Stops "Twist" from matching "Oliver Twist".
-// Release names put the author first ("Frank Herbert - Dune") or last ("The Lesser Dead - Christopher Buehlman"):
-// try both readings.
+// Is this release the same book? Word order doesn't matter, because release names come in every shape:
+// "Frank Herbert - Dune", "The Lesser Dead - Christopher Buehlman", "Rowling, J.K. - Harry Potter 01 - ...",
+// "Harry.Potter.and.the.Sorcerers.Stone.JK.Rowling.EPUB". Every word of the book's title has to be there, and
+// every other word has to be the author, a format, a year, a series tag or an edition word. Anything else
+// means a different book: "Dune Messiah", "Brian Herbert", "Oliver Twist", "Dune.2021.1080p.BluRay".
 function sameBook(title, author, releaseName) {
-  return sameBookAs(title, author, releaseName, false) || sameBookAs(title, author, releaseName, true);
+  const want = words(shortTitle(title));
+  if (!want.length) return false;
+  const cleaned = (releaseName ?? '')
+    // narrators: "(Read by Rebecca Soler)", "narrated by X - ..."
+    .replace(/[([][^)\]]*\b(read|narrated|performed)\s+by\b[^)\]]*[)\]]/gi, ' ')
+    .replace(/\b(read|narrated|performed)\s+by\s+[^-[\]()]+/gi, ' ')
+    // series tags and years in brackets: "[Dune 01]", "(The Empyrean Book 1)", "(ACOTAR 1)", "(2024)"
+    .replace(/[([][^)\]]*\d[^)\]]*[)\]]/g, ' ');
+  const got = words(cleaned);
+  const has = new Set(got);
+  const near = (set, w) => set.has(w) || set.has(w + 's') || (w.endsWith('s') && set.has(w.slice(0, -1)));
+  if (!want.every((w) => near(has, w))) return false;
+  const titleWords = new Set(words(title)); // subtitle words are fine too ("... A Novel")
+  const a = words(author);
+  const initials = a.filter((w) => w.length === 1).join('');
+  const authorWords = new Set([...a, initials].filter(Boolean));
+  const extras = got.filter((w) => !near(titleWords, w) && !near(authorWords, w) && !BOOK_NOISE.has(w) && !PACK_WORDS.has(w) &&
+    !/^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit)?$/.test(w));
+  return extras.length === 0;
 }
 
-function sameBookAs(title, author, releaseName, swapped) {
-  if (!titleMatches(title, releaseName)) return false;
-  const q = parseRelease(releaseName);
-  if (swapped && !q.author) return false;
-  const p = swapped ? { title: q.author, author: q.title } : q;
-  const want = words(shortTitle(title));
-  const authorWords = words(author);
-  // Extra words in the release's title are fine only if they describe a pack or edition, or are the author's name.
-  // "Red Rising Trilogy" stays; "Dune Messiah" (a different book) goes.
-  const extras = words(p.title).filter((w) => !want.includes(w) && !authorWords.includes(w) && !PACK_WORDS.has(w) && !/^\d+(st|nd|rd|th)?$/.test(w));
-  if (extras.length) return false;
-  if (p.author) {
-    // The release names an author: every word of it must belong to ours ("Brian Herbert" isn't "Frank Herbert").
-    const theirs = words(p.author);
-    return authorWords.length > 0 && theirs.every((w) => authorWords.includes(w));
-  }
-  return true; // no author named, and the title is this book's
-}
+// Words in release names that say nothing about which book it is.
+const BOOK_NOISE = new Set(['epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 'fb2', 'djvu', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a', 'aac',
+  'flac', 'ogg', 'opus', 'kbps', 'kbs', 'vbr', 'retail', 'ebook', 'ebooks', 'audiobook', 'audiobooks', 'audio', 'en', 'eng', 'english',
+  'us', 'uk', 'abridged', 'unabridged', 'web', 'scan', 'ocr', 'hq', 'repack', 'proper', 'revised', 'expanded', 'updated', 'reissue',
+  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats']);
 
 const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
   'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'audiobook', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
@@ -750,7 +757,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.5.2',
+  version: '1.6.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

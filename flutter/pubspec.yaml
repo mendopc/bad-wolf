@@ -24,5 +24,18 @@ dependencies:
   wakelock_plus: ^1.2.8
   share_plus: ^10.1.4
 
+dev_dependencies:
+  flutter_launcher_icons: ^0.14.1
+
 flutter:
   uses-material-design: true
+
+# App icon: the build runs `dart run flutter_launcher_icons` to make every size from these.
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/icon.png"
+  remove_alpha_ios: true
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon/icon_fg.png"
+  min_sdk_android: 21

@@ -10,6 +10,7 @@ import 'importer.dart';
 import 'player.dart';
 import 'reader.dart';
 import 'screens.dart';
+import 'sources.dart';
 import 'ui.dart';
 
 // ---------- Search ----------
@@ -684,7 +685,7 @@ class _AddonSettingsState extends State<AddonSettings> {
     try {
       final a = await Addons.install(url);
       link.clear();
-      if (mounted) toast(context, 'Installed ${a.name}. Its rows are on Home now.');
+      if (mounted) toast(context, a.catalogs.isEmpty ? 'Installed ${a.name}.' : 'Installed ${a.name}. Its rows are on Home now.');
       _changed();
     } catch (x) {
       if (mounted) toast(context, x.toString().replaceFirst('Exception: ', ''));
@@ -726,6 +727,12 @@ class _AddonSettingsState extends State<AddonSettings> {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
                 child: const Text('Search', style: TextStyle(color: Colors.white, fontSize: 12)),
+              ),
+            if (a.sources)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
+                child: const Text('Sources', style: TextStyle(color: Colors.white, fontSize: 12)),
               ),
           ]),
           Row(children: [
@@ -780,7 +787,7 @@ class _AddonSettingsState extends State<AddonSettings> {
       _head('Installed', list.isEmpty ? 'Nothing yet.' : 'Turn addons on or off, and move them to change the order of their rows on Home.'),
       for (var i = 0; i < list.length; i++) _card(list[i], i, list.length),
       const SizedBox(height: 8),
-      const Text('Addons add catalogs and search results. Opening a book from an addon shows where you can read or listen to it, the same as any other book.',
+      const Text('Addons add catalogs, search results and sources. Addons with sources list extra copies on every book\'s page; nothing downloads until you tap one.',
           style: TextStyle(color: C.muted, fontSize: 13)),
     ]);
   }
@@ -945,6 +952,7 @@ class _EbookDetailState extends State<EbookDetail> {
   Future<List<Ebook>>? freeCopies;
   Future<List<Book>>? freeAudio;
   Future<List<Book>>? audioMatches;
+  Future<List<AddonSource>>? addonSources;
 
   Ebook get e => widget.book;
   bool get catalog => e.url.startsWith('ol:') || e.url.startsWith('addon:');
@@ -952,6 +960,9 @@ class _EbookDetailState extends State<EbookDetail> {
   @override
   void initState() {
     super.initState();
+    if (!e.isLocal && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
+      addonSources = Addons.allSources(e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook', (a) => sourceIdFor(a, e), e.title, e.author);
+    }
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
       matches = TorBox.files(Store.apiKey).then((fs) =>
           fs.where((f) => !isAudio(f.name) && (TorBox.matches(e.title, f.name) || TorBox.matches(e.title, f.downloadName))).toList());
@@ -1070,6 +1081,7 @@ class _EbookDetailState extends State<EbookDetail> {
               ]);
             },
           ),
+        addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover),
         if (matches != null && !catalog)
           FutureBuilder<List<TbFile>>(
             future: matches,
@@ -1219,6 +1231,7 @@ class AudioDetail extends StatefulWidget {
 
 class _AudioDetailState extends State<AudioDetail> {
   late Future<List<Chapter>> chapters;
+  Future<List<AddonSource>>? addonSources;
 
   Book get b => widget.book;
 
@@ -1226,6 +1239,9 @@ class _AudioDetailState extends State<AudioDetail> {
   void initState() {
     super.initState();
     chapters = _load();
+    if (!b.id.startsWith('tbx:') && !b.id.startsWith('addon:') && Addons.enabled().any((a) => a.sources)) {
+      addonSources = Addons.allSources('audiobook', (_) => 'lv:${b.id}', b.title, b.author);
+    }
   }
 
   Future<List<Chapter>> _load() {
@@ -1249,6 +1265,7 @@ class _AudioDetailState extends State<AudioDetail> {
             detailHeader(b.cover, b.title, b.author, b.id.startsWith('tbx:') ? 'Audiobook  ·  in your TorBox' : 'Audiobook  ·  LibriVox / Internet Archive'),
             const SizedBox(height: 16),
             if (s.hasError) Text("Couldn't load chapters: ${s.error}", style: const TextStyle(color: C.red)),
+            addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover),
             if (!s.hasData && !s.hasError) const Center(child: CircularProgressIndicator()),
             if (chs.isNotEmpty) ...[
               PillButton(pr != null ? 'Resume chapter ${pr.chapter + 1}' : 'Play', primary: true, onTap: () {

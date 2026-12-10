@@ -393,8 +393,8 @@ class AddonCatalog {
 class Addon {
   final String url, id, name, description, version;
   final List<AddonCatalog> catalogs;
-  final bool search, on;
-  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on);
+  final bool search, sources, on;
+  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on, {this.sources = false});
   String get base => url.substring(0, url.lastIndexOf('/') + 1);
 }
 
@@ -419,7 +419,8 @@ class Addons {
     }
     final id = j['id'].toString();
     return Addon(url, id, (j['name'] ?? id).toString(), (j['description'] ?? '').toString(), (j['version'] ?? '').toString(), cats,
-        j['search'] == true, on);
+        j['search'] == true, on,
+        sources: j['sources'] == true);
   }
 
   static List<Addon> all() {
@@ -450,7 +451,7 @@ class Addons {
     }
     if (j['id'] == null) throw Exception("That link isn't a Bad Wolf addon (its manifest has no id)");
     final a = _parse(url, j, true);
-    if (a.catalogs.isEmpty && !a.search) throw Exception('That addon has no catalogs to show');
+    if (a.catalogs.isEmpty && !a.search && !a.sources) throw Exception('That addon has no catalogs, search or sources');
     final l = _saved().where((o) => o['url'] != url && (o['manifest'] as Map?)?['id'] != a.id).toList()
       ..add({'url': url, 'manifest': j, 'on': true});
     _save(l);
@@ -487,6 +488,10 @@ class Addons {
     return 1700000000 + h % 300000000;
   }
 
+  // The type ("ebook" or "audiobook") each addon item came with, keyed by its url, so its page can ask for the right sources.
+  static final Map<String, String> _types = {};
+  static String typeOf(Ebook e) => _types[e.url] ?? 'ebook';
+
   static List<(String, Ebook)> _items(Addon a, String body) {
     final j = jsonDecode(body);
     final list = (j is Map ? (j['items'] ?? j['metas'] ?? []) : j) as List;
@@ -495,6 +500,7 @@ class Addons {
       if (o is! Map || o['id'] == null) continue;
       final id = o['id'].toString();
       final type = (o['type'] ?? 'ebook').toString();
+      _types['addon:${a.id}:$id'] = type == 'audiobook' ? 'audiobook' : 'ebook';
       out.add((
         type,
         Ebook(_num('${a.id}:$id'), (o['title'] ?? o['name'] ?? '').toString(), (o['author'] ?? '').toString(),
@@ -516,6 +522,48 @@ class Addons {
     }
     return out;
   }
+
+  /// Asks one addon where this book can be read or heard. `id` is the addon's own id for its items,
+  /// or pg:<n>, ia:<id>, lv:<id>, ol:<key> for built-in books.
+  static Future<List<AddonSource>> sources(Addon a, String type, String id, String title, String author) async {
+    final u = Uri.parse('${a.base}sources/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}.json')
+        .replace(queryParameters: {'title': title, 'author': author});
+    final j = jsonDecode(await Net.text(u.toString()));
+    final out = <AddonSource>[];
+    for (final o in ((j is Map ? j['sources'] : null) ?? []) as List) {
+      if (o is! Map) continue;
+      final kind = (o['kind'] ?? 'epub').toString();
+      final chs = <Chapter>[];
+      final ca = o['chapters'];
+      if (ca is List) {
+        for (var k = 0; k < ca.length; k++) {
+          final c = ca[k];
+          if (c is Map && c['url'] != null) chs.add(Chapter((c['title'] ?? 'Part ${k + 1}').toString(), c['url'].toString()));
+        }
+      }
+      final url = (o['url'] ?? '').toString();
+      if (url.isEmpty && chs.isEmpty) continue;
+      out.add(AddonSource(a, (o['name'] ?? a.name).toString(), kind, url, (o['detail'] ?? '').toString(), chs));
+    }
+    return out;
+  }
+
+  /// Every enabled addon that offers sources, asked at once. One slow or broken addon doesn't hide the others.
+  static Future<List<AddonSource>> allSources(String type, String Function(Addon) idFor, String title, String author) async {
+    final list = enabled().where((a) => a.sources).toList();
+    final got = await Future.wait(list.map((a) => sources(a, type, idFor(a), title, author)
+        .timeout(const Duration(seconds: 60))
+        .catchError((_) => <AddonSource>[])));
+    return got.expand((l) => l).toList();
+  }
+}
+
+class AddonSource {
+  final Addon addon;
+  final String name, kind, url, detail;
+  final List<Chapter> chapters;
+  const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters);
+  bool get toTorBox => kind == 'magnet' || kind == 'torrent';
 }
 
 // ---------- network ----------
@@ -945,26 +993,48 @@ class TorBox {
     return fs.map((f) => Chapter(f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), fileUrl(key, kind, downloadId, f.fileId))).toList();
   }
 
-  static Future<void> addMagnet(String key, String magnet) async {
+  /// Returns the TorBox torrent id when TorBox gives one.
+  static Future<int?> addMagnet(String key, String magnet) async {
     final req = http.MultipartRequest('POST', Uri.parse('$base/torrents/createtorrent'))
       ..headers['Authorization'] = 'Bearer $key'
       ..fields['magnet'] = magnet;
-    await _send(req);
+    return _send(req);
   }
 
-  static Future<void> addTorrentFile(String key, List<int> bytes, String name) async {
+  static Future<int?> addTorrentFile(String key, List<int> bytes, String name) async {
     final req = http.MultipartRequest('POST', Uri.parse('$base/torrents/createtorrent'))
       ..headers['Authorization'] = 'Bearer $key'
       ..fields['name'] = name
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: '$name.torrent'));
-    await _send(req);
+    return _send(req);
   }
 
-  static Future<void> _send(http.MultipartRequest req) async {
+  static Future<int?> _send(http.MultipartRequest req) async {
     final r = await http.Response.fromStream(await req.send());
     final j = jsonDecode(r.body) as Map<String, dynamic>;
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox refused the link').toString());
     _raw = null;
+    final d = j['data'];
+    final id = d is Map ? (d['torrent_id'] ?? d['id']) : null;
+    return id is num ? id.toInt() : int.tryParse('${id ?? ''}');
+  }
+
+  /// One torrent in the user's TorBox: how far along it is, and its files once it's done.
+  static Future<(bool ready, double progress, String name, List<TbFile> files)> torrent(String key, int id) async {
+    final j = jsonDecode(await Net.text('$base/torrents/mylist?bypass_cache=true&id=$id', auth: key)) as Map<String, dynamic>;
+    if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox error').toString());
+    var d = j['data'];
+    if (d is List) d = d.isEmpty ? null : d.first;
+    if (d is! Map) throw Exception('That torrent is not in your TorBox');
+    final name = Meta.decode((d['name'] ?? '').toString());
+    final ready = d['download_finished'] == true || d['download_present'] == true;
+    final files = <TbFile>[];
+    for (final f in ((d['files'] ?? []) as List)) {
+      if (f is! Map) continue;
+      final short = (f['short_name'] ?? '').toString();
+      files.add(TbFile('torrents', id, name, (f['id'] as num).toInt(), short.isNotEmpty ? short : (f['name'] ?? '').toString().split('/').last));
+    }
+    return (ready, ((d['progress'] ?? 0) as num).toDouble(), name, files);
   }
 
   static bool matches(String title, String name) {

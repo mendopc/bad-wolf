@@ -22,7 +22,8 @@ const INDEXER_IDS = env('INDEXER_IDS'); // optional, e.g. "3,7". Empty = every e
 // The app hides slow ones itself once it knows what TorBox has.
 const MIN_SEEDERS = Number(env('MIN_SEEDERS', '0'));
 const MAX_SOURCES = Number(env('MAX_SOURCES', '15'));
-const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '45000'));
+// Slow indexers don't hold the app up for long; whatever answered by then is returned.
+const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '30000'));
 
 // Newznab categories: 7000 Books (7020 EBook), 3030 Audio/Audiobook.
 const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030] };
@@ -333,7 +334,7 @@ async function coverFor(title, author, type = 'ebook') {
 }
 
 // Look covers up a few at a time, and never hold a search back for more than a few seconds.
-async function withCovers(items, budgetMs = 6000) {
+async function withCovers(items, budgetMs = 3000) {
   const deadline = Date.now() + budgetMs;
   let next = 0;
   const worker = async () => {

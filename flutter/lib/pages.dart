@@ -1003,7 +1003,12 @@ class _EbookDetailState extends State<EbookDetail> {
   Future<List<Ebook>>? freeCopies;
   Future<List<Book>>? freeAudio;
   Future<List<Book>>? audioMatches;
-  Future<List<AddonSource>>? addonSources;
+  SourceFeed? addonSources;
+  // What's been found so far (null = still looking), filled in as each lookup finishes.
+  List<Ebook>? _free;
+  List<Book>? _freeAudio;
+  List<TbFile>? _mine;
+  List<Book>? _mineAudio;
   DateTime? notOutUntil; // a pre-order: the book isn't released yet
   String released = ''; // "Released Mar 9, 2021" or "First published 1965", shown under the title
 
@@ -1031,7 +1036,7 @@ class _EbookDetailState extends State<EbookDetail> {
       });
     }
     if (!e.isLocal && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
-      addonSources = Addons.allSources(e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook', (a) => sourceIdFor(a, e), e.title, e.author);
+      addonSources = SourceFeed(Addons.sourceJobs(e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook', (a) => sourceIdFor(a, e), e.title, e.author));
     }
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
       matches = TorBox.files(Store.apiKey).then((fs) =>
@@ -1084,6 +1089,19 @@ class _EbookDetailState extends State<EbookDetail> {
           .then((l) => l.where((x) => same(x.title, x.author)).take(6).toList())
           .timeout(const Duration(seconds: 30))
           .catchError((_) => <Book>[]);
+      void fill<T>(Future<List<T>>? f, void Function(List<T>) set) {
+        if (f == null) {
+          set(<T>[]);
+          return;
+        }
+        f.catchError((_) => <T>[]).then((l) {
+          if (mounted) setState(() => set(l));
+        });
+      }
+      fill<Ebook>(freeCopies, (l) => _free = l);
+      fill<Book>(freeAudio, (l) => _freeAudio = l);
+      fill<TbFile>(matches, (l) => _mine = l);
+      fill<Book>(audioMatches, (l) => _mineAudio = l);
     }
   }
 
@@ -1159,27 +1177,14 @@ class _EbookDetailState extends State<EbookDetail> {
                     child: Text(s.data!.split('\n').first, maxLines: 8, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
                   ),
           ),
-        if (catalog)
-          FutureBuilder<List<Object>>(
-            future: Future.wait<Object>([
-              freeCopies ?? Future.value(<Ebook>[]),
-              freeAudio ?? Future.value(<Book>[]),
-              matches ?? Future.value(<TbFile>[]),
-              audioMatches ?? Future.value(<Book>[]),
-            ]),
-            builder: (_, s) {
-              if (!s.hasData) {
-                return const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12), child: Text('Looking for copies you can read or listen to…', style: TextStyle(color: C.muted)));
-              }
-              final ebooks = _ebookOptions(s.data![0] as List<Ebook>, s.data![2] as List<TbFile>);
-              final audio = _audioOptions(s.data![1] as List<Book>, s.data![3] as List<Book>);
-              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                _optionSection('Ebook', Icons.menu_book, ebooks, 'No free ebook found. You can import your own copy from Library, + Add books.'),
-                _optionSection('Audiobook', Icons.headphones, audio, 'No free audiobook found.'),
-              ]);
-            },
-          ),
+        if (catalog) ...[
+          // Each kind of copy shows the moment it's found: your own TorBox copies don't wait for the free libraries.
+          _optionSection('Ebook', Icons.menu_book, _ebookOptions(_free ?? const [], _mine ?? const []),
+              'No free ebook found. You can import your own copy from Library, + Add books.',
+              pending: _free == null || _mine == null),
+          _optionSection('Audiobook', Icons.headphones, _audioOptions(_freeAudio ?? const [], _mineAudio ?? const []), 'No free audiobook found.',
+              pending: _freeAudio == null || _mineAudio == null),
+        ],
         addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil),
         if (matches != null && !catalog)
           FutureBuilder<List<TbFile>>(
@@ -1260,7 +1265,7 @@ class _EbookDetailState extends State<EbookDetail> {
     return out.map((x) => x.$2).toList();
   }
 
-  Widget _optionSection(String title, IconData icon, List<_Opt> opts, String none) {
+  Widget _optionSection(String title, IconData icon, List<_Opt> opts, String none, {bool pending = false}) {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
         padding: const EdgeInsets.only(top: 14, bottom: 8),
@@ -1270,11 +1275,13 @@ class _EbookDetailState extends State<EbookDetail> {
           Text(title, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         ]),
       ),
-      if (opts.isEmpty) Text(none, style: const TextStyle(color: C.muted)),
+      if (opts.isEmpty) Text(pending ? 'Looking for copies…' : none, style: const TextStyle(color: C.muted)),
       if (opts.isNotEmpty) _optionCard(opts.first, best: true),
       if (opts.length > 1)
         const Padding(padding: EdgeInsets.only(top: 10, bottom: 6), child: Text('Other versions', style: TextStyle(color: C.muted, fontSize: 13))),
       for (final o in opts.skip(1).take(5)) _optionCard(o),
+      if (pending && opts.isNotEmpty)
+        const Padding(padding: EdgeInsets.only(top: 2), child: Text('Still looking for more…', style: TextStyle(color: C.muted, fontSize: 12))),
     ]);
   }
 
@@ -1330,7 +1337,7 @@ class AudioDetail extends StatefulWidget {
 
 class _AudioDetailState extends State<AudioDetail> {
   late Future<List<Chapter>> chapters;
-  Future<List<AddonSource>>? addonSources;
+  SourceFeed? addonSources;
 
   Book get b => widget.book;
 
@@ -1339,7 +1346,7 @@ class _AudioDetailState extends State<AudioDetail> {
     super.initState();
     chapters = _load();
     if (!b.id.startsWith('tbx:') && !b.id.startsWith('addon:') && Addons.enabled().any((a) => a.sources)) {
-      addonSources = Addons.allSources('audiobook', (_) => 'lv:${b.id}', b.title, b.author);
+      addonSources = SourceFeed(Addons.sourceJobs('audiobook', (_) => 'lv:${b.id}', b.title, b.author));
     }
   }
 

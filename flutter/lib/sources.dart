@@ -72,17 +72,7 @@ String _guessFormat(String t) {
 
 /// Sorts sources by how soon they'll be readable: already in your TorBox, then cached in TorBox,
 /// then direct files, then torrents by seeders and format. Slow torrents go in the second list.
-Future<(List<RankedSource>, List<RankedSource>)> rankSources(List<AddonSource> list) async {
-  final key = Store.apiKey;
-  final hashes = list.where((s) => s.toTorBox && s.infoHash.isNotEmpty).map((s) => s.infoHash).toSet();
-  var cached = <String>{};
-  var owned = <String, int>{};
-  if (key.isNotEmpty && hashes.isNotEmpty) {
-    final c = TorBox.cached(key, hashes).timeout(const Duration(seconds: 15)).catchError((_) => <String>{});
-    final o = TorBox.ownedReady(key).timeout(const Duration(seconds: 15)).catchError((_) => <String, int>{});
-    cached = await c;
-    owned = await o;
-  }
+(List<RankedSource>, List<RankedSource>) rankWith(List<AddonSource> list, Set<String> cached, Map<String, int> owned) {
   final good = <RankedSource>[], slow = <RankedSource>[];
   final seen = <String>{};
   for (final s in list) {
@@ -108,37 +98,83 @@ Future<(List<RankedSource>, List<RankedSource>)> rankSources(List<AddonSource> l
   return (good, slow);
 }
 
+/// Copies from every addon, filled in as each addon answers instead of waiting for the slowest one.
+/// Each time copies arrive they're re-sorted; TorBox's "already have it" check runs for just the new ones.
+class SourceFeed extends ChangeNotifier {
+  final _all = <AddonSource>[];
+  final _cached = <String>{};
+  final _checked = <String>{};
+  var _owned = <String, int>{};
+  int pending;
+  List<RankedSource> good = const [], slow = const [];
+
+  SourceFeed(List<Future<List<AddonSource>>> jobs) : pending = jobs.length {
+    final key = Store.apiKey;
+    if (key.isNotEmpty) {
+      TorBox.ownedReady(key).timeout(const Duration(seconds: 15)).then((o) {
+        _owned = o;
+        _rerank();
+      }).catchError((_) {});
+    }
+    for (final j in jobs) {
+      j.then((l) {
+        _all.addAll(l);
+        _rerank();
+        _checkCached(l);
+      }).catchError((_) {}).whenComplete(() {
+        pending--;
+        notifyListeners();
+      });
+    }
+  }
+
+  void _checkCached(List<AddonSource> l) {
+    final key = Store.apiKey;
+    final hashes = l.where((s) => s.toTorBox && s.infoHash.isNotEmpty && _checked.add(s.infoHash)).map((s) => s.infoHash).toSet();
+    if (key.isEmpty || hashes.isEmpty) return;
+    TorBox.cached(key, hashes).timeout(const Duration(seconds: 15)).then((c) {
+      if (c.isEmpty) return;
+      _cached.addAll(c);
+      _rerank();
+    }).catchError((_) {});
+  }
+
+  void _rerank() {
+    final r = rankWith(_all, _cached, _owned);
+    good = r.$1;
+    slow = r.$2;
+    notifyListeners();
+  }
+}
+
 /// A section of source cards, quickest first. Hidden when no addon offers sources, or none came back.
-Widget addonSourcesSection(BuildContext context, Future<List<AddonSource>>? future,
+Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
     {required String title, required String author, required String cover, DateTime? notOutUntil}) {
-  if (future == null) return const SizedBox.shrink();
-  return _SourcesSection(future, title, author, cover, notOutUntil);
+  if (feed == null) return const SizedBox.shrink();
+  return _SourcesSection(feed, title, author, cover, notOutUntil);
 }
 
 class _SourcesSection extends StatefulWidget {
-  final Future<List<AddonSource>> future;
+  final SourceFeed feed;
   final String title, author, cover;
   final DateTime? notOutUntil;
-  const _SourcesSection(this.future, this.title, this.author, this.cover, this.notOutUntil);
+  const _SourcesSection(this.feed, this.title, this.author, this.cover, this.notOutUntil);
   @override
   State<_SourcesSection> createState() => _SourcesSectionState();
 }
 
 class _SourcesSectionState extends State<_SourcesSection> {
-  late final Future<(List<RankedSource>, List<RankedSource>)> ranked;
   bool showSlow = false;
 
   @override
-  void initState() {
-    super.initState();
-    ranked = widget.future.then(rankSources);
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<(List<RankedSource>, List<RankedSource>)>(
-        future: ranked,
-        builder: (context, s) {
-          if (s.connectionState != ConnectionState.done) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.feed,
+        builder: (context, _) {
+          final f = widget.feed;
+          final good = f.good;
+          final slow = f.slow;
+          final waiting = f.pending > 0;
+          if (good.isEmpty && slow.isEmpty && waiting) {
             return const Padding(
               padding: EdgeInsets.symmetric(vertical: 12),
               child: Row(children: [
@@ -148,8 +184,6 @@ class _SourcesSectionState extends State<_SourcesSection> {
               ]),
             );
           }
-          final good = s.data?.$1 ?? const <RankedSource>[];
-          final slow = s.data?.$2 ?? const <RankedSource>[];
           if (good.isEmpty && slow.isEmpty) {
             final soon = widget.notOutUntil;
             return Padding(
@@ -178,7 +212,7 @@ class _SourcesSectionState extends State<_SourcesSection> {
                 Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
               ]),
             ),
-            if (good.isEmpty)
+            if (good.isEmpty && !waiting)
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),
                 child: Text('Only slow copies were found (few seeders). They may take a long time or never finish.', style: TextStyle(color: C.muted)),
@@ -191,6 +225,18 @@ class _SourcesSectionState extends State<_SourcesSection> {
                     style: const TextStyle(color: C.muted)),
               ),
             if (showSlow) for (final r in slow) _sourceCard(context, r, widget.title, widget.author, widget.cover),
+            if (waiting)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(children: [
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text('Still asking ${f.pending} addon${f.pending == 1 ? '' : 's'}, more copies may show up…',
+                        style: const TextStyle(color: C.muted, fontSize: 13)),
+                  ),
+                ]),
+              ),
           ]);
         },
       );

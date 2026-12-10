@@ -588,14 +588,11 @@ class Addons {
     return out;
   }
 
-  /// Every enabled addon that offers sources, asked at once. One slow or broken addon doesn't hide the others.
-  static Future<List<AddonSource>> allSources(String type, String Function(Addon) idFor, String title, String author) async {
-    final list = enabled().where((a) => a.sources).toList();
-    final got = await Future.wait(list.map((a) => sources(a, type, idFor(a), title, author)
-        .timeout(const Duration(seconds: 60))
-        .catchError((_) => <AddonSource>[])));
-    return got.expand((l) => l).toList();
-  }
+  /// One request per addon with sources, so each addon's copies can be shown the moment it answers.
+  static List<Future<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author) => [
+        for (final a in enabled().where((a) => a.sources))
+          sources(a, type, idFor(a), title, author).timeout(const Duration(seconds: 60)).catchError((_) => <AddonSource>[]),
+      ];
 }
 
 class AddonSource {

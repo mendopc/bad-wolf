@@ -238,7 +238,8 @@ function detail(rel, f) {
 
 // ---------- covers ----------
 // Release names carry no pictures, so look the book up by title and author.
-// Google Books first (fast and reliable), Open Library as a backup. Results are kept for a day.
+// Apple Books search first (free, no key, fast), then Google Books and Open Library as backups.
+// Found covers are kept for a day; misses only for 10 minutes, so a service that was down gets another try.
 
 function decodeEntities(t) {
   return (t ?? '')
@@ -271,13 +272,35 @@ function parseRelease(name) {
 const covers = new Map(); // "title|author" -> { url, at }
 const COVER_TTL = 24 * 3600 * 1000;
 
-async function coverFor(title, author) {
+async function coverFor(title, author, type = 'ebook') {
   if (!title) return '';
-  const k = (title + '|' + author).toLowerCase();
+  const k = (type + '|' + title + '|' + author).toLowerCase();
   const hit = covers.get(k);
-  if (hit && Date.now() - hit.at < COVER_TTL) return hit.url;
+  if (hit && Date.now() - hit.at < (hit.url ? COVER_TTL : 10 * 60 * 1000)) return hit.url;
   let url = '';
   try {
+    const media = type === 'audiobook' ? 'audiobook' : 'ebook';
+    const term = (title + ' ' + (author || '')).trim();
+    const r = await fetch('https://itunes.apple.com/search?limit=5&media=' + media + '&entity=' + media + '&term=' + encodeURIComponent(term), { signal: AbortSignal.timeout(4000) });
+    if (r.ok) {
+      const j = await r.json();
+      // Closest title wins: every word we want, and as few extra words as possible
+      // ("Red Rising" beats "Pierce Brown's Red Rising: Sons of Ares").
+      const want = words(title);
+      let best = null, bestScore = -1;
+      for (const x of j.results ?? []) {
+        const have = words(x.trackName || x.collectionName);
+        const hits = want.filter((w) => have.includes(w)).length;
+        if (!want.length || hits < Math.ceil(want.length * 0.6)) continue;
+        const score = hits / want.length - 0.04 * (have.length - hits);
+        if (score > bestScore) { best = x; bestScore = score; }
+      }
+      if (!best && !author) best = (j.results ?? [])[0];
+      const art = best?.artworkUrl100 || best?.artworkUrl60;
+      if (art) url = art.replace(/\/\d+x\d+bb\./, '/400x600bb.');
+    }
+  } catch (_) {}
+  if (!url) try {
     const q = author ? 'intitle:' + title + ' inauthor:' + lastName(author) : title;
     const r = await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=5&printType=books&q=' + encodeURIComponent(q), { signal: AbortSignal.timeout(4000) });
     if (r.ok) {
@@ -316,7 +339,7 @@ async function withCovers(items, budgetMs = 6000) {
   const worker = async () => {
     while (next < items.length && Date.now() < deadline) {
       const it = items[next++];
-      it.cover = await coverFor(it._t, it._a);
+      it.cover = await coverFor(it._t, it._a, it.type);
     }
   };
   await Promise.race([Promise.all(Array.from({ length: 6 }, worker)), new Promise((r) => setTimeout(r, budgetMs))]);

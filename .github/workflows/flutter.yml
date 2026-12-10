@@ -35,6 +35,8 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
           sed -i 's#android:label="bad_wolf"#android:label="Bad Wolf"#' $M
+          # Addons on your own computer (like the Prowlarr addon) are plain http on the home network.
+          grep -q 'usesCleartextTraffic' $M || sed -i 's#<application#<application android:usesCleartextTraffic="true"#' $M
           # Some plugins still build against old Android versions; build them all against 36.
           B=android/build.gradle.kts
           printf '%s\n' 'subprojects {' '    tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }' '    if (name != "app") {' '        afterEvaluate {' '            extensions.findByName("android")?.let { ext ->' '                try { ext.javaClass.getMethod("compileSdkVersion", Int::class.javaPrimitiveType).invoke(ext, 36) } catch (e: Exception) { }' '            }' '        }' '    }' '}' > /tmp/force.kts
@@ -74,6 +76,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" $P
           /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" $P || true
           /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" $P || true
+          # Allow plain http so addons running on your own computer work (the Prowlarr addon).
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" $P || true
       - name: Build unsigned iPhone app
         working-directory: flutter
         run: |

@@ -231,9 +231,97 @@ function size(bytes) {
 }
 
 function detail(rel, f) {
-  return [f || null, size(rel.size) || null, rel.seeders != null ? rel.seeders + ' seeders' : null, rel.indexer || null, rel.title]
+  return [f || null, size(rel.size) || null, rel.seeders != null ? rel.seeders + ' seeders' : null, rel.indexer || null, decodeEntities(rel.title)]
     .filter(Boolean)
     .join('  ·  ');
+}
+
+// ---------- covers ----------
+// Release names carry no pictures, so look the book up by title and author.
+// Google Books first (fast and reliable), Open Library as a backup. Results are kept for a day.
+
+function decodeEntities(t) {
+  return (t ?? '')
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+// "Red Rising (Red Rising, 1) by Pierce Brown EPUB" -> { title: 'Red Rising', author: 'Pierce Brown' }
+function parseRelease(name) {
+  let t = decodeEntities(name).replace(/[._]+/g, ' ');
+  t = t.replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ');
+  t = t.replace(/\((?:[^()]*\b(?:epub|pdf|mobi|azw3?|kfx|m4b|mp3|retail|ebook)\b[^()]*)\)/gi, ' ');
+  t = t.replace(/\b(epub|pdf|mobi|azw3?|kfx|cbz|cbr|m4b|mp3|retail|ebook|e-book|unabridged|audiobook)\b.*$/i, '');
+  t = t.replace(/-[A-Za-z0-9]+$/, '').replace(/\s+/g, ' ').trim();
+  let title = t, author = '';
+  const by = /^(.*?)\s+by\s+(.+)$/i.exec(t);
+  if (by) { title = by[1]; author = by[2]; }
+  else {
+    const dash = /^(.+?)\s+-\s+(.+)$/.exec(t); // "Author - Title" or "Title - Author"
+    if (dash) { title = dash[2]; author = dash[1]; }
+  }
+  title = title.replace(/\([^)]*\)/g, '');
+  if (author) title = title.replace(/[:;].*$/, ''); // subtitles; without an author keep it all for the search
+  title = title.replace(/[:;]/g, ' ').replace(/\s+/g, ' ').trim();
+  author = author.replace(/\([^)]*\)/g, '').trim();
+  return { title, author };
+}
+
+const covers = new Map(); // "title|author" -> { url, at }
+const COVER_TTL = 24 * 3600 * 1000;
+
+async function coverFor(title, author) {
+  if (!title) return '';
+  const k = (title + '|' + author).toLowerCase();
+  const hit = covers.get(k);
+  if (hit && Date.now() - hit.at < COVER_TTL) return hit.url;
+  let url = '';
+  try {
+    const q = author ? 'intitle:' + title + ' inauthor:' + lastName(author) : title;
+    const r = await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=5&printType=books&q=' + encodeURIComponent(q), { signal: AbortSignal.timeout(4000) });
+    if (r.ok) {
+      const j = await r.json();
+      for (const it of j.items ?? []) {
+        const img = it.volumeInfo?.imageLinks;
+        const u = img?.thumbnail || img?.smallThumbnail;
+        if (u) { url = u.replace(/^http:/, 'https:').replace('&edge=curl', ''); break; }
+      }
+    }
+  } catch (_) {}
+  if (!url) {
+    try {
+      const u = new URL('https://openlibrary.org/search.json');
+      u.searchParams.set('title', title);
+      if (author) u.searchParams.set('author', author);
+      u.searchParams.set('limit', '3');
+      u.searchParams.set('fields', 'cover_i');
+      const r = await fetch(u, { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'BadWolfAddon/1.1' } });
+      if (r.ok) {
+        const j = await r.json();
+        const id = (j.docs ?? []).find((d) => d.cover_i)?.cover_i;
+        if (id) url = 'https://covers.openlibrary.org/b/id/' + id + '-M.jpg';
+      }
+    } catch (_) {}
+  }
+  covers.set(k, { url, at: Date.now() });
+  while (covers.size > 5000) covers.delete(covers.keys().next().value);
+  return url;
+}
+
+// Look covers up a few at a time, and never hold a search back for more than a few seconds.
+async function withCovers(items, budgetMs = 6000) {
+  const deadline = Date.now() + budgetMs;
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && Date.now() < deadline) {
+      const it = items[next++];
+      it.cover = await coverFor(it._t, it._a);
+    }
+  };
+  await Promise.race([Promise.all(Array.from({ length: 6 }, worker)), new Promise((r) => setTimeout(r, budgetMs))]);
+  for (const it of items) { delete it._t; delete it._a; }
+  return items;
 }
 
 // ---------- building responses ----------
@@ -282,19 +370,25 @@ async function sourcesFor(type, id, title, author, base) {
 async function searchItems(type, q) {
   if (!q.trim()) return [];
   const found = rank(await prowlarrSearch(q.trim(), type), type).slice(0, 60);
-  return found.map(({ rel, f }) => ({
-    id: 'r_' + remember(rel, type),
-    type,
-    title: rel.title,
-    author: [f, size(rel.size), rel.seeders != null ? rel.seeders + ' seeders' : ''].filter(Boolean).join(' · '),
-    cover: '',
-  }));
+  const items = found.map(({ rel, f }) => {
+    const p = parseRelease(rel.title);
+    return {
+      id: 'r_' + remember(rel, type),
+      type,
+      title: decodeEntities(rel.title),
+      author: [f, size(rel.size), rel.seeders != null ? rel.seeders + ' seeders' : ''].filter(Boolean).join(' · '),
+      cover: '',
+      _t: p.title,
+      _a: p.author,
+    };
+  });
+  return withCovers(items);
 }
 
 const manifest = {
   id: 'local.badwolf.prowlarr',
   name: 'Prowlarr',
-  version: '1.1.0',
+  version: '1.2.0',
   description: 'Searches your Prowlarr indexers. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

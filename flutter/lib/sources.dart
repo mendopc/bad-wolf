@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -37,66 +38,200 @@ String _sourceNote(AddonSource s) => switch (s.kind) {
       _ => s.kind,
     };
 
-/// A section of source cards. Hidden when no addon offers sources, or none came back.
-Widget addonSourcesSection(BuildContext context, Future<List<AddonSource>>? future, {required String title, required String author, required String cover}) {
-  if (future == null) return const SizedBox.shrink();
-  return FutureBuilder<List<AddonSource>>(
-    future: future,
-    builder: (context, s) {
-      final list = s.data ?? const <AddonSource>[];
-      if (s.connectionState != ConnectionState.done) {
-        return const Padding(
-          padding: EdgeInsets.symmetric(vertical: 12),
-          child: Row(children: [
-            SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-            SizedBox(width: 10),
-            Expanded(child: Text('Asking your addons…', style: TextStyle(color: C.muted))),
-          ]),
-        );
-      }
-      if (list.isEmpty) return const SizedBox.shrink();
-      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const Padding(
-          padding: EdgeInsets.only(top: 14, bottom: 8),
-          child: Row(children: [
-            Icon(Icons.extension, color: Colors.white, size: 20),
-            SizedBox(width: 8),
-            Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-          ]),
-        ),
-        for (final src in list) _sourceCard(context, src, title, author, cover),
-      ]);
-    },
-  );
+// ---------- ranking: most likely to be on the phone soonest, first ----------
+
+enum Speed { instant, owned, fast, ok, slow }
+
+class RankedSource {
+  final AddonSource src;
+  final Speed speed;
+  final double score;
+  final int? ownedId; // already finished in the user's TorBox
+  const RankedSource(this.src, this.speed, this.score, {this.ownedId});
 }
 
-Widget _sourceCard(BuildContext context, AddonSource s, String title, String author, String cover) => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: C.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: C.stroke)),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => useSource(context, s, title: title, author: author, cover: cover),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-            child: Row(children: [
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                  if (s.detail.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(s.detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                  ],
-                  Text(_sourceNote(s), style: const TextStyle(color: C.muted, fontSize: 12)),
-                ]),
+/// Below this many seeders a torrent that TorBox doesn't already have is usually slow or never finishes.
+const minSeeders = 3;
+
+double _formatPenalty(AddonSource s) {
+  final f = s.format.isNotEmpty ? s.format : _guessFormat('${s.detail} ${s.name}');
+  if (f == 'Kindle') return 40.0; // Bad Wolf can't open these yet
+  if ((s.size ?? 0) > 150e6 && f != 'M4B' && f != 'MP3') return 20.0; // packs
+  return switch (f) { 'EPUB' || 'M4B' => 0.0, 'PDF' || 'MP3' => 6.0, 'Comic' => 18.0, _ => 12.0 };
+}
+
+String _guessFormat(String t) {
+  final n = t.toLowerCase();
+  if (RegExp(r'\bepub\b').hasMatch(n)) return 'EPUB';
+  if (RegExp(r'\bpdf\b').hasMatch(n)) return 'PDF';
+  if (RegExp(r'\b(azw3?|mobi|kfx)\b').hasMatch(n)) return 'Kindle';
+  if (RegExp(r'\bm4b\b').hasMatch(n)) return 'M4B';
+  if (RegExp(r'\bmp3\b').hasMatch(n)) return 'MP3';
+  return '';
+}
+
+/// Sorts sources by how soon they'll be readable: already in your TorBox, then cached in TorBox,
+/// then direct files, then torrents by seeders and format. Slow torrents go in the second list.
+Future<(List<RankedSource>, List<RankedSource>)> rankSources(List<AddonSource> list) async {
+  final key = Store.apiKey;
+  final hashes = list.where((s) => s.toTorBox && s.infoHash.isNotEmpty).map((s) => s.infoHash).toSet();
+  var cached = <String>{};
+  var owned = <String, int>{};
+  if (key.isNotEmpty && hashes.isNotEmpty) {
+    final c = TorBox.cached(key, hashes).timeout(const Duration(seconds: 15)).catchError((_) => <String>{});
+    final o = TorBox.ownedReady(key).timeout(const Duration(seconds: 15)).catchError((_) => <String, int>{});
+    cached = await c;
+    owned = await o;
+  }
+  final good = <RankedSource>[], slow = <RankedSource>[];
+  final seen = <String>{};
+  for (final s in list) {
+    // The same torrent from two indexers: keep the first (they're identical once in TorBox).
+    if (s.infoHash.isNotEmpty && !seen.add(s.infoHash)) continue;
+    final pen = _formatPenalty(s);
+    if (!s.toTorBox) {
+      good.add(RankedSource(s, Speed.instant, 100 - pen));
+    } else if (owned.containsKey(s.infoHash)) {
+      good.add(RankedSource(s, Speed.owned, 120 - pen, ownedId: owned[s.infoHash]));
+    } else if (cached.contains(s.infoHash)) {
+      good.add(RankedSource(s, Speed.instant, 100 - pen));
+    } else {
+      final seeds = s.seeders;
+      final score = s.score ?? ((math.log(math.min(seeds ?? 0, 30) + 1) / math.ln2) * 10 - pen);
+      final speed = seeds == null ? Speed.ok : seeds >= 15 ? Speed.fast : seeds >= minSeeders ? Speed.ok : Speed.slow;
+      (speed == Speed.slow ? slow : good).add(RankedSource(s, speed, score));
+    }
+  }
+  int by(RankedSource a, RankedSource b) => b.score.compareTo(a.score);
+  good.sort(by);
+  slow.sort(by);
+  return (good, slow);
+}
+
+/// A section of source cards, quickest first. Hidden when no addon offers sources, or none came back.
+Widget addonSourcesSection(BuildContext context, Future<List<AddonSource>>? future, {required String title, required String author, required String cover}) {
+  if (future == null) return const SizedBox.shrink();
+  return _SourcesSection(future, title, author, cover);
+}
+
+class _SourcesSection extends StatefulWidget {
+  final Future<List<AddonSource>> future;
+  final String title, author, cover;
+  const _SourcesSection(this.future, this.title, this.author, this.cover);
+  @override
+  State<_SourcesSection> createState() => _SourcesSectionState();
+}
+
+class _SourcesSectionState extends State<_SourcesSection> {
+  late final Future<(List<RankedSource>, List<RankedSource>)> ranked;
+  bool showSlow = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ranked = widget.future.then(rankSources);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<(List<RankedSource>, List<RankedSource>)>(
+        future: ranked,
+        builder: (context, s) {
+          if (s.connectionState != ConnectionState.done) {
+            return const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Row(children: [
+                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                SizedBox(width: 10),
+                Expanded(child: Text('Asking your addons…', style: TextStyle(color: C.muted))),
+              ]),
+            );
+          }
+          final good = s.data?.$1 ?? const <RankedSource>[];
+          final slow = s.data?.$2 ?? const <RankedSource>[];
+          if (good.isEmpty && slow.isEmpty) return const SizedBox.shrink();
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 14, bottom: 8),
+              child: Row(children: [
+                Icon(Icons.extension, color: Colors.white, size: 20),
+                SizedBox(width: 8),
+                Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+              ]),
+            ),
+            if (good.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('Only slow copies were found (few seeders). They may take a long time or never finish.', style: TextStyle(color: C.muted)),
               ),
-              Icon(s.toTorBox ? Icons.cloud_download_outlined : Icons.chevron_right, color: C.muted),
-            ]),
-          ),
+            for (var i = 0; i < good.length; i++) _sourceCard(context, good[i], widget.title, widget.author, widget.cover, best: i == 0),
+            if (slow.isNotEmpty)
+              TextButton(
+                onPressed: () => setState(() => showSlow = !showSlow),
+                child: Text(showSlow ? 'Hide slow copies' : 'Show ${slow.length} slow cop${slow.length == 1 ? 'y' : 'ies'} (under $minSeeders seeders)',
+                    style: const TextStyle(color: C.muted)),
+              ),
+            if (showSlow) for (final r in slow) _sourceCard(context, r, widget.title, widget.author, widget.cover),
+          ]);
+        },
+      );
+}
+
+(String, Color) _badge(RankedSource r) => switch (r.speed) {
+      Speed.owned => ('In your TorBox', C.accent),
+      Speed.instant => (r.src.toTorBox ? '⚡ Ready now' : '⚡ Direct', C.accent),
+      Speed.fast => ('Fast · ${r.src.seeders} seeders', Colors.white),
+      Speed.ok => (r.src.seeders == null ? 'Torrent' : 'OK · ${r.src.seeders} seeders', Colors.white),
+      Speed.slow => ('Slow · ${r.src.seeders ?? 0} seeder${r.src.seeders == 1 ? '' : 's'}', C.red),
+    };
+
+String _note(RankedSource r) => switch (r.speed) {
+      Speed.owned => 'Already finished in your TorBox, downloads to this phone now',
+      Speed.instant => r.src.toTorBox ? 'TorBox already has it, so it downloads to this phone right away' : _sourceNote(r.src),
+      Speed.slow => 'TorBox may take a long time to get this, or never finish',
+      _ => _sourceNote(r.src),
+    };
+
+Widget _sourceCard(BuildContext context, RankedSource r, String title, String author, String cover, {bool best = false}) {
+  final s = r.src;
+  final (label, color) = _badge(r);
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Material(
+      color: best ? const Color(0xFF12352B) : C.card,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: best ? C.accent : C.stroke)),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Flexible(
+                    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+                  ),
+                  if (best) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(color: C.accent, borderRadius: BorderRadius.circular(8)),
+                      child: const Text('Quickest', style: TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ]),
+                const SizedBox(height: 3),
+                Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
+              ]),
+            ),
+            Icon(s.toTorBox ? Icons.cloud_download_outlined : Icons.chevron_right, color: best ? C.accent : C.muted),
+          ]),
         ),
       ),
-    );
+    ),
+  );
+}
 
 int _stableId(String s) {
   var h = 0x811c9dc5;
@@ -106,7 +241,7 @@ int _stableId(String s) {
   return 1700000000 + h % 300000000;
 }
 
-Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover}) async {
+Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId}) async {
   switch (s.kind) {
     case 'epub':
       return addAndOpen(context, () async => Importer.importBytes(await Net.bytes(s.url), '$title.epub'), 'Downloading…');
@@ -120,6 +255,7 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
       return;
     case 'magnet':
     case 'torrent':
+      if (ownedId != null) return _fromOwned(context, ownedId);
       return _viaTorBox(context, s, title);
     default:
       toast(context, "Bad Wolf doesn't know how to open a '${s.kind}' source");
@@ -148,6 +284,17 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
   final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files);
+}
+
+// Already finished in the user's TorBox: skip adding it again and go straight to the files.
+Future<void> _fromOwned(BuildContext context, int id) async {
+  try {
+    final t = await TorBox.torrent(Store.apiKey, id);
+    if (!context.mounted) return;
+    await _openFromTorBox(context, id, t.$4);
+  } catch (x) {
+    if (context.mounted) toast(context, 'TorBox: ${x.toString().replaceFirst('Exception: ', '')}');
+  }
 }
 
 bool _isBook(String name) => RegExp(r'\.(epub|pdf|cbz|txt|html?)$', caseSensitive: false).hasMatch(name);

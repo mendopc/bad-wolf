@@ -550,7 +550,15 @@ class Addons {
       }
       final url = (o['url'] ?? '').toString();
       if (url.isEmpty && chs.isEmpty) continue;
-      out.add(AddonSource(a, (o['name'] ?? a.name).toString(), kind, url, (o['detail'] ?? '').toString(), chs));
+      num? n(Object? v) => v is num ? v : num.tryParse('${v ?? ''}');
+      var hash = (o['infoHash'] ?? '').toString().toLowerCase();
+      if (hash.isEmpty && kind == 'magnet') hash = TorBox.hashOf(url);
+      out.add(AddonSource(a, (o['name'] ?? a.name).toString(), kind, url, (o['detail'] ?? '').toString(), chs,
+          infoHash: hash,
+          seeders: n(o['seeders'])?.toInt(),
+          size: n(o['size'])?.toInt(),
+          format: (o['format'] ?? '').toString(),
+          score: n(o['score'])?.toDouble()));
     }
     return out;
   }
@@ -569,7 +577,12 @@ class AddonSource {
   final Addon addon;
   final String name, kind, url, detail;
   final List<Chapter> chapters;
-  const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters);
+  // Optional extras an addon can send so the app can rank copies by how soon they'll be ready.
+  final String infoHash, format;
+  final int? seeders, size;
+  final double? score;
+  const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters,
+      {this.infoHash = '', this.format = '', this.seeders, this.size, this.score});
   bool get toTorBox => kind == 'magnet' || kind == 'torrent';
 }
 
@@ -1042,6 +1055,66 @@ class TorBox {
       files.add(TbFile('torrents', id, name, (f['id'] as num).toInt(), short.isNotEmpty ? short : (f['name'] ?? '').toString().split('/').last));
     }
     return (ready, ((d['progress'] ?? 0) as num).toDouble(), name, files);
+  }
+
+  /// Info hash (40 lowercase hex) from a magnet link, hex or base32 form. Empty if there isn't one.
+  static String hashOf(String magnet) {
+    final m = RegExp(r'xt=urn:btih:([A-Za-z0-9]+)').firstMatch(magnet);
+    if (m == null) return '';
+    final h = m.group(1)!;
+    if (RegExp(r'^[A-Fa-f0-9]{40}$').hasMatch(h)) return h.toLowerCase();
+    if (RegExp(r'^[A-Za-z2-7]{32}$').hasMatch(h)) {
+      const abc = 'abcdefghijklmnopqrstuvwxyz234567';
+      final bits = StringBuffer();
+      for (final c in h.toLowerCase().split('')) {
+        bits.write(abc.indexOf(c).toRadixString(2).padLeft(5, '0'));
+      }
+      final b = bits.toString();
+      final hex = StringBuffer();
+      for (var i = 0; i + 4 <= b.length && hex.length < 40; i += 4) {
+        hex.write(int.parse(b.substring(i, i + 4), radix: 2).toRadixString(16));
+      }
+      return hex.toString();
+    }
+    return '';
+  }
+
+  /// Which of these torrents TorBox already has cached (they're ready in seconds, whatever the seeders).
+  static Future<Set<String>> cached(String key, Iterable<String> hashes) async {
+    final list = hashes.where((h) => h.length == 40).toSet().toList();
+    final out = <String>{};
+    for (var i = 0; i < list.length; i += 50) {
+      final chunk = list.sublist(i, math.min(i + 50, list.length));
+      try {
+        final j = jsonDecode(await Net.text('$base/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=false', auth: key));
+        final d = j is Map ? j['data'] : null;
+        if (d is List) {
+          for (final x in d) {
+            if (x is Map && x['hash'] != null) out.add(x['hash'].toString().toLowerCase());
+          }
+        } else if (d is Map) {
+          for (final e in d.entries) {
+            if (e.value != null && e.value != false) out.add(e.key.toString().toLowerCase());
+          }
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  /// Finished torrents already in the user's TorBox, by info hash, with their TorBox id.
+  static Future<Map<String, int>> ownedReady(String key) async {
+    final out = <String, int>{};
+    try {
+      for (final d in await _mylist(key)) {
+        if (d['_kind'] != 'torrents') continue;
+        if (!(d['download_finished'] == true || d['download_present'] == true)) continue;
+        final h = (d['hash'] ?? '').toString().toLowerCase();
+        final id = d['id'];
+        if (h.length == 40 && id is num) out[h] = id.toInt();
+      }
+    } catch (_) {}
+    return out;
   }
 
   static bool matches(String title, String name) {

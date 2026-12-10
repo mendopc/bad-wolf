@@ -115,7 +115,18 @@ class Store {
   static int get fontSize => p.getInt('read_size') ?? 19;
   static set fontSize(int v) => p.setInt('read_size', v);
   static int get theme => p.getInt('read_theme') ?? 0;
-  static set theme(int v) => p.setInt('read_theme', v);
+  static set theme(int v) {
+    p.setInt('read_theme', v);
+    // Remember the last dark and the last light theme, so a Dark/Light switch brings back exactly what you had.
+    if (v == 0 || v == 3) {
+      p.setInt('read_theme_dark', v);
+    } else {
+      p.setInt('read_theme_light', v);
+    }
+  }
+
+  static int get lastDarkTheme => p.getInt('read_theme_dark') ?? 0;
+  static int get lastLightTheme => p.getInt('read_theme_light') ?? 2;
   static int get spacing => p.getInt('read_spacing') ?? 1;
   static set spacing(int v) => p.setInt('read_spacing', v);
   static int get font => p.getInt('read_font') ?? 0;
@@ -306,6 +317,20 @@ class Stats {
     if (d.containsKey(key)) return;
     d[key] = DateTime.now().millisecondsSinceEpoch;
     p.setString('st_done', jsonEncode(d));
+  }
+
+  static void unfinish(String key) {
+    final d = _done();
+    if (d.remove(key) == null) return;
+    p.setString('st_done', jsonEncode(d));
+  }
+
+  static bool isFinished(String key) => _done().containsKey(key);
+
+  /// Finished books, newest first: keys are e<ebook id> or a<audiobook id>.
+  static List<String> finishedKeys() {
+    final d = _done().entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return d.map((e) => e.key).toList();
   }
 
   static int get finished => _done().length;
@@ -913,6 +938,83 @@ class Meta {
   }
 }
 
+// ---------- Apple Books: fast, free catalog for search, charts, genres and authors ----------
+
+class AppleBooks {
+  /// Descriptions for Apple books, by their url, so the book page can show one without another lookup.
+  static final Map<String, String> about = {};
+
+  static int _id(String k) {
+    var h = 0x811c9dc5;
+    for (final c in k.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0x7fffffff;
+    }
+    return 1200000000 + h % 100000000;
+  }
+
+  static String _big(String art) => art.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x600bb.');
+
+  static String _plain(String html) => Meta.decode(html
+          .replaceAll(RegExp(r'<br\s*/?>|</p>', caseSensitive: false), '\n')
+          .replaceAll(RegExp(r'<[^>]+>'), ''))
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+
+  static Ebook? _book(String id, String title, String author, String art, String description) {
+    if (id.isEmpty || title.isEmpty || art.isEmpty) return null;
+    final url = 'apple:$id';
+    if (description.isNotEmpty) about[url] = _plain(description);
+    return Ebook(_id(url), title, author, _big(art), url);
+  }
+
+  static List<Ebook> _unique(Iterable<Ebook?> l) {
+    final seen = <String>{};
+    return l.whereType<Ebook>().where((e) => seen.add('${e.title.toLowerCase()}|${e.author.toLowerCase()}')).toList();
+  }
+
+  static Future<List<Ebook>> _search(Map<String, String> params) async {
+    final u = Uri.https('itunes.apple.com', '/search', {'media': 'ebook', 'entity': 'ebook', 'country': 'us', ...params});
+    final j = jsonDecode(await Net.text(u.toString()));
+    final list = ((j is Map ? j['results'] : null) ?? []) as List;
+    return _unique(list.whereType<Map>().map((x) => _book('${x['trackId'] ?? ''}', '${x['trackName'] ?? ''}', '${x['artistName'] ?? ''}',
+        '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}')));
+  }
+
+  static Future<List<Ebook>> search(String q) => _search({'term': q, 'limit': '40'});
+
+  static Future<List<Ebook>> byAuthor(String author) async {
+    final last = Meta.words(author);
+    final l = await _search({'term': author, 'attribute': 'authorTerm', 'limit': '40'});
+    // Keep this author's books, not everyone who shares a first name.
+    return l.where((e) => Meta.words(e.author).any(last.contains)).toList();
+  }
+
+  /// Apple Books top charts: paid (what's selling now) or free, optionally for one genre.
+  static Future<List<Ebook>> chart({bool free = false, int? genre}) async {
+    final u = 'https://itunes.apple.com/us/rss/${free ? 'topfreeebooks' : 'toppaidebooks'}/limit=40${genre != null ? '/genre=$genre' : ''}/json';
+    final j = jsonDecode(await Net.text(u));
+    final e = (j is Map && j['feed'] is Map) ? j['feed']['entry'] : null;
+    final list = e is List ? e : (e is Map ? [e] : const []);
+    String l(Object? v) => v is Map ? '${v['label'] ?? ''}' : '';
+    return _unique(list.whereType<Map>().map((x) {
+      final imgs = x['im:image'];
+      final art = imgs is List && imgs.isNotEmpty ? l(imgs.last) : '';
+      final idAttr = x['id'] is Map ? x['id']['attributes'] : null;
+      final id = idAttr is Map ? '${idAttr['im:id'] ?? ''}' : '';
+      return _book(id, l(x['im:name']), l(x['im:artist']), art, l(x['summary']));
+    }));
+  }
+}
+
+/// Tries Apple first and falls back to another source if Apple fails, is slow or has nothing.
+Future<List<Ebook>> appleFirst(Future<List<Ebook>> Function() apple, Future<List<Ebook>> Function() backup) async {
+  try {
+    final l = await apple().timeout(const Duration(seconds: 10));
+    if (l.isNotEmpty) return l;
+  } catch (_) {}
+  return backup().timeout(const Duration(seconds: 10));
+}
+
 // ---------- covers for books that came without one ----------
 // Apple's book search first (free, no key, reliable), Open Library as a backup.
 
@@ -950,6 +1052,28 @@ class Covers {
       }
     } catch (_) {}
     return '';
+  }
+
+  /// Several cover choices for a book, for "Change cover". Apple first, then Open Library.
+  static Future<List<String>> options(String title, String author) async {
+    final t = Meta.clean(title).split(RegExp(r'[:;(\[]')).first.trim();
+    final out = <String>[];
+    try {
+      final u = Uri.https('itunes.apple.com', '/search', {'term': '$t $author'.trim(), 'media': 'ebook', 'entity': 'ebook', 'limit': '12'});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 8)));
+      for (final x in ((j is Map ? j['results'] : null) ?? []) as List) {
+        final art = (x is Map ? (x['artworkUrl100'] ?? '') : '').toString();
+        if (art.isNotEmpty) out.add(art.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x600bb.'));
+      }
+    } catch (_) {}
+    try {
+      final u = Uri.https('openlibrary.org', '/search.json', {'title': t, if (author.isNotEmpty) 'author': author, 'limit': '8', 'fields': 'cover_i'});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 6)));
+      for (final d in ((j is Map ? j['docs'] : null) ?? []) as List) {
+        if (d is Map && d['cover_i'] != null) out.add('https://covers.openlibrary.org/b/id/${d['cover_i']}-M.jpg');
+      }
+    } catch (_) {}
+    return out.toSet().take(16).toList();
   }
 
   static bool _missing(Ebook e) {
@@ -1031,6 +1155,31 @@ class TorBox {
   static List<Map<String, dynamic>>? _raw;
   static int _rawAt = 0;
 
+  // ---- downloads made through Bad Wolf (Home only shows these, not the rest of your TorBox) ----
+  static Set<String> _mine() => (Store.p.getStringList('tb_mine') ?? const <String>[]).toSet();
+  static void remember(String kind, int id) {
+    final m = _mine()..add('$kind:$id');
+    Store.p.setStringList('tb_mine', m.toList());
+  }
+
+  static bool isMine(Map<String, dynamic> d) => _mine().contains('${d['_kind']}:${d['id']}');
+
+  static bool _bookFile(String name) =>
+      isAudio(name) || RegExp(r'\.(epub|pdf|cbz|cbr|mobi|azw3?|kfx|fb2|djvu)$', caseSensitive: false).hasMatch(name);
+
+  // First run after this update: downloads already in TorBox that contain books or audiobooks count as Bad Wolf's,
+  // so books you got before keep showing. Everything after this is tracked as it's sent.
+  static void _adoptExisting(List<Map<String, dynamic>> all) {
+    if (Store.p.getBool('tb_mine_init') == true) return;
+    final m = _mine();
+    for (final d in all) {
+      final files = (d['files'] ?? []) as List;
+      if (files.any((f) => f is Map && _bookFile('${f['short_name'] ?? f['name'] ?? ''}'))) m.add('${d['_kind']}:${d['id']}');
+    }
+    Store.p.setStringList('tb_mine', m.toList());
+    Store.p.setBool('tb_mine_init', true);
+  }
+
   static Future<List<Map<String, dynamic>>> _mylist(String key, {bool refresh = false}) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (!refresh && _raw != null && now - _rawAt < 60000) return _raw!;
@@ -1046,13 +1195,14 @@ class TorBox {
       } catch (_) {}
     }
     if (!ok) throw Exception("Couldn't reach TorBox");
+    _adoptExisting(out);
     _raw = out;
     _rawAt = now;
     return out;
   }
 
   static Future<List<TbDownload>> downloads(String key, {bool refresh = false}) async {
-    final raw = await _mylist(key, refresh: refresh);
+    final raw = (await _mylist(key, refresh: refresh)).where(isMine).toList();
     final list = raw
         .map((d) => TbDownload(
               d['_kind'] as String,
@@ -1070,7 +1220,7 @@ class TorBox {
   }
 
   static Future<List<TbFile>> files(String key, {bool refresh = false}) async {
-    final raw = await _mylist(key, refresh: refresh);
+    final raw = (await _mylist(key, refresh: refresh)).where(isMine).toList();
     final out = <TbFile>[];
     for (final d in raw) {
       if (!(d['download_finished'] == true || d['download_present'] == true)) continue;
@@ -1103,7 +1253,9 @@ class TorBox {
     final req = http.MultipartRequest('POST', Uri.parse('$base/torrents/createtorrent'))
       ..headers['Authorization'] = 'Bearer $key'
       ..fields['magnet'] = magnet;
-    return _send(req);
+    final id = await _send(req);
+    if (id != null) remember('torrents', id);
+    return id;
   }
 
   static Future<int?> addTorrentFile(String key, List<int> bytes, String name) async {
@@ -1111,7 +1263,9 @@ class TorBox {
       ..headers['Authorization'] = 'Bearer $key'
       ..fields['name'] = name
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: '$name.torrent'));
-    return _send(req);
+    final id = await _send(req);
+    if (id != null) remember('torrents', id);
+    return id;
   }
 
   static Future<int?> _send(http.MultipartRequest req) async {

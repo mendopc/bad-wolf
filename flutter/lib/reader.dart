@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfx/pdfx.dart';
 import 'package:screen_brightness/screen_brightness.dart';
@@ -28,7 +30,7 @@ void stayAwake(bool on) {
   } catch (_) {}
 }
 
-Future<void> openReader(BuildContext context, Ebook e) {
+Future<void> openReader(BuildContext context, Ebook e, {bool showBookmarks = false}) {
   Store.addEbook(e);
   Widget page;
   if (e.url.startsWith('pdf:')) {
@@ -36,7 +38,7 @@ Future<void> openReader(BuildContext context, Ebook e) {
   } else if (e.url.startsWith('cbz:')) {
     page = ComicReader(e);
   } else {
-    page = EpubReader(e);
+    page = EpubReader(e, showBookmarks: showBookmarks);
   }
   return Navigator.of(context).push(MaterialPageRoute(builder: (_) => page)).then((_) => refreshApp());
 }
@@ -214,7 +216,8 @@ class _ReaderChromeState extends State<ReaderChrome> {
 
 class EpubReader extends StatefulWidget {
   final Ebook book;
-  const EpubReader(this.book, {super.key});
+  final bool showBookmarks;
+  const EpubReader(this.book, {super.key, this.showBookmarks = false});
   @override
   State<EpubReader> createState() => _EpubReaderState();
 }
@@ -231,9 +234,16 @@ class _EpubReaderState extends State<EpubReader> {
   int target = 0; // printed page count used by Match print
   double? fitted; // text size that matches the printed book
   bool fitAsked = false;
+  bool marksShown = false;
   DateTime lastTurn = DateTime.now();
 
   Ebook get e => widget.book;
+
+  // The page turns pages itself on a tap (instant); it only asks the app when the menu is open.
+  void _setMenu(bool v) {
+    setState(() => menu = v);
+    web.runJavaScript('window.bwMenu = $v;');
+  }
   double get frac => total > 1 ? page / (total - 1) : 0;
 
   Color _hex(String h) => Color(int.parse('FF${h.substring(1)}', radix: 16));
@@ -271,6 +281,12 @@ class _EpubReaderState extends State<EpubReader> {
         printLast = parts.length > 4 ? Uri.decodeComponent(parts[4]) : '';
       });
       Store.setProgress(e.id, frac);
+      if (widget.showBookmarks && !marksShown && total > 1) {
+        marksShown = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) showBookmarks(context, e, total, (f) => web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})'));
+        });
+      }
       final now = DateTime.now();
       Stats.addReading(now.difference(lastTurn));
       lastTurn = now;
@@ -284,13 +300,13 @@ class _EpubReaderState extends State<EpubReader> {
     } else if (m.startsWith('t:')) {
       final zone = m.substring(2);
       if (menu) {
-        setState(() => menu = false);
+        _setMenu(false);
       } else if (zone == 'prev') {
         web.runJavaScript('window.bwStep && window.bwStep(-1)');
       } else if (zone == 'next') {
         web.runJavaScript('window.bwStep && window.bwStep(1)');
       } else {
-        setState(() => menu = true);
+        _setMenu(true);
       }
     }
   }
@@ -360,7 +376,7 @@ class _EpubReaderState extends State<EpubReader> {
     return Scaffold(
       backgroundColor: _hex(t.$2),
       body: Stack(children: [
-        SafeArea(child: WebViewWidget(controller: web)),
+        SafeArea(child: WebViewWidget(controller: web, gestureRecognizers: {Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer())})),
         Positioned.fill(
           child: ReaderChrome(
             book: e,
@@ -501,7 +517,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
                   if (allowDark)
                     PillButton(dark ? 'Dark pages' : 'Light pages', onTap: () {
                       setState(() => dark = !dark);
-                      Store.theme = dark ? 0 : 2;
+                      Store.theme = dark ? Store.lastDarkTheme : Store.lastLightTheme;
                     }),
                   PillButton('Bookmarks', onTap: () => showBookmarks(context, book, total, (f) => goTo((f * (total - 1)).round()))),
                 ],

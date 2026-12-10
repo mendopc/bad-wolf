@@ -24,8 +24,9 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   static String lastQuery = '';
   static List<(String, List<Item>)>? lastResults;
+  static int _gen = 0;
   final input = TextEditingController(text: lastQuery);
-  String status = 'Searches every book in Open Library, your TorBox, and the free libraries.';
+  String status = 'Searches Apple Books, your TorBox, your addons and the free libraries.';
   bool busy = false;
 
   Future<void> _go() async {
@@ -38,11 +39,6 @@ class _SearchScreenState extends State<SearchScreen> {
       status = 'Searching…';
     });
     final failed = <String>[];
-    Future<List<Item>> safe(String name, Future<List<Item>> f) =>
-        f.timeout(const Duration(seconds: 25)).catchError((_) {
-          failed.add(name);
-          return <Item>[];
-        });
     Future<List<Item>> torbox() async {
       if (Store.apiKey.isEmpty) return [];
       final files = await TorBox.files(Store.apiKey);
@@ -62,27 +58,43 @@ class _SearchScreenState extends State<SearchScreen> {
     }
 
     final addons = Addons.enabled().where((a) => a.search).toList();
-    final r = await Future.wait([
-      safe('TorBox', torbox()),
-      safe('Open Library', OL.search(q).then((l) => l.map(Item.e).toList())),
-      safe('LibriVox', IA.search(q).then((l) => l.map(Item.a).toList())),
-      safe('Project Gutenberg', Gutenberg.search(q).then((l) => l.map(Item.e).toList())),
-      for (final a in addons) safe(a.name, Addons.search(a, q).then((l) => l.map((x) => Item.e(x.$2)).toList())),
-    ]);
-    lastResults = [
-      ('In your TorBox', r[0]),
-      ('Books', r[1]),
-      for (var i = 0; i < addons.length; i++) ('From ${addons[i].name}', r[4 + i]),
-      ('Free audiobooks', r[2]),
-      ('Free ebooks', r[3]),
+    // Every source runs at once and its section appears as soon as it answers; nothing waits for the slowest one.
+    final sources = <(String, String, Future<List<Item>> Function(), Duration)>[
+      ('In your TorBox', 'TorBox', torbox, const Duration(seconds: 10)),
+      ('Books', 'Apple Books', () async => (await appleFirst(() => AppleBooks.search(q), () => OL.search(q))).map(Item.e).toList(),
+          const Duration(seconds: 22)),
+      for (final a in addons)
+        ('From ${a.name}', a.name, () async => (await Addons.search(a, q)).map((x) => Item.e(x.$2)).toList(), const Duration(seconds: 40)),
+      ('Free audiobooks', 'LibriVox', () async => (await IA.search(q)).map(Item.a).toList(), const Duration(seconds: 12)),
+      ('Free ebooks', 'Project Gutenberg', () async => (await Gutenberg.search(q)).map(Item.e).toList(), const Duration(seconds: 12)),
     ];
-    if (mounted) {
+    final gen = ++_gen;
+    final results = <(String, List<Item>)>[for (final s in sources) (s.$1, const <Item>[])];
+    var pending = sources.length;
+    lastResults = results;
+    void update() {
+      if (!mounted || gen != _gen) return;
       setState(() {
-        busy = false;
-        final n = r.fold<int>(0, (n, l) => n + l.length);
-        status = '$n results' + (failed.isEmpty ? '' : '  ·  ${failed.join(', ')} didn\'t answer');
+        busy = pending > 0;
+        final n = results.fold<int>(0, (n, r) => n + r.$2.length);
+        status = pending > 0
+            ? '$n results so far  ·  still searching…'
+            : '$n results' + (failed.isEmpty ? '' : '  ·  ${failed.join(', ')} didn\'t answer');
       });
     }
+
+    for (var k = 0; k < sources.length; k++) {
+      final src = sources[k];
+      src.$3().timeout(src.$4).then((l) {
+        if (gen == _gen) results[k] = (src.$1, l);
+      }).catchError((_) {
+        if (gen == _gen) failed.add(src.$2);
+      }).whenComplete(() {
+        pending--;
+        update();
+      });
+    }
+    update();
   }
 
   @override
@@ -955,7 +967,7 @@ class _EbookDetailState extends State<EbookDetail> {
   Future<List<AddonSource>>? addonSources;
 
   Ebook get e => widget.book;
-  bool get catalog => e.url.startsWith('ol:') || e.url.startsWith('addon:');
+  bool get catalog => e.url.startsWith('ol:') || e.url.startsWith('addon:') || e.url.startsWith('apple:');
 
   @override
   void initState() {
@@ -981,7 +993,10 @@ class _EbookDetailState extends State<EbookDetail> {
     if (catalog) {
       // A catalog book (Open Library or an addon): look for copies the user can read or listen to.
       final work = e.url.startsWith('ol:') ? Future.value(e.url.substring(3)) : OL.findWork(Meta.clean(e.title), e.author).catchError((_) => '');
-      about = work.then<String>((k) async => k.isEmpty ? '' : await OL.description(k)).catchError((_) => '');
+      final apple = AppleBooks.about[e.url] ?? '';
+      about = apple.isNotEmpty
+          ? Future.value(apple)
+          : work.then<String>((k) async => k.isEmpty ? '' : await OL.description(k)).catchError((_) => '');
       // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts.
       bool same(String a) => Meta.similar(a, e.title) || Meta.similar(e.title, a);
       final short = e.title.split(RegExp(r'[:;(]')).first.trim();
@@ -1019,6 +1034,8 @@ class _EbookDetailState extends State<EbookDetail> {
                 ? 'Ebook  ·  in your TorBox'
                 : e.url.startsWith('ol:')
                     ? 'Book  ·  Open Library'
+                    : e.url.startsWith('apple:')
+                    ? 'Book  ·  Apple Books'
                     : e.url.startsWith('addon:')
                     ? 'Book  ·  ${Addons.find(e.url.split(':')[1])?.name ?? 'Addon'}'
                     : 'Ebook  ·  Project Gutenberg';

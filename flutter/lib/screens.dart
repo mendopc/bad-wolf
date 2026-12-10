@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -73,6 +74,28 @@ Widget coverCard(BuildContext context, Item i, {String? note}) {
   );
 }
 
+// Grey cover-shaped boxes, the same size as a loaded row.
+Widget placeholderRow() => SizedBox(
+      height: 222,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        children: [
+          for (var k = 0; k < 6; k++)
+            Container(
+              width: 122,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Cover(''),
+                const SizedBox(height: 8),
+                Container(height: 10, width: 90, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(4))),
+              ]),
+            ),
+        ],
+      ),
+    );
+
 Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? note}) => SizedBox(
       height: 222,
       child: ListView(
@@ -121,13 +144,23 @@ Future<void> bookMenu(BuildContext context, Item i) async {
         Store.setProgress(e.id, 0);
         return openReader(context, e);
       }));
+    }
+    if (Stats.isFinished('e${e.id}')) {
+      opts.add(('Mark as unread', Icons.remove_done, () {
+        Stats.unfinish('e${e.id}');
+        Store.setProgress(e.id, 0);
+        refreshApp();
+      }));
+    } else {
       opts.add(('Mark as finished', Icons.check_circle_outline, () {
         Store.setProgress(e.id, 1);
+        Stats.finish('e${e.id}');
         refreshApp();
       }));
     }
     opts.add(('Book details', Icons.info_outline, () => openItem(context, i)));
     if (Store.ebooks().any((x) => x.id == e.id)) {
+      opts.add(('Change cover', Icons.image_outlined, () => changeCover(context, e)));
       opts.add(('Fix name and cover', Icons.auto_fix_high, () => offerCleanup(context, e, quiet: false)));
       opts.add(('Edit name', Icons.edit, () => renameDialog(context, e.title, e.author, (t, a) => Store.updateEbook(e.copyWith(title: t, author: a)))));
       opts.add((e.isLocal ? 'Delete from this device' : 'Remove from Library', Icons.delete_outline, () async {
@@ -141,6 +174,18 @@ Future<void> bookMenu(BuildContext context, Item i) async {
   } else if (b != null) {
     final pr = Store.audioProgress(b.id);
     opts.add((pr != null ? 'Resume' : 'Play', Icons.play_arrow, () => openItem(context, i)));
+    if (Stats.isFinished('a${b.id}')) {
+      opts.add(('Mark as unlistened', Icons.remove_done, () {
+        Stats.unfinish('a${b.id}');
+        Store.clearAudioProgress(b.id);
+        refreshApp();
+      }));
+    } else {
+      opts.add(('Mark as finished', Icons.check_circle_outline, () {
+        Stats.finish('a${b.id}');
+        refreshApp();
+      }));
+    }
     if (pr != null) {
       opts.add(('Start from the beginning', Icons.restart_alt, () {
         Store.clearAudioProgress(b.id);
@@ -290,12 +335,38 @@ class RowSpec {
 
 final Map<String, Future<List<Item>>> rowCache = {};
 
+// Rows remembered on the phone: Home shows the last books it loaded right away, then refreshes quietly.
+class RowStore {
+  static List<Item>? get(String key) {
+    final s = Store.p.getString('row_$key');
+    if (s == null) return null;
+    try {
+      return [
+        for (final o in (jsonDecode(s) as List).cast<Map<String, dynamic>>())
+          if (o['a'] == true) Item.a(Book.fromJson((o['v'] as Map).cast<String, dynamic>())) else Item.e(Ebook.fromJson((o['v'] as Map).cast<String, dynamic>()))
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void put(String key, List<Item> items) => Store.p.setString(
+      'row_$key',
+      jsonEncode([
+        for (final i in items.take(30)) i.audio != null ? {'a': true, 'v': i.audio!.toJson()} : {'a': false, 'v': i.ebook!.toJson()}
+      ]));
+}
+
+// Rows that failed or came back empty this session. They're left in place (so nothing jumps while you scroll)
+// and only dropped the next time Home is opened or pulled to refresh.
+final Set<String> deadRows = {};
+
 List<RowSpec> homeRows() {
   final rows = <RowSpec>[const RowSpec('Continue reading', 'c:'), const RowSpec('Recently added', 'r:')];
   if (Store.apiKey.isNotEmpty) rows.add(const RowSpec('TorBox downloads', 'd:'));
   final authors = recentItems().map((i) => i.author).where((a) => a.isNotEmpty).toSet().take(2);
   for (final a in authors) {
-    rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await OL.byAuthor(a)).map(Item.e).toList()));
+    rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await appleFirst(() => AppleBooks.byAuthor(a), () => OL.byAuthor(a))).map(Item.e).toList()));
   }
   // Rows from addons you installed, in the order they are listed in Settings, Addons.
   for (final a in Addons.enabled()) {
@@ -303,23 +374,24 @@ List<RowSpec> homeRows() {
       rows.add(RowSpec(c.name, 'x:${a.id}:${c.type}:${c.id}', () async => (await Addons.catalog(a, c)).map((x) => Item.e(x.$2)).toList()));
     }
   }
-  rows.add(RowSpec('Trending today', 'o:trending', () async => (await OL.trending('daily')).map(Item.e).toList()));
-  rows.add(RowSpec('Popular this month', 'o:monthly', () async => (await OL.trending('monthly')).map(Item.e).toList()));
-  const subjects = [
-    ('Fantasy', 'fantasy'),
-    ('Science fiction', 'science_fiction'),
-    ('Mystery & detective', 'mystery_and_detective_stories'),
-    ('Thrillers', 'thrillers'),
-    ('Romance', 'romance'),
-    ('Horror', 'horror'),
-    ('Historical fiction', 'historical_fiction'),
-    ('Young adult', 'young_adult_fiction'),
-    ('Biography', 'biography'),
-    ('Self-help', 'self-help'),
-    ('Classics', 'classic_literature'),
+  // Charts and genres come from Apple Books (fast, reliable); Open Library is only a backup.
+  rows.add(RowSpec('Trending today', 'o:trending', () async => (await appleFirst(() => AppleBooks.chart(), () => OL.trending('daily'))).map(Item.e).toList()));
+  rows.add(RowSpec('Top free books', 'o:monthly', () async => (await appleFirst(() => AppleBooks.chart(free: true), () => OL.trending('monthly'))).map(Item.e).toList()));
+  const genres = [
+    ('Fantasy', 10044, 'fantasy'),
+    ('Science fiction', 10063, 'science_fiction'),
+    ('Mysteries & thrillers', 9032, 'mystery_and_detective_stories'),
+    ('Romance', 9003, 'romance'),
+    ('Horror', 10048, 'horror'),
+    ('Fiction & literature', 9031, 'fiction'),
+    ('Kids & teens', 9010, 'young_adult_fiction'),
+    ('Biography', 9008, 'biography'),
+    ('Self-improvement', 10119, 'self-help'),
+    ('Classics', 10042, 'classic_literature'),
+    ('History', 9015, 'history'),
   ];
-  for (final t in subjects) {
-    rows.add(RowSpec(t.$1, 'o:subject:${t.$2}', () async => (await OL.subject(t.$2)).map(Item.e).toList()));
+  for (final g in genres) {
+    rows.add(RowSpec(g.$1, 'o:subject:${g.$3}', () async => (await appleFirst(() => AppleBooks.chart(genre: g.$2), () => OL.subject(g.$3))).map(Item.e).toList()));
   }
   rows.add(RowSpec('Free audiobooks (LibriVox)', 'a:', () async => (await IA.search('')).map(Item.a).toList()));
   rows.add(RowSpec('Mystery audiobooks', 'a:subject:mystery', () async => (await IA.search('', subject: 'mystery')).map(Item.a).toList()));
@@ -359,16 +431,20 @@ Future<List<Item>> torboxItems() async {
 
 class _HomeScreenState extends State<HomeScreen> {
   Future<List<TbDownload>>? tb;
+  Set<String> hide = {};
 
   @override
   void initState() {
     super.initState();
+    hide = {...deadRows};
     if (Store.apiKey.isNotEmpty) tb = TorBox.downloads(Store.apiKey, refresh: true);
   }
 
   Future<void> _reload() async {
     rowCache.clear();
+    deadRows.clear();
     setState(() {
+      hide = {};
       if (Store.apiKey.isNotEmpty) tb = TorBox.downloads(Store.apiKey, refresh: true);
     });
   }
@@ -378,7 +454,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final hidden = Store.hiddenRows();
     final children = <Widget>[_header(), _tiles()];
     for (final r in homeRows()) {
-      if (hidden.contains(r.key)) continue;
+      if (hidden.contains(r.key) || hide.contains(r.title)) continue;
       if (r.key == 'c:') {
         final items = recentItems().where((i) => i.ebook == null || Store.progress(i.ebook!.id) < 0.99).take(15).toList();
         if (items.isNotEmpty) children.addAll([sectionTitle(r.title), coverRow(context, items, note: readLabel)]);
@@ -388,37 +464,49 @@ class _HomeScreenState extends State<HomeScreen> {
       } else if (r.key == 'd:') {
         children.add(_torboxCards());
       } else {
-        children.add(_asyncRow(r));
+        children.add(KeyedSubtree(key: ValueKey('row:${r.title}'), child: _asyncRow(r)));
       }
     }
-    return RefreshIndicator(onRefresh: _reload, child: ListView(padding: const EdgeInsets.only(bottom: 24), children: children));
+    // A big cache keeps rows that were built around, so scrolling back up doesn't rebuild and re-measure them.
+    return RefreshIndicator(
+        onRefresh: _reload, child: ListView(padding: const EdgeInsets.only(bottom: 24), cacheExtent: 4000, children: children));
   }
 
   Widget _asyncRow(RowSpec r) {
-    final f = rowCache.putIfAbsent(r.title, () => r.load!());
+    final memo = '${r.key}|${r.title}'; // both author rows share a key, so include the title
+    final cached = RowStore.get(memo);
+    final f = rowCache.putIfAbsent(r.title, () => r.load!().timeout(const Duration(seconds: 12)).then((l) {
+          if (l.isNotEmpty) RowStore.put(memo, l);
+          return l;
+        }));
     return FutureBuilder<List<Item>>(
       future: f,
       builder: (context, s) {
-        if (s.hasError) {
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            sectionTitle(r.title),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: GestureDetector(
-                onTap: () => setState(() => rowCache.remove(r.title)),
-                child: const Text("Couldn't load this row. Tap to try again.", style: TextStyle(color: C.muted)),
-              ),
-            ),
-          ]);
+        final fresh = s.data;
+        final items = (fresh != null && fresh.isNotEmpty) ? fresh : cached;
+        if (items != null && items.isNotEmpty) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [sectionTitle(r.title), coverRow(context, items)]);
         }
-        if (!s.hasData) {
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            sectionTitle(r.title),
-            const Padding(padding: EdgeInsets.fromLTRB(16, 20, 16, 20), child: Text('Loading…', style: TextStyle(color: C.muted))),
-          ]);
-        }
-        if (s.data!.isEmpty) return const SizedBox.shrink();
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [sectionTitle(r.title), coverRow(context, s.data!)]);
+        final done = s.connectionState == ConnectionState.done;
+        if (done) deadRows.add(r.title);
+        // Same height as a full row whether loading or not, so the page never shifts under you.
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          sectionTitle(r.title),
+          done
+              ? SizedBox(
+                  height: 222,
+                  child: Center(
+                    child: GestureDetector(
+                      onTap: () => setState(() {
+                        rowCache.remove(r.title);
+                        deadRows.remove(r.title);
+                      }),
+                      child: const Text("Couldn't load this row right now. Tap to try again.", style: TextStyle(color: C.muted)),
+                    ),
+                  ),
+                )
+              : placeholderRow(),
+        ]);
       },
     );
   }
@@ -451,17 +539,25 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _tile(String label, String big, String small, Color color) => Container(
-        width: 150,
-        margin: const EdgeInsets.symmetric(horizontal: 4),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 6),
-          Text(big, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-          Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
-        ]),
+  void _list(ListKind k) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => BookListPage(k)));
+
+  Widget _tile(String label, String big, String small, Color color, {VoidCallback? open}) => GestureDetector(
+        onTap: open,
+        child: Container(
+          width: 150,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold))),
+              if (open != null) Icon(Icons.chevron_right, color: color, size: 16),
+            ]),
+            const SizedBox(height: 6),
+            Text(big, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+            Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
+          ]),
+        ),
       );
 
   Widget _tiles() {
@@ -474,12 +570,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return SizedBox(
       height: 110,
       child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(8, 12, 8, 0), children: [
-        _tile('On this device', '${ebooks.where((e) => e.isLocal).length}', 'ebooks', C.accent),
-        _tile('Reading', '$reading', 'in progress', C.blue),
-        _tile('Time reading', fmtDuration(Stats.readMs + Stats.listenMs), Stats.streak > 0 ? '${Stats.streak}-day streak' : 'read today to start a streak', C.pink),
-        _tile('Books finished', '$finished', finished == 1 ? 'book read' : 'books read', const Color(0xFF2DD4BF)),
-        _tile('Audiobooks', '${audio.length}', '${audio.where((b) => Store.audioProgress(b.id) != null).length} started', C.amber),
-        _tile('Bookmarks', '$marks', 'saved pages', C.purple),
+        _tile('On this device', '${ebooks.where((e) => e.isLocal).length}', 'ebooks', C.accent, open: () => _list(ListKind.device)),
+        _tile('Reading', '$reading', 'in progress', C.blue, open: () => _list(ListKind.reading)),
+        _tile('Time reading', fmtDuration(Stats.readMs + Stats.listenMs), Stats.streak > 0 ? '${Stats.streak}-day streak' : 'read today to start a streak', C.pink,
+            open: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatsScreen()))),
+        _tile('Books finished', '$finished', finished == 1 ? 'book read' : 'books read', const Color(0xFF2DD4BF), open: () => _list(ListKind.finished)),
+        _tile('Audiobooks', '${audio.length}', '${audio.where((b) => Store.audioProgress(b.id) != null).length} started', C.amber, open: () => _list(ListKind.audio)),
+        _tile('Bookmarks', '$marks', 'saved pages', C.purple, open: () => _list(ListKind.bookmarks)),
         if (tb != null)
           FutureBuilder<List<TbDownload>>(
             future: tb,
@@ -489,7 +586,7 @@ class _HomeScreenState extends State<HomeScreen> {
               if (d == null) return _tile('TorBox', '…', 'checking', C.pink);
               final ready = d.where((x) => x.finished).length;
               final going = d.where((x) => !x.finished && !x.failed).length;
-              return _tile('TorBox', '${d.length}', '$ready ready · $going downloading', C.pink);
+              return _tile('TorBox', '${d.length}', '$ready ready · $going downloading', C.pink, open: () => _list(ListKind.torbox));
             },
           ),
       ]),
@@ -584,3 +681,142 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+
+
+// ---------- pick a different cover ----------
+
+Future<void> changeCover(BuildContext context, Ebook e) async {
+  toast(context, 'Finding covers…');
+  final options = await Covers.options(e.title, e.author);
+  if (!context.mounted) return;
+  if (options.isEmpty) {
+    toast(context, 'No other covers found for this book');
+    return;
+  }
+  final pick = await showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: C.panel,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.7,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('Pick a cover', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          Expanded(
+            child: GridView.count(
+              crossAxisCount: 3,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 110 / 160,
+              children: [
+                for (final u in options) GestureDetector(onTap: () => Navigator.pop(ctx, u), child: Cover(u)),
+              ],
+            ),
+          ),
+        ]),
+      ),
+    ),
+  );
+  if (pick == null) return;
+  final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
+  Store.updateEbook(cur.copyWith(cover: pick));
+  refreshApp();
+  if (context.mounted) toast(context, 'Cover changed');
+}
+
+// ---------- pages behind the Home tiles ----------
+
+enum ListKind { device, reading, finished, audio, bookmarks, torbox }
+
+class BookListPage extends StatelessWidget {
+  final ListKind kind;
+  const BookListPage(this.kind, {super.key});
+
+  String get title => switch (kind) {
+        ListKind.device => 'On this device',
+        ListKind.reading => 'Reading',
+        ListKind.finished => 'Books finished',
+        ListKind.audio => 'Audiobooks',
+        ListKind.bookmarks => 'Bookmarks',
+        ListKind.torbox => 'TorBox',
+      };
+
+  String get empty => switch (kind) {
+        ListKind.device => 'No ebooks on this phone yet.',
+        ListKind.reading => "You're not partway through anything right now.",
+        ListKind.finished => 'Nothing finished yet. Long-press a book and pick Mark as finished.',
+        ListKind.audio => 'No audiobooks yet.',
+        ListKind.bookmarks => 'No bookmarks yet. In a book, tap Bookmark at the top to save a page.',
+        ListKind.torbox => 'Nothing from Bad Wolf in your TorBox yet.',
+      };
+
+  Future<List<(Item, String)>> _load() async {
+    final ebooks = Store.ebooks();
+    String pct(Ebook e) => '${(Store.progress(e.id) * 100).round()}% read';
+    switch (kind) {
+      case ListKind.device:
+        return [for (final e in ebooks.where((e) => e.isLocal)) (Item.e(e), e.author.isEmpty ? pct(e) : '${e.author}  ·  ${pct(e)}')];
+      case ListKind.reading:
+        final l = ebooks.where((e) => Store.progress(e.id) > 0 && Store.progress(e.id) < 0.99).toList()
+          ..sort((a, b) => Store.lastRead(b.id).compareTo(Store.lastRead(a.id)));
+        return [for (final e in l) (Item.e(e), pct(e))];
+      case ListKind.finished:
+        final out = <(Item, String)>[];
+        final lib = Store.library();
+        for (final k in Stats.finishedKeys()) {
+          if (k.startsWith('e')) {
+            final e = ebooks.where((x) => '${x.id}' == k.substring(1)).firstOrNull;
+            if (e != null) out.add((Item.e(e), e.author.isEmpty ? 'Ebook' : e.author));
+          } else if (k.startsWith('a')) {
+            final b = lib.where((x) => x.id == k.substring(1)).firstOrNull;
+            if (b != null) out.add((Item.a(b), b.author.isEmpty ? 'Audiobook' : '${b.author}  ·  Audiobook'));
+          }
+        }
+        return out;
+      case ListKind.audio:
+        return [
+          for (final b in Store.library())
+            (Item.a(b), Store.audioProgress(b.id) == null ? 'Not started' : 'Chapter ${Store.audioProgress(b.id)!.chapter + 1}  ·  ${fmtMs(Store.audioProgress(b.id)!.positionMs)}')
+        ];
+      case ListKind.bookmarks:
+        return [
+          for (final e in ebooks)
+            if (Store.bookmarks(e.id).isNotEmpty)
+              (Item.e(e), '${Store.bookmarks(e.id).length} bookmark${Store.bookmarks(e.id).length == 1 ? '' : 's'}  ·  tap to see them')
+        ];
+      case ListKind.torbox:
+        return [for (final i in await torboxItems()) (i, i.audio != null ? 'Audiobook in your TorBox' : 'Ebook in your TorBox')];
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: ValueListenableBuilder<int>(
+          valueListenable: appChanged,
+          builder: (context, _, __) => FutureBuilder<List<(Item, String)>>(
+            future: _load(),
+            builder: (context, s) {
+              if (s.hasError) return Center(child: Text("Couldn't load this list: ${s.error}", style: const TextStyle(color: C.muted)));
+              final l = s.data;
+              if (l == null) return const Center(child: CircularProgressIndicator());
+              if (l.isEmpty) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(empty, textAlign: TextAlign.center, style: const TextStyle(color: C.muted))));
+              return ListView(children: [
+                for (final (i, sub) in l)
+                  kind == ListKind.bookmarks && i.ebook != null
+                      ? InkWell(
+                          onTap: () => openReader(context, i.ebook!, showBookmarks: true),
+                          onLongPress: () => bookMenu(context, i),
+                          child: IgnorePointer(child: listEntry(context, i, sub)),
+                        )
+                      : listEntry(context, i, sub),
+              ]);
+            },
+          ),
+        ),
+      );
+}

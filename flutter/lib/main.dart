@@ -11,6 +11,10 @@ Future<void> main() async {
   await Store.init();
   await Audio.init();
   runApp(const BadWolfApp());
+  // Books already in the library without a cover get one in the background.
+  Covers.backfill().then((changed) {
+    if (changed) refreshApp();
+  }).catchError((_) {});
 }
 
 class BadWolfApp extends StatelessWidget {

@@ -913,6 +913,91 @@ class Meta {
   }
 }
 
+// ---------- covers for books that came without one ----------
+// Apple's book search first (free, no key, reliable), Open Library as a backup.
+
+class Covers {
+  /// A cover image address for this book, or '' if none was found.
+  static Future<String> find(String title, String author, {bool audio = false}) async {
+    final t = Meta.clean(title).split(RegExp(r'[:;(\[]')).first.trim();
+    if (t.isEmpty) return '';
+    final want = Meta.words(t);
+    try {
+      final media = audio ? 'audiobook' : 'ebook';
+      final u = Uri.https('itunes.apple.com', '/search', {'term': '$t $author'.trim(), 'media': media, 'entity': media, 'limit': '5'});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 8)));
+      Map? best;
+      var bestScore = -1.0;
+      for (final x in ((j is Map ? j['results'] : null) ?? []) as List) {
+        if (x is! Map) continue;
+        final have = Meta.words('${x['trackName'] ?? x['collectionName'] ?? ''}');
+        final hits = want.where(have.contains).length;
+        if (want.isEmpty || hits < (want.length * 0.6).ceil()) continue;
+        final score = hits / want.length - 0.04 * (have.length - hits);
+        if (score > bestScore) {
+          best = x;
+          bestScore = score;
+        }
+      }
+      final art = (best?['artworkUrl100'] ?? best?['artworkUrl60'] ?? '').toString();
+      if (art.isNotEmpty) return art.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x600bb.');
+    } catch (_) {}
+    try {
+      final u = Uri.https('openlibrary.org', '/search.json', {'title': t, if (author.isNotEmpty) 'author': author, 'limit': '3', 'fields': 'cover_i'});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 8)));
+      for (final d in ((j is Map ? j['docs'] : null) ?? []) as List) {
+        if (d is Map && d['cover_i'] != null) return 'https://covers.openlibrary.org/b/id/${d['cover_i']}-M.jpg';
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  static bool _missing(Ebook e) {
+    if (e.cover.isEmpty) return true;
+    if (e.cover.startsWith('file:')) return !File(Store.path(e.cover.substring(5))).existsSync();
+    return false;
+  }
+
+  /// Fills in covers for books in the library that have none. Books with no match are retried a day later.
+  /// Returns true if any cover changed.
+  static Future<bool> backfill() async {
+    Map<String, dynamic> tried;
+    try {
+      tried = (jsonDecode(Store.p.getString('cover_tried') ?? '{}') as Map).cast<String, dynamic>();
+    } catch (_) {
+      tried = {};
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var changed = false;
+    for (final e in Store.ebooks()) {
+      if (!_missing(e)) continue;
+      final last = tried['${e.id}'];
+      if (last is int && now - last < 24 * 3600 * 1000) continue;
+      final url = await find(e.title, e.author);
+      if (url.isNotEmpty) {
+        Store.updateEbook(e.copyWith(cover: url));
+        tried.remove('${e.id}');
+        changed = true;
+      } else {
+        tried['${e.id}'] = now;
+      }
+    }
+    Store.p.setString('cover_tried', jsonEncode(tried));
+    return changed;
+  }
+
+  /// For a book that was just added: give it a cover if it came without one.
+  static Future<bool> fill(Ebook e) async {
+    if (!_missing(e)) return false;
+    final current = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
+    if (!_missing(current)) return false;
+    final url = await find(current.title, current.author);
+    if (url.isEmpty) return false;
+    Store.updateEbook(current.copyWith(cover: url));
+    return true;
+  }
+}
+
 // ---------- TorBox (the user's own account) ----------
 
 class TbDownload {

@@ -264,6 +264,10 @@ Future<void> addAndOpen(BuildContext context, Future<Ebook> Function() make, Str
     if (!context.mounted) return;
     toast(context, 'Added ${book.title}');
     final b = await offerCleanup(context, book);
+    // Books without a cover of their own (or one Open Library couldn't find) get one from Apple's book search.
+    Covers.fill(b).then((changed) {
+      if (changed) refreshApp();
+    }).catchError((_) {});
     if (context.mounted) await openReader(context, b);
   } catch (x) {
     if (context.mounted) toast(context, "Couldn't add it: ${x.toString().replaceFirst('Exception: ', '')}");

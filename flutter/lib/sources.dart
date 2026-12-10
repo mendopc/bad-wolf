@@ -55,6 +55,7 @@ const minSeeders = 3;
 
 double _formatPenalty(AddonSource s) {
   final f = s.format.isNotEmpty ? s.format : _guessFormat('${s.detail} ${s.name}');
+  if (RegExp(r'\[pack\]|\b\d+\s*(books|epubs|novels)\b', caseSensitive: false).hasMatch('${s.detail} ${s.name}')) return 12.0;
   if (f == 'Kindle') return 10.0; // opens fine (converted to EPUB on the phone), but EPUB and PDF come first
   if ((s.size ?? 0) > 150e6 && f != 'M4B' && f != 'MP3') return 20.0; // packs
   return switch (f) { 'EPUB' || 'M4B' => 0.0, 'PDF' || 'MP3' => 6.0, 'Comic' => 18.0, _ => 12.0 };
@@ -62,11 +63,13 @@ double _formatPenalty(AddonSource s) {
 
 String _guessFormat(String t) {
   final n = t.toLowerCase();
-  if (RegExp(r'\bepub\b').hasMatch(n)) return 'EPUB';
-  if (RegExp(r'\bpdf\b').hasMatch(n)) return 'PDF';
+  if (RegExp(r'\bepubs?\b').hasMatch(n)) return 'EPUB';
+  if (RegExp(r'\bpdfs?\b').hasMatch(n)) return 'PDF';
   if (RegExp(r'\b(azw3?|mobi|kfx)\b').hasMatch(n)) return 'Kindle';
+  if (RegExp(r'\b(cbz|cbr)\b').hasMatch(n)) return 'Comic';
   if (RegExp(r'\bm4b\b').hasMatch(n)) return 'M4B';
   if (RegExp(r'\bmp3\b').hasMatch(n)) return 'MP3';
+  if (RegExp(r'\b(flac|m4a|aac|ogg|opus)\b').hasMatch(n)) return 'Audio';
   return '';
 }
 
@@ -108,7 +111,10 @@ class SourceFeed extends ChangeNotifier {
   int pending;
   List<RankedSource> good = const [], slow = const [];
 
-  SourceFeed(List<Future<List<AddonSource>>> jobs) : pending = jobs.length {
+  /// True on an audiobook's page: copies that give no other clue are taken to be audiobooks.
+  final bool audio;
+
+  SourceFeed(List<Future<List<AddonSource>>> jobs, {this.audio = false}) : pending = jobs.length {
     final key = Store.apiKey;
     if (key.isNotEmpty) {
       TorBox.ownedReady(key).timeout(const Duration(seconds: 15)).then((o) {
@@ -217,14 +223,14 @@ class _SourcesSectionState extends State<_SourcesSection> {
                 padding: EdgeInsets.only(bottom: 8),
                 child: Text('Only slow copies were found (few seeders). They may take a long time or never finish.', style: TextStyle(color: C.muted)),
               ),
-            for (var i = 0; i < good.length; i++) _sourceCard(context, good[i], widget.title, widget.author, widget.cover, best: i == 0),
+            for (var i = 0; i < good.length; i++) _sourceCard(context, good[i], widget.title, widget.author, widget.cover, best: i == 0, audioPage: f.audio),
             if (slow.isNotEmpty)
               TextButton(
                 onPressed: () => setState(() => showSlow = !showSlow),
                 child: Text(showSlow ? 'Hide slow copies' : 'Show ${slow.length} slow cop${slow.length == 1 ? 'y' : 'ies'} (under $minSeeders seeders)',
                     style: const TextStyle(color: C.muted)),
               ),
-            if (showSlow) for (final r in slow) _sourceCard(context, r, widget.title, widget.author, widget.cover),
+            if (showSlow) for (final r in slow) _sourceCard(context, r, widget.title, widget.author, widget.cover, audioPage: f.audio),
             if (waiting)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
@@ -257,17 +263,26 @@ String _note(RankedSource r) => switch (r.speed) {
       _ => _sourceNote(r.src),
     };
 
-/// Audiobook or ebook, and the file type if known (e.g. M4B, EPUB). Null when there's no way to tell.
-(bool, String)? _kindOf(AddonSource s) {
-  final f = s.format.isNotEmpty ? s.format.toUpperCase() : _guessFormat('${s.detail} ${s.name}');
-  if (s.kind == 'audio' || f == 'M4B' || f == 'MP3' || RegExp(r'\b(audiobook|unabridged|narrated)\b', caseSensitive: false).hasMatch('${s.detail} ${s.name}')) {
-    return (true, f == 'M4B' || f == 'MP3' ? f : '');
+/// Audiobook or ebook, plus the file type when it can be told (e.g. M4B, EPUB, Pack).
+/// Every copy gets one: with no clue in its name, its size decides, then what kind of book page this is.
+(bool, String) _kindOf(AddonSource s, bool audioPage) {
+  final text = '${s.detail} ${s.name}';
+  final f = (s.format.isNotEmpty ? s.format : _guessFormat(text)).toUpperCase();
+  final pack = RegExp(r'\b(pack|collection|complete|series|\d+\s*(books|epubs|novels|tomos))\b', caseSensitive: false).hasMatch(text);
+  String label(String fmt) => [if (fmt.isNotEmpty) fmt, if (pack) 'Pack'].join('  ·  ');
+  if (s.kind == 'audio' || f == 'M4B' || f == 'MP3' || f == 'AUDIO' ||
+      RegExp(r'\b(audiobooks?|unabridged|narrated|read by)\b', caseSensitive: false).hasMatch(text)) {
+    return (true, label(f == 'M4B' || f == 'MP3' ? f : ''));
   }
-  if (s.kind == 'epub' || s.kind == 'html' || const {'EPUB', 'PDF', 'KINDLE', 'COMIC'}.contains(f.toUpperCase())) {
-    final up = f.toUpperCase();
-    return (false, up == 'KINDLE' ? 'Kindle' : up == 'COMIC' ? 'Comic' : (s.kind == 'html' && f.isEmpty ? 'Web' : up));
+  if (s.kind == 'epub' || s.kind == 'html' || const {'EPUB', 'PDF', 'KINDLE', 'COMIC'}.contains(f) ||
+      RegExp(r'\b(ebooks?|e-books?|novel)\b', caseSensitive: false).hasMatch(text)) {
+    final fmt = f == 'KINDLE' ? 'Kindle' : f == 'COMIC' ? 'Comic' : (s.kind == 'html' && f.isEmpty ? 'Web' : f);
+    return (false, label(fmt));
   }
-  return null;
+  // No clue in the name: book files are small, audiobooks are big.
+  final size = s.size;
+  if (size != null && size > 0) return (size > 120e6, label(''));
+  return (audioPage, label(''));
 }
 
 Widget _formatTag(bool audio, String fmt) => Container(
@@ -282,9 +297,10 @@ Widget _formatTag(bool audio, String fmt) => Container(
       ]),
     );
 
-Widget _sourceCard(BuildContext context, RankedSource r, String title, String author, String cover, {bool best = false}) {
+Widget _sourceCard(BuildContext context, RankedSource r, String title, String author, String cover, {bool best = false, bool audioPage = false}) {
   final s = r.src;
   final (label, color) = _badge(r);
+  final kind = _kindOf(s, audioPage);
   return Padding(
     padding: const EdgeInsets.only(bottom: 8),
     child: Material(
@@ -312,8 +328,7 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                   ],
                 ]),
                 const SizedBox(height: 3),
-                if (_kindOf(s) case final k?)
-                  Padding(padding: const EdgeInsets.only(top: 4), child: _formatTag(k.$1, k.$2)),
+                Padding(padding: const EdgeInsets.only(top: 4), child: _formatTag(kind.$1, kind.$2)),
                 Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),

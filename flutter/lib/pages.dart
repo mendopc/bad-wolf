@@ -1036,7 +1036,8 @@ class _EbookDetailState extends State<EbookDetail> {
       });
     }
     if (!e.isLocal && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
-      addonSources = SourceFeed(Addons.sourceJobs(e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook', (a) => sourceIdFor(a, e), e.title, e.author));
+      final type = e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook';
+      addonSources = SourceFeed(Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author), audio: type == 'audiobook');
     }
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
       matches = TorBox.files(Store.apiKey).then((fs) =>
@@ -1346,7 +1347,7 @@ class _AudioDetailState extends State<AudioDetail> {
     super.initState();
     chapters = _load();
     if (!b.id.startsWith('tbx:') && !b.id.startsWith('addon:') && Addons.enabled().any((a) => a.sources)) {
-      addonSources = SourceFeed(Addons.sourceJobs('audiobook', (_) => 'lv:${b.id}', b.title, b.author));
+      addonSources = SourceFeed(Addons.sourceJobs('audiobook', (_) => 'lv:${b.id}', b.title, b.author), audio: true);
     }
   }
 

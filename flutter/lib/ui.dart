@@ -42,10 +42,12 @@ class Cover extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget img;
     final blank = Container(color: C.card);
+    // Decode covers at the size they're shown, not full size: much less work for big lists of results.
+    final cw = (width * MediaQuery.devicePixelRatioOf(context)).round();
     if (src.startsWith('http')) {
-      img = Image.network(src, fit: BoxFit.cover, errorBuilder: (_, __, ___) => blank);
+      img = Image.network(src, fit: BoxFit.cover, cacheWidth: cw, gaplessPlayback: true, errorBuilder: (_, __, ___) => blank);
     } else if (src.startsWith('file:')) {
-      img = Image.file(File(Store.path(src.substring(5))), fit: BoxFit.cover, errorBuilder: (_, __, ___) => blank);
+      img = Image.file(File(Store.path(src.substring(5))), fit: BoxFit.cover, cacheWidth: cw, errorBuilder: (_, __, ___) => blank);
     } else {
       img = blank;
     }

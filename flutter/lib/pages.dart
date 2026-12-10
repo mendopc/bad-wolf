@@ -29,11 +29,19 @@ class _SearchScreenState extends State<SearchScreen> {
   String status = 'Searches Apple Books, your TorBox, your addons and the free libraries.';
   bool busy = false;
 
+  @override
+  void initState() {
+    super.initState();
+    // Start fetching your TorBox list as soon as Search opens, so it's ready by the time you hit Go.
+    if (Store.apiKey.isNotEmpty) TorBox.files(Store.apiKey).catchError((_) => <TbFile>[]);
+  }
+
   Future<void> _go() async {
     final q = input.text.trim();
     FocusScope.of(context).unfocus();
     if (q.isEmpty) return;
     lastQuery = q;
+    _expanded.clear();
     setState(() {
       busy = true;
       status = 'Searching…';
@@ -97,10 +105,47 @@ class _SearchScreenState extends State<SearchScreen> {
     update();
   }
 
+  // Each section shows its top few results; "Show all" opens up the rest of that section.
+  static const _preview = 4;
+  static final Set<String> _expanded = {};
+
   @override
   Widget build(BuildContext context) {
     final res = lastResults;
-    return ListView(children: [
+    // Only the rows on screen get built (ListView.builder), so long result lists don't slow anything down.
+    final rows = <Widget Function()>[
+      () => _header(),
+      if (res != null)
+        for (final (title, items) in res)
+          if (items.isNotEmpty) ...[
+            () => _sectionHead(title, items.length),
+            for (final i in items.take(_expanded.contains(title) ? items.length : _preview))
+              () => listEntry(context, i, i.author.isEmpty ? (i.audio != null ? 'Audiobook' : 'Ebook') : i.author),
+          ],
+    ];
+    return ListView.builder(itemCount: rows.length, itemBuilder: (_, k) => rows[k]());
+  }
+
+  Widget _sectionHead(String title, int count) {
+    final open = _expanded.contains(title);
+    return Padding(
+      padding: const EdgeInsets.only(right: 12),
+      child: Row(children: [
+        Expanded(child: sectionTitle(title)),
+        if (count > _preview)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: TextButton(
+              onPressed: () => setState(() => open ? _expanded.remove(title) : _expanded.add(title)),
+              child: Text(open ? 'Show less' : 'Show all $count', style: const TextStyle(color: C.accent)),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget _header() {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
         child: Row(children: [
@@ -118,12 +163,6 @@ class _SearchScreenState extends State<SearchScreen> {
       ),
       Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text(status, style: const TextStyle(color: C.muted, fontSize: 13))),
       if (busy) const LinearProgressIndicator(),
-      if (res != null)
-        for (final (title, items) in res)
-          if (items.isNotEmpty) ...[
-            sectionTitle(title),
-            for (final i in items) listEntry(context, i, i.author.isEmpty ? (i.audio != null ? 'Audiobook' : 'Ebook') : i.author),
-          ],
     ]);
   }
 }

@@ -95,7 +95,7 @@ Check it at http://localhost:7171/health. It should say `{"ok":true}`.
 
 ## Good to know
 
-- Bad Wolf opens EPUB, PDF and CBZ. Results are ranked EPUB first, then PDF. Kindle files (MOBI/AZW3) are listed last, because the app can't open them yet.
+- Bad Wolf opens EPUB, PDF, CBZ and Kindle MOBI/AZW3 (turned into EPUB on the phone). Results are ranked EPUB first, then PDF, then Kindle. Kindle KFX files can't be opened.
 - The same torrent found by Prowlarr and Jackett is shown once.
 - If one backend is down or has a wrong key, the others still answer. The log says which one failed.
 - Feeds that don't know the book categories are asked again without them. Results are still checked against the book's title and author.

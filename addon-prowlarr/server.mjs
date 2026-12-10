@@ -355,10 +355,10 @@ function format(name) {
   return '';
 }
 
-// Bad Wolf opens EPUB and PDF; Kindle files need converting first.
+// Bad Wolf opens EPUB, PDF and Kindle (MOBI/AZW3, converted on the phone). EPUB is the best fit.
 function formatRank(f, type) {
   if (type === 'audiobook') return f === 'M4B' ? 0 : f === 'MP3' ? 1 : 2;
-  return { EPUB: 0, PDF: 1, '': 2, Comic: 3, Kindle: 4 }[f] ?? 2;
+  return { EPUB: 0, PDF: 1, Kindle: 1.5, '': 2, Comic: 3 }[f] ?? 2;
 }
 
 // Rough "how soon will this be on the phone": lots of seeders and a small, readable file win.
@@ -369,8 +369,7 @@ function speedScore(rel, f, type) {
   const sizeMB = (rel.size ?? 0) / 1e6;
   let s = Math.log2(seeds + 1) * 10; // 0 seeds = 0, 1 = 10, 7 = 30, 30+ = 50
   if (type === 'audiobook') s -= formatRank(f, type) * 3;
-  else if (f === 'Kindle') s -= 40; // the app can't open these yet
-  else s -= formatRank(f, type) * 6; // EPUB 0, PDF 6, unknown 12, comic 18
+  else s -= formatRank(f, type) * 6; // EPUB 0, PDF 6, Kindle 9, unknown 12, comic 18
   if (type !== 'audiobook' && sizeMB > 150) s -= 20; // packs: slower, and you have to pick a book
   if (sizeMB > 2000) s -= 10;
   return s;

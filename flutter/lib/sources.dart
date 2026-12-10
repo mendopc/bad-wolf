@@ -55,7 +55,7 @@ const minSeeders = 3;
 
 double _formatPenalty(AddonSource s) {
   final f = s.format.isNotEmpty ? s.format : _guessFormat('${s.detail} ${s.name}');
-  if (f == 'Kindle') return 40.0; // Bad Wolf can't open these yet
+  if (f == 'Kindle') return 10.0; // opens fine (converted to EPUB on the phone), but EPUB and PDF come first
   if ((s.size ?? 0) > 150e6 && f != 'M4B' && f != 'MP3') return 20.0; // packs
   return switch (f) { 'EPUB' || 'M4B' => 0.0, 'PDF' || 'MP3' => 6.0, 'Comic' => 18.0, _ => 12.0 };
 }
@@ -310,14 +310,15 @@ Future<void> _fromOwned(BuildContext context, int id) async {
   }
 }
 
-bool _isBook(String name) => RegExp(r'\.(epub|pdf|cbz|txt|html?)$', caseSensitive: false).hasMatch(name);
+bool _isBook(String name) => RegExp(r'\.(epub|pdf|cbz|mobi|azw3?|prc|txt|html?)$', caseSensitive: false).hasMatch(name);
 
 int _bookRank(String name) {
   final n = name.toLowerCase();
   if (n.endsWith('.epub')) return 0;
   if (n.endsWith('.pdf')) return 1;
-  if (n.endsWith('.cbz')) return 2;
-  return 3;
+  if (RegExp(r'\.(azw3|mobi|azw|prc)$').hasMatch(n)) return 2;
+  if (n.endsWith('.cbz')) return 3;
+  return 4;
 }
 
 Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files) async {
@@ -331,8 +332,8 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files) a
     return;
   }
   if (books.isEmpty) {
-    final kindle = files.any((f) => RegExp(r'\.(mobi|azw3?|kfx)$', caseSensitive: false).hasMatch(f.name));
-    toast(context, kindle ? 'TorBox has it, but only as a Kindle file. Pick an EPUB or PDF source instead.' : 'TorBox has it, but there is no EPUB or PDF inside.');
+    final kfx = files.any((f) => RegExp(r'\.kfx$', caseSensitive: false).hasMatch(f.name));
+    toast(context, kfx ? "TorBox has it, but only as a Kindle KFX file, which Bad Wolf can't open. Pick another source." : 'TorBox has it, but there is no book file inside.');
     return;
   }
 

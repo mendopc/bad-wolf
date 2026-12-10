@@ -1228,7 +1228,7 @@ class TorBox {
         final full = (f['name'] ?? '') as String;
         final short = (f['short_name'] ?? '') as String;
         final name = short.isNotEmpty ? short : full.split('/').last;
-        if (isAudio(name) || name.toLowerCase().endsWith('.epub') || name.toLowerCase().endsWith('.pdf')) {
+        if (isAudio(name) || RegExp(r'\.(epub|pdf|mobi|azw3?|prc)$', caseSensitive: false).hasMatch(name)) {
           out.add(TbFile(d['_kind'] as String, d['id'] as int, Meta.decode((d['name'] ?? '') as String), f['id'] as int, name));
         }
       }

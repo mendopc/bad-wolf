@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
@@ -7,8 +8,9 @@ import 'package:pdfx/pdfx.dart';
 import 'package:xml/xml.dart';
 
 import 'data.dart';
+import 'mobi.dart';
 
-// Turns a file the user owns (EPUB, PDF, CBZ, TXT or HTML) into a book on the shelf.
+// Turns a file the user owns (EPUB, PDF, CBZ, Kindle MOBI/AZW3, TXT or HTML) into a book on the shelf.
 // Everything is stored under imports/bookN inside the app's own folder.
 class Importer {
   static int _newId() => -(DateTime.now().millisecondsSinceEpoch ~/ 1000 % 2000000000);
@@ -24,8 +26,16 @@ class Importer {
       return _comic(zip, baseName);
     }
     if (head == '%PDF') return _pdf(bytes, baseName);
-    if (bytes.length > 68 && String.fromCharCodes(bytes.sublist(60, 68)) == 'BOOKMOBI') {
-      throw Exception('Kindle MOBI/AZW files are not supported yet. Convert it to EPUB first.');
+    if (Mobi.isMobi(bytes)) {
+      // Kindle book: turn it into an EPUB in the background (big books take a moment), then import that.
+      final files = await Isolate.run(() => Mobi.toEpubFiles(bytes));
+      final zip = Archive();
+      files.forEach((name, data) => zip.addFile(ArchiveFile(name, data.length, data)));
+      return _epub(zip, baseName);
+    }
+    final magic = String.fromCharCodes(bytes.take(8));
+    if (magic.startsWith('TPZ') || magic.startsWith('CONT') || magic.contains('DRMION')) {
+      throw Exception("That's a Kindle KFX or Topaz book, which Bad Wolf can't open. Pick an EPUB, AZW3 or MOBI copy.");
     }
     final sample = bytes.take(4000);
     if (sample.where((b) => b == 0).length > 4) throw Exception("Bad Wolf can't open that kind of file");

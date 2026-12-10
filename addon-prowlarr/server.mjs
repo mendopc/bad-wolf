@@ -67,16 +67,18 @@ async function prowlarrIndexers() {
   }
 }
 
-async function prowlarrSearch(query, type, indexerId, deadline) {
+async function prowlarrSearch(query, type, indexerId, deadline, withCategories = true) {
   const u = new URL(PROWLARR_URL + '/api/v1/search');
   u.searchParams.set('query', query);
   u.searchParams.set('type', 'search');
   u.searchParams.set('limit', '100');
-  for (const c of CATEGORIES[type] ?? CATEGORIES.ebook) u.searchParams.append('categories', String(c));
+  if (withCategories) for (const c of CATEGORIES[type] ?? CATEGORIES.ebook) u.searchParams.append('categories', String(c));
   if (indexerId) u.searchParams.append('indexerIds', indexerId);
   const r = await fetch(u, { headers: { 'X-Api-Key': PROWLARR_API_KEY }, signal: left(deadline) });
   if (r.status === 401) throw new Error('Prowlarr rejected the API key');
-  if (!r.ok) throw new Error('Prowlarr HTTP ' + r.status);
+  // 400 usually means this indexer can't search the book categories: ask again without them (sameBook() still filters).
+  if (r.status === 400 && withCategories) return prowlarrSearch(query, type, indexerId, deadline, false);
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 120).replace(/\s+/g, ' '));
   const list = await r.json();
   return (Array.isArray(list) ? list : [])
     .filter((x) => (x.protocol ?? 'torrent') === 'torrent')
@@ -209,15 +211,18 @@ const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map(
 // Whatever has answered by the deadline is used; slow or broken ones are skipped and named in the log.
 // Only when every one of them fails does the error reach the app (as "nothing found").
 async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS) {
-  const jobs = []; // { name, promise }
-  if (PROWLARR_API_KEY) {
-    for (const ix of await prowlarrIndexers()) jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', promise: prowlarrSearch(query, type, ix.id, deadline) });
-  }
-  for (const f of FEEDS) {
-    for (const part of await feedsOf(f)) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, promise: torznabSearch(part, query, type, deadline) });
-  }
+  // Work out every indexer to ask first, then start them all together, so each error is caught.
+  const [prowlarrList, feedLists] = await Promise.all([
+    PROWLARR_API_KEY ? prowlarrIndexers() : Promise.resolve([]),
+    Promise.all(FEEDS.map(feedsOf)),
+  ]);
+  const jobs = []; // { name, run }
+  for (const ix of prowlarrList) jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: () => prowlarrSearch(query, type, ix.id, deadline) });
+  FEEDS.forEach((f, i) => {
+    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: () => torznabSearch(part, query, type, deadline) });
+  });
   if (!jobs.length) return [];
-  const done = await Promise.allSettled(jobs.map((j) => j.promise));
+  const done = await Promise.allSettled(jobs.map((j) => j.run()));
   const failed = [], slow = [];
   done.forEach((d, i) => {
     if (d.status !== 'rejected') return;
@@ -692,6 +697,10 @@ const server = http.createServer(async (req, res) => {
     return send(res, 500, { error: e.message });
   }
 });
+
+// Never let one stray error stop the addon: log it and keep serving.
+process.on('unhandledRejection', (e) => console.error(new Date().toISOString(), 'unhandled', e?.message ?? e));
+process.on('uncaughtException', (e) => console.error(new Date().toISOString(), 'uncaught', e?.message ?? e));
 
 server.listen(PORT, () => {
   console.log('Bad Wolf addon on port ' + PORT + ', searching: ' + backends().join(', '));

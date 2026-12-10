@@ -15,9 +15,9 @@ if (-not $admin) {
 function Step($n, $text) { Write-Host ""; Write-Host "[$n/6] $text" -ForegroundColor Cyan }
 
 try {
-    Step 1 'Installing Prowlarr and Node.js (winget)...'
+    Step 1 'Installing Prowlarr, Jackett and Node.js (winget)...'
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw 'winget is missing. Install "App Installer" from the Microsoft Store, then run this again.' }
-    foreach ($id in 'TeamProwlarr.Prowlarr', 'OpenJS.NodeJS.LTS') {
+    foreach ($id in 'TeamProwlarr.Prowlarr', 'Jackett.Jackett', 'OpenJS.NodeJS.LTS') {
         winget list -e --id $id --accept-source-agreements *> $null
         if ($LASTEXITCODE -eq 0) { Write-Host "  $id is already installed" }
         else {
@@ -49,6 +49,19 @@ try {
     $apiKey = ([xml](Get-Content $cfg)).Config.ApiKey
     if (-not $apiKey) { throw 'No ApiKey in Prowlarr config.xml yet. Run this again in a minute.' }
     Write-Host '  Got the Prowlarr API key'
+
+    # Jackett: its indexers become a Torznab feed for the addon (step 3 reads its key).
+    $jsvc = Get-Service -Name Jackett -ErrorAction SilentlyContinue
+    if ($jsvc) {
+        Set-Service Jackett -StartupType Automatic
+        if ($jsvc.Status -ne 'Running') { Start-Service Jackett }
+        Write-Host '  Jackett runs as a Windows service (starts with Windows)'
+    } else {
+        $jexe = @("$env:ProgramData\Jackett\JackettTray.exe", "$env:ProgramData\Jackett\JackettConsole.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($jexe -and -not (Get-Process JackettTray, JackettConsole -ErrorAction SilentlyContinue)) { Start-Process $jexe }
+    }
+    for ($i = 0; $i -lt 45 -and -not (Test-Path "$env:ProgramData\Jackett\ServerConfig.json"); $i++) { Start-Sleep 2 }
+    if (-not (Test-Path "$env:ProgramData\Jackett\ServerConfig.json")) { Write-Host "  Jackett hasn't started yet; run this again in a minute to add it." -ForegroundColor Yellow }
 
     Step 3 'Writing addon settings...'
     $envFile = Join-Path $here 'settings.cmd'
@@ -137,8 +150,9 @@ call "%~dp0settings.cmd"
     Write-Host "  $link" -ForegroundColor Green
     Write-Host '(It is copied to the clipboard and saved in install-link.txt.)'
     Write-Host ''
-    Write-Host 'Next: open http://localhost:9696, set a Prowlarr login, and add book indexers.'
+    Write-Host 'Next: add book indexers in Prowlarr (http://localhost:9696) and/or Jackett (http://localhost:9117).'
     Start-Process 'http://localhost:9696'
+    if (Test-Path "$env:ProgramData\Jackett\ServerConfig.json") { Start-Process 'http://localhost:9117' }
 } catch {
     Write-Host ''
     Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red

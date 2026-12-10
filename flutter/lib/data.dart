@@ -524,6 +524,9 @@ class Addons {
   static final Map<String, String> _types = {};
   static String typeOf(Ebook e) => _types[e.url] ?? 'ebook';
 
+  /// Marks a catalog book (e.g. an Apple Books audiobook) as an audiobook, so its page asks addons for audiobook copies.
+  static void markAudiobook(String url) => _types[url] = 'audiobook';
+
   static List<(String, Ebook)> _items(Addon a, String body) {
     final j = jsonDecode(body);
     final list = (j is Map ? (j['items'] ?? j['metas'] ?? []) : j) as List;
@@ -557,10 +560,27 @@ class Addons {
 
   /// Asks one addon where this book can be read or heard. `id` is the addon's own id for its items,
   /// or pg:<n>, ia:<id>, lv:<id>, ol:<key> for built-in books.
-  static Future<List<AddonSource>> sources(Addon a, String type, String id, String title, String author) async {
+  /// Gives copies in batches as they arrive: an addon that streams (one JSON line per indexer, see ADDONS.md)
+  /// shows each indexer's copies right away; any other addon gives one batch with everything.
+  static Stream<List<AddonSource>> sources(Addon a, String type, String id, String title, String author) async* {
     final u = Uri.parse('${a.base}sources/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}.json')
-        .replace(queryParameters: {'title': title, 'author': author});
-    final j = jsonDecode(await Net.text(u.toString()));
+        .replace(queryParameters: {'title': title, 'author': author, 'stream': '1'});
+    final r = await Net.client.send(http.Request('GET', u)..headers.addAll(Net.ua)).timeout(const Duration(seconds: 30));
+    if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
+    final text = r.stream.transform(const Utf8Decoder(allowMalformed: true));
+    if ((r.headers['content-type'] ?? '').contains('ndjson')) {
+      await for (final line in text.transform(const LineSplitter())) {
+        if (line.trim().isEmpty) continue;
+        try {
+          yield _parseSources(a, jsonDecode(line));
+        } catch (_) {} // one bad line doesn't lose the rest
+      }
+    } else {
+      yield _parseSources(a, jsonDecode(await text.join()));
+    }
+  }
+
+  static List<AddonSource> _parseSources(Addon a, Object? j) {
     final out = <AddonSource>[];
     for (final o in ((j is Map ? j['sources'] : null) ?? []) as List) {
       if (o is! Map) continue;
@@ -588,10 +608,9 @@ class Addons {
     return out;
   }
 
-  /// One request per addon with sources, so each addon's copies can be shown the moment it answers.
-  static List<Future<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author) => [
-        for (final a in enabled().where((a) => a.sources))
-          sources(a, type, idFor(a), title, author).timeout(const Duration(seconds: 60)).catchError((_) => <AddonSource>[]),
+  /// One stream per addon with sources, so each batch of copies can be shown the moment it arrives.
+  static List<Stream<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author) => [
+        for (final a in enabled().where((a) => a.sources)) sources(a, type, idFor(a), title, author),
       ];
 }
 
@@ -954,6 +973,9 @@ class AppleBooks {
   /// Release dates for Apple books, by their url. A date in the future means it's a pre-order: not out yet.
   static final Map<String, DateTime> released = {};
 
+  /// How many ratings each Apple book has, by its url: a rough "how popular is it".
+  static final Map<String, int> ratings = {};
+
   /// When this Apple book comes out, if that's still in the future (null if it's out, or unknown).
   static Future<DateTime?> notOutUntil(String url) async {
     final d = await releaseDate(url);
@@ -1016,8 +1038,25 @@ class AppleBooks {
     final u = Uri.https('itunes.apple.com', '/search', {'media': 'ebook', 'entity': 'ebook', 'country': 'us', ...params});
     final j = jsonDecode(await Net.text(u.toString()));
     final list = ((j is Map ? j['results'] : null) ?? []) as List;
+    for (final x in list.whereType<Map>()) {
+      final n = x['userRatingCount'];
+      if (n is num && x['trackId'] != null) ratings['apple:${x['trackId']}'] = n.toInt();
+    }
     return _unique(list.whereType<Map>().map((x) => _book('${x['trackId'] ?? ''}', '${x['trackName'] ?? ''}', '${x['artistName'] ?? ''}',
         '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}', '${x['releaseDate'] ?? ''}')));
+  }
+
+  /// Audiobooks in Apple's catalog, most relevant first. They're catalog entries: their page finds copies to play.
+  static Future<List<Ebook>> audiobooks(String q) async {
+    final u = Uri.https('itunes.apple.com', '/search', {'media': 'audiobook', 'entity': 'audiobook', 'country': 'us', 'term': q, 'limit': '25'});
+    final j = jsonDecode(await Net.text(u.toString()));
+    final list = ((j is Map ? j['results'] : null) ?? []) as List;
+    final out = _unique(list.whereType<Map>().map((x) => _book('${x['collectionId'] ?? ''}', Meta.decode('${x['collectionName'] ?? ''}').replaceAll(RegExp(r'\s*\((Unabridged|Abridged)\)\s*$', caseSensitive: false), ''),
+        '${x['artistName'] ?? ''}', '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}', '${x['releaseDate'] ?? ''}')));
+    for (final e in out) {
+      Addons.markAudiobook(e.url);
+    }
+    return out;
   }
 
   static Future<List<Ebook>> search(String q) => _search({'term': q, 'limit': '40'});

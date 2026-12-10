@@ -106,7 +106,7 @@ Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? 
     );
 
 /// Whether an item is an audiobook (addon items say which in their own listing).
-bool isAudiobook(Item i) => i.audio != null || (i.ebook!.url.startsWith('addon:') && Addons.typeOf(i.ebook!) == 'audiobook');
+bool isAudiobook(Item i) => i.audio != null || Addons.typeOf(i.ebook!) == 'audiobook';
 
 /// A small "Audiobook" / "Ebook" tag, so it's obvious at a glance which one a result is.
 Widget kindTag(bool audio) => Container(

@@ -210,7 +210,8 @@ const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map(
 // Asks every indexer (each Prowlarr indexer, each Jackett indexer, every other Torznab feed) at once.
 // Whatever has answered by the deadline is used; slow or broken ones are skipped and named in the log.
 // Only when every one of them fails does the error reach the app (as "nothing found").
-async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS) {
+// onBatch (optional) gets each indexer's new releases the moment that indexer answers, so they can be sent on right away.
+async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS, onBatch = null) {
   // Work out every indexer to ask first, then start them all together, so each error is caught.
   const [prowlarrList, feedLists] = await Promise.all([
     PROWLARR_API_KEY ? prowlarrIndexers() : Promise.resolve([]),
@@ -222,7 +223,25 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS)
     for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: () => torznabSearch(part, query, type, deadline) });
   });
   if (!jobs.length) return [];
-  const done = await Promise.allSettled(jobs.map((j) => j.run()));
+  const sent = new Set();
+  const done = await Promise.allSettled(jobs.map((j) => j.run().then((rels) => {
+    if (onBatch) {
+      const fresh = [];
+      for (const rel of rels ?? []) {
+        if ((rel.seeders ?? MIN_SEEDERS) < MIN_SEEDERS) continue;
+        const k = rel.infoHash?.toLowerCase() || (rel.title ?? '').toLowerCase() + '|' + (rel.size ?? '');
+        if (sent.has(k)) continue; // already sent from another indexer
+        sent.add(k);
+        fresh.push(rel);
+      }
+      try {
+        if (fresh.length) onBatch(fresh);
+      } catch (e) {
+        console.error(new Date().toISOString(), 'batch', e.message);
+      }
+    }
+    return rels;
+  })));
   const failed = [], slow = [];
   done.forEach((d, i) => {
     if (d.status !== 'rejected') return;
@@ -614,6 +633,35 @@ async function sourcesFor(type, id, title, author, base) {
   return out.filter(Boolean);
 }
 
+// Like sourcesFor, but hands each indexer's copies to write() as soon as that indexer answers,
+// instead of waiting for the slowest one. Used when the app asks with ?stream=1.
+async function streamSources(type, id, title, author, base, write) {
+  if (id.startsWith('r_') || !title) {
+    const s = await sourcesFor(type, id, title, author, base);
+    if (s.length) write(s);
+    return;
+  }
+  const short = shortTitle(title);
+  const ln = lastName(author);
+  const deadline = Date.now() + SEARCH_TIMEOUT_MS;
+  let count = 0;
+  const writes = [];
+  const onBatch = (rels) => {
+    const ok = rank(rels.filter((r) => sameBook(title, author, r.title)), type).slice(0, Math.max(0, MAX_SOURCES - count));
+    if (!ok.length) return;
+    count += ok.length;
+    writes.push(Promise.all(ok.map((x) => toSource(x.rel, type, base).catch(() => null))).then((l) => {
+      const s = l.filter(Boolean);
+      if (s.length) write(s);
+    }));
+  };
+  const quiet = (e) => console.error(new Date().toISOString(), 'stream', JSON.stringify(title), e.message);
+  await searchAll((short + ' ' + ln).trim(), type, deadline, onBatch).catch(quiet);
+  // Nothing matched with the author's name in the search: try the title alone if there's time.
+  if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch).catch(quiet);
+  await Promise.all(writes);
+}
+
 async function searchItems(type, q) {
   if (!q.trim()) return [];
   const found = rank(await searchAll(q.trim(), type), type).slice(0, 60);
@@ -636,7 +684,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.3.0',
+  version: '1.4.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -678,6 +726,19 @@ const server = http.createServer(async (req, res) => {
     if (a === 'sources' && b && c?.endsWith('.json')) {
       const type = b === 'audiobook' ? 'audiobook' : 'ebook';
       const id = c.slice(0, -5);
+      if (u.searchParams.get('stream') === '1') {
+        // One line of JSON per indexer as it answers ({"sources":[...]}), so the app can show them right away.
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+        const write = (s) => {
+          if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ sources: s }) + '\n');
+        };
+        try {
+          await streamSources(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base, write);
+        } catch (e) {
+          console.error(new Date().toISOString(), u.pathname, e.message);
+        }
+        return res.end();
+      }
       const sources = await sourcesFor(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base);
       return send(res, 200, { sources });
     }

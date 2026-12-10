@@ -50,3 +50,7 @@ Each source can also carry an optional "detail" line (format, size, seeders…) 
 Kinds: epub (downloaded to the device), html (read online), audio (streamed chapters), magnet or torrent (sent to TorBox).
 
 Return { "sources": [] } when you have nothing. Bad Wolf shows every source as a button, and nothing runs until you tap one.
+
+### Optional: send sources as you find them
+
+Bad Wolf adds `stream=1` to every sources request. An addon that searches several places can answer with `Content-Type: application/x-ndjson` and write one `{ "sources": [...] }` per line as each place answers; Bad Wolf shows each line's sources right away. Addons that ignore `stream=1` and answer with one JSON object work exactly as before (static files on GitHub Pages included).

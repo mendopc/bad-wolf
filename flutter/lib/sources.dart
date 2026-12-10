@@ -114,7 +114,7 @@ class SourceFeed extends ChangeNotifier {
   /// True on an audiobook's page: copies that give no other clue are taken to be audiobooks.
   final bool audio;
 
-  SourceFeed(List<Future<List<AddonSource>>> jobs, {this.audio = false}) : pending = jobs.length {
+  SourceFeed(List<Stream<List<AddonSource>>> jobs, {this.audio = false}) : pending = jobs.length {
     final key = Store.apiKey;
     if (key.isNotEmpty) {
       TorBox.ownedReady(key).timeout(const Duration(seconds: 15)).then((o) {
@@ -123,13 +123,26 @@ class SourceFeed extends ChangeNotifier {
       }).catchError((_) {});
     }
     for (final j in jobs) {
-      j.then((l) {
+      var done = false;
+      late final StreamSubscription<List<AddonSource>> sub;
+      Timer? limit;
+      void finish() {
+        if (done) return;
+        done = true;
+        limit?.cancel();
+        pending--;
+        notifyListeners();
+      }
+
+      sub = j.listen((l) {
         _all.addAll(l);
         _rerank();
         _checkCached(l);
-      }).catchError((_) {}).whenComplete(() {
-        pending--;
-        notifyListeners();
+      }, onError: (_) => finish(), onDone: finish, cancelOnError: true);
+      // An addon gets a minute in all; whatever it sent by then stays.
+      limit = Timer(const Duration(seconds: 60), () {
+        sub.cancel();
+        finish();
       });
     }
   }

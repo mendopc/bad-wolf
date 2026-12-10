@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -62,6 +63,9 @@ class _SearchScreenState extends State<SearchScreen> {
               'tbx:${f.kind}:${f.downloadId}:${f.fileId}')));
         }
       }
+      for (final i in out) {
+        _pop[i] = 25; // already yours
+      }
       return out;
     }
 
@@ -69,12 +73,15 @@ class _SearchScreenState extends State<SearchScreen> {
     // Every source runs at once and its section appears as soon as it answers; nothing waits for the slowest one.
     final sources = <(String, String, Future<List<Item>> Function(), Duration)>[
       ('In your TorBox', 'TorBox', torbox, const Duration(seconds: 10)),
-      ('Books', 'Apple Books', () async => (await appleFirst(() => AppleBooks.search(q), () => OL.search(q))).map(Item.e).toList(),
+      ('Books', 'Apple Books', () async => _rated((await appleFirst(() => AppleBooks.search(q), () => OL.search(q))).map(Item.e).toList(), 30),
+          const Duration(seconds: 22)),
+      ('Audiobooks', 'Apple Books audiobooks', () async => _rated((await AppleBooks.audiobooks(q)).map(Item.e).toList(), 30),
           const Duration(seconds: 22)),
       for (final a in addons)
-        ('From ${a.name}', a.name, () async => (await Addons.search(a, q)).map((x) => Item.e(x.$2)).toList(), const Duration(seconds: 40)),
-      ('Free audiobooks', 'LibriVox', () async => (await IA.search(q)).map(Item.a).toList(), const Duration(seconds: 12)),
-      ('Free ebooks', 'Project Gutenberg', () async => (await Gutenberg.search(q)).map(Item.e).toList(), const Duration(seconds: 12)),
+        ('From ${a.name}', a.name, () async => _rated((await Addons.search(a, q)).map((x) => Item.e(x.$2)).toList(), 0),
+            const Duration(seconds: 40)),
+      ('Free audiobooks', 'LibriVox', () async => _rated((await IA.search(q)).map(Item.a).toList(), 15), const Duration(seconds: 12)),
+      ('Free ebooks', 'Project Gutenberg', () async => _rated((await Gutenberg.search(q)).map(Item.e).toList(), 15), const Duration(seconds: 12)),
     ];
     final gen = ++_gen;
     final results = <(String, List<Item>)>[for (final s in sources) (s.$1, const <Item>[])];
@@ -105,6 +112,64 @@ class _SearchScreenState extends State<SearchScreen> {
     update();
   }
 
+  // ---------- top 10 ebooks / audiobooks: best match to the search, then most popular ----------
+
+  /// How popular each result is (0 to about 40), set when its source answers.
+  static final _pop = Expando<double>();
+
+  /// Popularity from where a result came: its place in the source's own list (each source lists its most
+  /// popular or most relevant first, worth up to `byOrder`), Apple's rating counts, and seeders for torrents.
+  static List<Item> _rated(List<Item> l, double byOrder) {
+    for (var k = 0; k < l.length; k++) {
+      final i = l[k];
+      var p = byOrder * (1 - k / math.max(l.length, 10));
+      final e = i.ebook;
+      if (e != null) {
+        final n = AppleBooks.ratings[e.url];
+        if (n != null) p += math.min(20, math.log(n + 1) / math.ln2 * 2); // 1k ratings ≈ +20
+        final seeds = RegExp(r'(\d+)\s*seeders?').firstMatch(e.author);
+        if (seeds != null) p += math.min(30, math.log(int.parse(seeds.group(1)!) + 1) / math.ln2 * 5); // 63+ seeders ≈ +30
+      }
+      _pop[i] = p;
+    }
+    return l;
+  }
+
+  /// How well a result matches what was typed: 0 (not at all) to 1 (every word, title starts with it).
+  static double _match(Item i, String q) {
+    final want = Meta.words(q);
+    if (want.isEmpty) return 0;
+    final t = Meta.words(i.title);
+    final all = {...t, ...Meta.words(i.author)};
+    final hits = want.where(all.contains).length / want.length;
+    final inTitle = want.where(t.contains).length / want.length;
+    final starts = i.title.toLowerCase().trim().startsWith(q.toLowerCase().trim()) ? 0.15 : 0.0;
+    return math.min(1, hits * 0.6 + inTitle * 0.25 + starts);
+  }
+
+  /// The 10 best of one kind across every source: a good match first, then the most popular. One per title and author.
+  static List<Item> _top(List<(String, List<Item>)> res, String q, bool audio) {
+    final scored = <(double, Item)>[];
+    for (final (_, items) in res) {
+      for (final i in items) {
+        if (isAudiobook(i) != audio) continue;
+        final m = _match(i, q);
+        if (m < 0.5) continue; // not really what was searched for
+        scored.add((m * 100 + (_pop[i] ?? 0), i));
+      }
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    final seen = <String>{};
+    final out = <Item>[];
+    for (final (_, i) in scored) {
+      final k = '${Meta.words(i.title).join(' ')}|${Meta.words(i.author).take(2).join(' ')}';
+      if (!seen.add(k)) continue;
+      out.add(i);
+      if (out.length == 10) break;
+    }
+    return out;
+  }
+
   // Each section shows its top few results; "Show all" opens up the rest of that section.
   static const _preview = 4;
   static final Set<String> _expanded = {};
@@ -113,8 +178,20 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     final res = lastResults;
     // Only the rows on screen get built (ListView.builder), so long result lists don't slow anything down.
+    final topE = res == null ? const <Item>[] : _top(res, lastQuery, false);
+    final topA = res == null ? const <Item>[] : _top(res, lastQuery, true);
+    String sub(Item i) => i.author.isEmpty ? (isAudiobook(i) ? 'Audiobook' : 'Ebook') : i.author;
     final rows = <Widget Function()>[
       () => _header(),
+      if (topE.isNotEmpty) ...[
+        () => sectionTitle('Top ebooks'),
+        for (final i in topE) () => listEntry(context, i, sub(i), showKind: true),
+      ],
+      if (topA.isNotEmpty) ...[
+        () => sectionTitle('Top audiobooks'),
+        for (final i in topA) () => listEntry(context, i, sub(i), showKind: true),
+      ],
+      if (res != null && (topE.isNotEmpty || topA.isNotEmpty)) () => sectionTitle('Everything found, by where it came from'),
       if (res != null)
         for (final (title, items) in res)
           if (items.isNotEmpty) ...[
@@ -1036,7 +1113,7 @@ class _EbookDetailState extends State<EbookDetail> {
       });
     }
     if (!e.isLocal && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
-      final type = e.url.startsWith('addon:') ? Addons.typeOf(e) : 'ebook';
+      final type = Addons.typeOf(e); // 'ebook' unless the book is known to be an audiobook
       addonSources = SourceFeed(Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author), audio: type == 'audiobook');
     }
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
@@ -1122,7 +1199,7 @@ class _EbookDetailState extends State<EbookDetail> {
                 : e.url.startsWith('ol:')
                     ? 'Book  ·  Open Library'
                     : e.url.startsWith('apple:')
-                    ? 'Book  ·  Apple Books'
+                    ? (Addons.typeOf(e) == 'audiobook' ? 'Audiobook  ·  Apple Books' : 'Book  ·  Apple Books')
                     : e.url.startsWith('addon:')
                     ? 'Book  ·  ${Addons.find(e.url.split(':')[1])?.name ?? 'Addon'}'
                     : 'Ebook  ·  Project Gutenberg';

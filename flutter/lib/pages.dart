@@ -246,8 +246,29 @@ class _SearchScreenState extends State<SearchScreen> {
 
 // ---------- Library ----------
 
-class LibraryScreen extends StatelessWidget {
+class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
+  @override
+  State<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends State<LibraryScreen> {
+  // Redraw whenever anything in the app changes (a download finishes, a series is found, a sort is picked).
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    appChanged.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    appChanged.removeListener(_changed);
+    super.dispose();
+  }
 
   String _ebookLabel(Ebook e) => '${(Store.progress(e.id) * 100).round()}% read${e.author.isNotEmpty ? '  ·  ${e.author}' : ''}';
 
@@ -348,10 +369,11 @@ class LibraryScreen extends StatelessWidget {
               child: ChoiceChip(
                 label: Text(sorts[i]),
                 selected: Store.librarySort == i,
-                onSelected: (_) {
-                  Store.librarySort = i;
-                  refreshApp();
-                },
+                showCheckmark: false,
+                selectedColor: C.accent,
+                backgroundColor: C.card,
+                labelStyle: TextStyle(color: Store.librarySort == i ? Colors.black : Colors.white, fontWeight: FontWeight.w600),
+                onSelected: (_) => setState(() => Store.librarySort = i),
               ),
             ),
         ]),

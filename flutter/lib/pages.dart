@@ -253,18 +253,83 @@ class LibraryScreen extends StatelessWidget {
 
   String _audioLabel(Book b) {
     final pr = Store.audioProgress(b.id);
-    if (pr == null) return b.author;
+    final off = Offline.isComplete(b.id) ? '  ·  Saved on this phone' : '';
+    if (pr == null) return '${b.author}$off';
     final total = Store.chapterCount(b.id);
-    return 'Chapter ${pr.chapter + 1}${total > 0 ? ' of $total' : ''}  ·  ${fmtMs(pr.positionMs)}';
+    return 'Chapter ${pr.chapter + 1}${total > 0 ? ' of $total' : ''}  ·  ${fmtMs(pr.positionMs)}$off';
+  }
+
+  static const sorts = ['Recent', 'Title', 'Author', 'Added', 'Progress', 'Series'];
+
+  static String _sortTitle(String t) => t.toLowerCase().replaceFirst(RegExp(r'^(the|a|an)\s+'), '');
+  static String _lastName(String a) => a.trim().split(RegExp(r'\s+')).last.toLowerCase();
+
+  List<Ebook> _sorted(List<Ebook> l) {
+    final out = l.toList();
+    switch (Store.librarySort) {
+      case 1:
+        out.sort((a, b) => _sortTitle(a.title).compareTo(_sortTitle(b.title)));
+      case 2:
+        out.sort((a, b) {
+          final c = _lastName(a.author).compareTo(_lastName(b.author));
+          return c != 0 ? c : _sortTitle(a.title).compareTo(_sortTitle(b.title));
+        });
+      case 3:
+        out.sort((a, b) => Store.added(b.id).compareTo(Store.added(a.id)));
+      case 4:
+        out.sort((a, b) => Store.progress(b.id).compareTo(Store.progress(a.id)));
+      default:
+        out.sort((a, b) => Store.lastRead(b.id).compareTo(Store.lastRead(a.id)));
+    }
+    return out;
+  }
+
+  // Series view: books grouped under their series (looked up once on Open Library and remembered).
+  static bool _looking = false;
+  List<Widget> _bySeries(BuildContext context, List<Ebook> books) {
+    final groups = <String, List<Ebook>>{};
+    final unknown = <Ebook>[];
+    for (final e in books) {
+      final s = Store.seriesOf(e.title, e.author);
+      if (s == null) unknown.add(e);
+      groups.putIfAbsent(s == null || s.isEmpty ? '' : s, () => []).add(e);
+    }
+    if (unknown.isNotEmpty && !_looking) {
+      _looking = true;
+      () async {
+        for (final e in unknown.where((e) => e.author.isNotEmpty).take(40)) {
+          try {
+            await Series.nameOf(e.title, e.author);
+          } catch (_) {}
+        }
+        _looking = false;
+        refreshApp();
+      }();
+    }
+    final names = groups.keys.where((k) => k.isNotEmpty).toList()..sort((a, b) => _sortTitle(a).compareTo(_sortTitle(b)));
+    return [
+      for (final n in names) ...[
+        sectionTitle(n),
+        for (final e in groups[n]!..sort((a, b) => _sortTitle(a.title).compareTo(_sortTitle(b.title)))) listEntry(context, Item.e(e), _ebookLabel(e)),
+      ],
+      if (groups[''] != null) ...[
+        sectionTitle(unknown.isNotEmpty && _looking ? 'Looking up series…' : 'Not in a series'),
+        for (final e in _sorted(groups['']!)) listEntry(context, Item.e(e), _ebookLabel(e)),
+      ],
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
     final ebooks = Store.ebooks();
-    final local = ebooks.where((e) => e.isLocal).toList()..sort((a, b) => Store.lastRead(b.id).compareTo(Store.lastRead(a.id)));
-    final online = ebooks.where((e) => !e.isLocal).toList();
-    final audio = Store.library();
+    final local = _sorted(ebooks.where((e) => e.isLocal).toList());
+    final online = _sorted(ebooks.where((e) => !e.isLocal).toList());
+    final audio = Store.library().toList();
+    if (Store.librarySort == 1) audio.sort((a, b) => _sortTitle(a.title).compareTo(_sortTitle(b.title)));
+    if (Store.librarySort == 2) audio.sort((a, b) => _lastName(a.author).compareTo(_lastName(b.author)));
+    if (Store.librarySort == 0) audio.sort((a, b) => Store.lastPlayed(b.id).compareTo(Store.lastPlayed(a.id)));
     final recent = recentItems().take(15).toList();
+    final seriesView = Store.librarySort == 5;
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
@@ -274,16 +339,38 @@ class LibraryScreen extends StatelessWidget {
         ]),
       ),
       if (recent.isNotEmpty) ...[sectionTitle('Recently read'), coverRow(context, recent, note: readLabel)],
-      sectionTitle('On this device'),
-      if (local.isEmpty)
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: Text('No books on this phone yet. Tap + Add books to import your own files.', style: TextStyle(color: C.muted)),
-        ),
-      for (final e in local) listEntry(context, Item.e(e), _ebookLabel(e)),
-      if (online.isNotEmpty || audio.isNotEmpty) ...[
-        sectionTitle('Saved, not downloaded'),
-        for (final e in online) listEntry(context, Item.e(e), _ebookLabel(e)),
+      SizedBox(
+        height: 44,
+        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), children: [
+          for (var i = 0; i < sorts.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                label: Text(sorts[i]),
+                selected: Store.librarySort == i,
+                onSelected: (_) {
+                  Store.librarySort = i;
+                  refreshApp();
+                },
+              ),
+            ),
+        ]),
+      ),
+      if (seriesView) ..._bySeries(context, ebooks) else ...[
+        sectionTitle('On this device'),
+        if (local.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Text('No books on this phone yet. Tap + Add books to import your own files.', style: TextStyle(color: C.muted)),
+          ),
+        for (final e in local) listEntry(context, Item.e(e), _ebookLabel(e)),
+        if (online.isNotEmpty) ...[
+          sectionTitle('Saved, not downloaded'),
+          for (final e in online) listEntry(context, Item.e(e), _ebookLabel(e)),
+        ],
+      ],
+      if (audio.isNotEmpty) ...[
+        sectionTitle('Audiobooks'),
         for (final b in audio) listEntry(context, Item.a(b), _audioLabel(b)),
       ],
     ]);
@@ -1077,6 +1164,7 @@ Widget detailHeader(String cover, String title, String author, String kind) => C
 class _EbookDetailState extends State<EbookDetail> {
   Future<List<TbFile>>? matches;
   Future<String>? about;
+  Future<SeriesInfo?>? series;
   Future<List<Ebook>>? freeCopies;
   Future<List<Book>>? freeAudio;
   Future<List<Book>>? audioMatches;
@@ -1092,9 +1180,31 @@ class _EbookDetailState extends State<EbookDetail> {
   Ebook get e => widget.book;
   bool get catalog => e.url.startsWith('ol:') || e.url.startsWith('addon:') || e.url.startsWith('apple:');
 
+  // Other books in the same series, oldest first, with the next one marked.
+  Widget _seriesRow() => FutureBuilder<SeriesInfo?>(
+        future: series,
+        builder: (context, s) {
+          final info = s.data;
+          if (info == null) return const SizedBox.shrink();
+          final next = info.next;
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 16, bottom: 4),
+              child: Text(next != null ? 'Next in ${info.name}: ${next.book.title}' : 'More in ${info.name}',
+                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+            coverRow(context, [for (final b in info.books) Item.e(b.book)], note: (i) {
+              final sb = info.books.firstWhere((b) => identical(b.book, i.ebook));
+              return sb.current ? 'This book' : identical(sb, next) ? 'Next' : (sb.year < 9999 ? '${sb.year}' : '');
+            }),
+          ]);
+        },
+      );
+
   @override
   void initState() {
     super.initState();
+    if (!e.url.startsWith('tbx:')) series = Series.of(e.title, e.author);
     if (e.url.startsWith('apple:')) {
       AppleBooks.releaseDate(e.url).then((d) {
         if (d == null || !mounted) return;
@@ -1255,6 +1365,7 @@ class _EbookDetailState extends State<EbookDetail> {
                     child: Text(s.data!.split('\n').first, maxLines: 8, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
                   ),
           ),
+        _seriesRow(),
         if (catalog) ...[
           // Each kind of copy shows the moment it's found: your own TorBox copies don't wait for the free libraries.
           _optionSection('Ebook', Icons.menu_book, _ebookOptions(_free ?? const [], _mine ?? const []),
@@ -1456,6 +1567,8 @@ class _AudioDetailState extends State<AudioDetail> {
                 Audio.play(b, chs, pr?.chapter ?? 0, pr?.positionMs ?? 0);
                 Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));
               }),
+              const SizedBox(height: 8),
+              OfflineButton(b, chs),
               sectionTitle('Chapters'),
               for (var i = 0; i < chs.length; i++)
                 ListTile(

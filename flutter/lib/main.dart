@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 
 import 'data.dart';
 import 'pages.dart';
@@ -9,6 +10,12 @@ import 'ui.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Store.init();
+  // Lock screen, notification, headphone and car controls for audiobooks.
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'app.badwolf.audio',
+    androidNotificationChannelName: 'Audiobook playback',
+    androidNotificationOngoing: true,
+  );
   await Audio.init();
   runApp(const BadWolfApp());
   // Books already in the library without a cover get one in the background.

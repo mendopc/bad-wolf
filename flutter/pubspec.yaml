@@ -15,6 +15,7 @@ dependencies:
   path: ^1.9.0
   webview_flutter: ^4.10.0
   just_audio: ^0.9.40
+  just_audio_background: ^0.0.1-beta.13
   audio_session: ^0.1.21
   file_selector: ^1.0.3
   archive: ^3.6.1

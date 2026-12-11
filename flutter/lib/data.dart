@@ -108,6 +108,18 @@ class Store {
 
   static int lastRead(int id) => p.getInt('seen_e$id') ?? 0;
 
+  /// Opening a book counts as reading it, so it shows in Continue reading right away.
+  static void markOpened(int id) => p.setInt('seen_e$id', DateTime.now().millisecondsSinceEpoch);
+
+  /// How Library is sorted: 0 recent, 1 title, 2 author, 3 added, 4 progress, 5 series.
+  static int get librarySort => p.getInt('lib_sort') ?? 0;
+  static set librarySort(int v) => p.setInt('lib_sort', v);
+
+  /// The series a book belongs to ('' = looked up, not in one; null = not looked up yet).
+  static String? seriesOf(String title, String author) => p.getString('series_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}');
+  static void setSeriesOf(String title, String author, String series) =>
+      p.setString('series_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}', series);
+
   static List<double> bookmarks(int id) =>
       (p.getString('bm_$id') ?? '').split(',').map((s) => double.tryParse(s)).whereType<double>().toList()..sort();
   static void setBookmarks(int id, List<double> m) => p.setString('bm_$id', (m.toList()..sort()).join(','));
@@ -962,6 +974,96 @@ class Meta {
     if (picks.isEmpty) return null;
     final best = picks.values.reduce((x, y) => x.$1 >= y.$1 ? x : y);
     return best.$2;
+  }
+}
+
+// ---------- series: which series a book is in, and the other books in it (Open Library) ----------
+
+class SeriesBook {
+  final Ebook book;
+  final int year;
+  final bool current;
+  const SeriesBook(this.book, this.year, this.current);
+}
+
+class SeriesInfo {
+  final String name;
+  final List<SeriesBook> books; // in publishing order
+  const SeriesInfo(this.name, this.books);
+  SeriesBook? get next {
+    final i = books.indexWhere((b) => b.current);
+    return i >= 0 && i + 1 < books.length ? books[i + 1] : null;
+  }
+}
+
+class Series {
+  static final Map<String, Future<SeriesInfo?>> _cache = {};
+  static const _fields = 'key,title,author_name,cover_i,series_name,first_publish_year';
+
+  static String? _seriesName(Map<String, dynamic> d) {
+    final s = d['series_name'];
+    final v = s is List && s.isNotEmpty ? s.first.toString() : (s is String ? s : null);
+    if (v != null && Meta.words(v).isNotEmpty) return v.replaceAll(RegExp(r'\s*[#(].*$'), '').trim();
+    // Some records only carry it in the title: "Wilder - The Renegades #1".
+    return RegExp(r' - (.+?)\s*#\s*\d+\s*$').firstMatch((d['title'] ?? '').toString())?.group(1);
+  }
+
+  /// Just the series name ('' if the book isn't in one). Remembered on the phone.
+  static Future<String> nameOf(String title, String author) async {
+    final known = Store.seriesOf(title, author);
+    if (known != null) return known;
+    final t = title.split(RegExp(r'[:;(]')).first.trim();
+    final u = Uri.https('openlibrary.org', '/search.json', {'title': t, if (author.isNotEmpty) 'author': author, 'limit': '5', 'fields': _fields});
+    final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12))) as Map<String, dynamic>;
+    var name = '';
+    for (final d in ((j['docs'] ?? []) as List).cast<Map<String, dynamic>>()) {
+      final n = _seriesName(d);
+      if (n != null && n.isNotEmpty) {
+        name = n;
+        break;
+      }
+    }
+    Store.setSeriesOf(title, author, name);
+    return name;
+  }
+
+  /// The book's series with every book in it that Open Library lists for this author, oldest first. Null if none.
+  static Future<SeriesInfo?> of(String title, String author) {
+    if (author.trim().isEmpty) return Future.value(null);
+    final k = '${title.toLowerCase()}|${author.toLowerCase()}';
+    return _cache[k] ??= _of(title, author).catchError((_) {
+      _cache.remove(k);
+      return null;
+    });
+  }
+
+  static Future<SeriesInfo?> _of(String title, String author) async {
+    final name = await nameOf(title, author);
+    if (name.isEmpty) return null;
+    final u = Uri.https('openlibrary.org', '/search.json', {'author': author, 'limit': '100', 'fields': _fields});
+    final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 15))) as Map<String, dynamic>;
+    final want = Meta.words(name);
+    final mine = Meta.words(title.split(RegExp(r'[:;(]')).first);
+    final seen = <String>{};
+    final out = <SeriesBook>[];
+    for (final d in ((j['docs'] ?? []) as List).cast<Map<String, dynamic>>()) {
+      final n = _seriesName(d);
+      if (n == null || !Meta.words(n).containsAll(want)) continue;
+      var t = (d['title'] ?? '').toString().replaceAll(RegExp(r' - .+?#\s*\d+\s*$'), '').trim();
+      final k = Meta.words(t).join(' ');
+      if (t.isEmpty || !seen.add(k)) continue;
+      final key = (d['key'] ?? '').toString();
+      if (key.isEmpty) continue;
+      final cov = (d['cover_i'] ?? 0) as int;
+      final al = d['author_name'];
+      final a = al is List && al.isNotEmpty ? al.first.toString() : author;
+      final e = Ebook(OL._id(key), t, a, cov > 0 ? OL.coverUrl(cov) : '', 'ol:$key');
+      final tw = Meta.words(t);
+      out.add(SeriesBook(e, ((d['first_publish_year'] ?? 9999) as num).toInt(), tw.length == mine.length && tw.containsAll(mine)));
+    }
+    if (out.length < 2) return null;
+    out.sort((a, b) => a.year.compareTo(b.year));
+    return SeriesInfo(name, out);
   }
 }
 

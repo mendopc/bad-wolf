@@ -1,0 +1,61 @@
+name: Check the app builds (no release)
+
+# Compiles the app on the work-in-progress branch so mistakes show up before anything is published.
+# Publishing only happens from main (flutter.yml).
+on:
+  push:
+    branches: [faster-search]
+    paths: ['flutter/**', '.github/workflows/check.yml', '.github/workflows/flutter.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: flutter-check
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Create platform folders
+        working-directory: flutter
+        run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
+      - name: App icon
+        working-directory: flutter
+        run: dart run flutter_launcher_icons
+      - name: Android settings
+        working-directory: flutter
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
+          sed -i 's#android:label="bad_wolf"#android:label="Bad Wolf"#' $M
+          # Addons on your own computer (like the Prowlarr addon) are plain http on the home network.
+          grep -q 'usesCleartextTraffic' $M || sed -i 's#<application#<application android:usesCleartextTraffic="true"#' $M
+          # Some plugins still build against old Android versions; build them all against 36.
+          B=android/build.gradle.kts
+          printf '%s\n' 'subprojects {' '    tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }' '    if (name != "app") {' '        afterEvaluate {' '            extensions.findByName("android")?.let { ext ->' '                try { ext.javaClass.getMethod("compileSdkVersion", Int::class.javaPrimitiveType).invoke(ext, 36) } catch (e: Exception) { }' '            }' '        }' '    }' '}' > /tmp/force.kts
+          cat /tmp/force.kts $B > /tmp/b.kts && mv /tmp/b.kts $B
+          head -12 $B
+          # Lock screen and notification controls for audiobooks.
+          python3 ../.github/android-audio.py
+      - name: Android signing (same key every build, so updates install over the old app)
+        working-directory: flutter
+        run: python3 ../.github/sign-android.py
+      - name: Check the code
+        working-directory: flutter
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
+      - name: Build APK
+        working-directory: flutter
+        run: |
+          flutter build apk --release

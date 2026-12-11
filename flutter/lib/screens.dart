@@ -346,7 +346,16 @@ Future<Ebook> offerCleanup(BuildContext context, Ebook e, {bool quiet = true}) a
       ],
     ),
   );
-  if (yes != true) return e;
+  if (yes != true) {
+    // Kept their own name: still take the real cover for a PDF or comic when it's clearly the same book.
+    if (weakCover && found.cover.isNotEmpty && Meta.similar(found.title, e.title) && Meta.similar(e.title, found.title)) {
+      final u = e.copyWith(cover: found.cover);
+      Store.updateEbook(u);
+      refreshApp();
+      return u;
+    }
+    return e;
+  }
   final u = e.copyWith(title: found.title, author: found.author.isNotEmpty ? found.author : e.author, cover: (weakCover && found.cover.isNotEmpty) ? found.cover : e.cover);
   Store.updateEbook(u);
   refreshApp();

@@ -45,6 +45,8 @@ jobs:
           printf '%s\n' 'subprojects {' '    tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }' '    if (name != "app") {' '        afterEvaluate {' '            extensions.findByName("android")?.let { ext ->' '                try { ext.javaClass.getMethod("compileSdkVersion", Int::class.javaPrimitiveType).invoke(ext, 36) } catch (e: Exception) { }' '            }' '        }' '    }' '}' > /tmp/force.kts
           cat /tmp/force.kts $B > /tmp/b.kts && mv /tmp/b.kts $B
           head -12 $B
+          # Lock screen and notification controls for audiobooks.
+          python3 ../.github/android-audio.py
       - name: Android signing (same key every build, so updates install over the old app)
         working-directory: flutter
         run: python3 ../.github/sign-android.py

@@ -32,6 +32,7 @@ void stayAwake(bool on) {
 
 Future<void> openReader(BuildContext context, Ebook e, {bool showBookmarks = false}) {
   Store.addEbook(e);
+  Store.markOpened(e.id);
   Widget page;
   if (e.url.startsWith('pdf:')) {
     page = PdfReader(e);

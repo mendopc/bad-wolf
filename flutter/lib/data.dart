@@ -1102,11 +1102,24 @@ class Series {
   static Future<SeriesInfo?> of(String title, String author) {
     if (author.trim().isEmpty) return Future.value(null);
     final k = '${title.toLowerCase()}|${author.toLowerCase()}';
-    return _cache[k] ??= _of(title, author).catchError((_) {
+    return _cache[k] ??= _of(title, author).then((info) {
+      if (info != null) {
+        // Remember each book's place in its series so Library can list them in reading order.
+        for (var i = 0; i < info.books.length; i++) {
+          Store.p.setInt('spos_${posKey(info.books[i].book.title)}', i);
+        }
+      }
+      return info;
+    }).catchError((_) {
       _cache.remove(k);
       return null;
     });
   }
+
+  static String posKey(String title) => (Meta.words(_short(title)).toList()..sort()).join(' ');
+
+  /// This book's place in its series (0 = first), or null if not looked up yet.
+  static int? position(String title) => Store.p.getInt('spos_${posKey(title)}');
 
   static Future<SeriesInfo?> _of(String title, String author) async {
     final mine = Meta.words(_short(title));

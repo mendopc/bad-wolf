@@ -307,6 +307,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   // Series view: books grouped under their series (looked up once on Open Library and remembered).
   static bool _looking = false;
+  static final Set<String> _ordered = {};
   List<Widget> _bySeries(BuildContext context, List<Ebook> books) {
     final groups = <String, List<Ebook>>{};
     final unknown = <Ebook>[];
@@ -328,10 +329,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
       }();
     }
     final names = groups.keys.where((k) => k.isNotEmpty).toList()..sort((a, b) => _sortTitle(a).compareTo(_sortTitle(b)));
+    // Learn the reading order of each series once (any book of it will do), then list its books in that order.
+    for (final n in names) {
+      final g = groups[n]!;
+      if (g.length > 1 && g.any((e) => Series.position(e.title) == null) && _ordered.add(n)) {
+        final e = g.firstWhere((e) => e.author.isNotEmpty, orElse: () => g.first);
+        Series.of(e.title, e.author).then((_) => refreshApp()).catchError((_) {});
+      }
+    }
+    int order(Ebook a, Ebook b) {
+      final pa = Series.position(a.title), pb = Series.position(b.title);
+      if (pa != null && pb != null && pa != pb) return pa.compareTo(pb);
+      if (pa != null && pb == null) return -1;
+      if (pa == null && pb != null) return 1;
+      return _sortTitle(a.title).compareTo(_sortTitle(b.title));
+    }
+
     return [
       for (final n in names) ...[
         sectionTitle(n),
-        for (final e in groups[n]!..sort((a, b) => _sortTitle(a.title).compareTo(_sortTitle(b.title)))) listEntry(context, Item.e(e), _ebookLabel(e)),
+        for (final e in groups[n]!..sort(order)) listEntry(context, Item.e(e), _ebookLabel(e)),
       ],
       if (groups[''] != null) ...[
         sectionTitle(unknown.isNotEmpty && _looking ? 'Looking up series…' : 'Not in a series'),

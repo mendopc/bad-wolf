@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'data.dart';
 import 'pages.dart';
+import 'player.dart';
 import 'reader.dart';
 import 'ui.dart';
 
@@ -51,6 +52,52 @@ String readLabel(Item i) {
   return pr == null ? 'Audiobook' : 'Chapter ${pr.chapter + 1}  ·  ${fmtMs(pr.positionMs)}';
 }
 
+// ---------- "already on this phone" check marks ----------
+
+int _indexAt = -1;
+Set<String> _localIndex = {};
+
+String _bookKey(String title, String author) {
+  final t = (Meta.words(title.split(RegExp(r'[:;(]')).first).toList()..sort()).join(' ');
+  final a = Meta.words(author).where((w) => w.length > 2).toList();
+  return '$t|${a.isEmpty ? '' : a.last}';
+}
+
+/// True when this book is saved on the phone: an imported or downloaded ebook (matched by title and author, so
+/// the same book from Home, Search or a series row counts too), or an audiobook saved for offline.
+bool onDevice(Item i) {
+  if (i.audio != null) return Offline.isComplete(i.audio!.id);
+  final e = i.ebook!;
+  if (e.isLocal) return true;
+  if (_indexAt != appChanged.value) {
+    _indexAt = appChanged.value;
+    _localIndex = {
+      for (final x in Store.ebooks().where((x) => x.isLocal)) ...[_bookKey(x.title, x.author), _bookKey(x.title, '')]
+    };
+  }
+  return _localIndex.contains(_bookKey(e.title, e.author)) || (e.author.isEmpty && _localIndex.contains(_bookKey(e.title, '')));
+}
+
+/// A cover with a small green check in the corner when the book is already on the phone.
+Widget coverWithCheck(Item i, {double width = 110, double height = 160, double radius = 12}) {
+  final cover = Cover(i.cover, width: width, height: height, radius: radius);
+  if (!onDevice(i)) return cover;
+  final size = width < 80 ? 18.0 : 24.0;
+  return Stack(children: [
+    cover,
+    Positioned(
+      top: 4,
+      right: 4,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(color: C.accent, shape: BoxShape.circle, border: Border.all(color: Colors.black, width: 1.5)),
+        child: Icon(Icons.check, size: size * 0.65, color: Colors.black),
+      ),
+    ),
+  ]);
+}
+
 void openItem(BuildContext context, Item i) {
   final e = i.ebook;
   Navigator.of(context).push(MaterialPageRoute(builder: (_) => e != null ? EbookDetail(e) : AudioDetail(i.audio!)));
@@ -65,7 +112,7 @@ Widget coverCard(BuildContext context, Item i, {String? note}) {
       width: 122,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Cover(i.cover),
+        coverWithCheck(i),
         const SizedBox(height: 6),
         Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
         Text(tag, maxLines: 1, style: TextStyle(color: note != null ? C.accent : C.muted, fontSize: 11)),
@@ -129,7 +176,7 @@ Widget listEntry(BuildContext context, Item i, String subtitle, {bool showKind =
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Row(children: [
-          Cover(i.cover, width: 56, height: 80, radius: 8),
+          coverWithCheck(i, width: 56, height: 80, radius: 8),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -181,7 +228,11 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     if (Store.ebooks().any((x) => x.id == e.id)) {
       opts.add(('Change cover', Icons.image_outlined, () => changeCover(context, e)));
       opts.add(('Fix name and cover', Icons.auto_fix_high, () => offerCleanup(context, e, quiet: false)));
-      opts.add(('Edit name', Icons.edit, () => renameDialog(context, e.title, e.author, (t, a) => Store.updateEbook(e.copyWith(title: t, author: a)))));
+      opts.add(('Edit name', Icons.edit, () => renameDialog(context, e.title, e.author, (t, a) {
+            final renamed = e.copyWith(title: t, author: a);
+            Store.updateEbook(renamed);
+            matchAfterRename(context, renamed);
+          })));
       opts.add((e.isLocal ? 'Delete from this device' : 'Remove from Library', Icons.delete_outline, () async {
         if (await confirm(context, '${e.isLocal ? 'Delete' : 'Remove'} “${e.title}”?',
             e.isLocal ? "This deletes the book's file from this phone. You can't undo this." : 'Your place in it will be forgotten.')) {
@@ -295,6 +346,33 @@ bool sameAuthor(String a, String b) {
   final x = Meta.words(a).where((w) => w.length > 2).toSet();
   final y = Meta.words(b).where((w) => w.length > 2).toSet();
   return x.isEmpty || y.isEmpty || x.any(y.contains);
+}
+
+/// After you rename a book yourself: find that book on Open Library and use its exact title, author and cover.
+/// Your name is the guide, so no question is asked; it only changes when the match is clearly that book.
+Future<void> matchAfterRename(BuildContext context, Ebook e) async {
+  toast(context, 'Looking up ${e.title}…');
+  BookMatch? m;
+  try {
+    m = await Meta.lookup(e.title, author: e.author).timeout(const Duration(seconds: 30));
+  } catch (_) {}
+  if (!context.mounted) return;
+  final ok = m != null &&
+      (e.author.trim().isEmpty || sameAuthor(e.author, m.author)) &&
+      Meta.similar(m.title.split(RegExp(r'[:;(]')).first, e.title);
+  if (!ok) {
+    toast(context, 'Saved your name. No matching book found to tidy it up.');
+    return;
+  }
+  final found = m!;
+  final u = e.copyWith(
+    title: found.title,
+    author: found.author.isNotEmpty ? found.author : e.author,
+    cover: found.cover.isNotEmpty ? found.cover : e.cover,
+  );
+  Store.updateEbook(u);
+  refreshApp();
+  toast(context, 'Matched: ${u.title}${u.author.isNotEmpty ? ' by ${u.author}' : ''}');
 }
 
 // Looks the book up in Open Library and asks before using the cleaner name.

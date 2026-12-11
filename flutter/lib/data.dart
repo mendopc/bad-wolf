@@ -1011,14 +1011,17 @@ class Series {
   static String _short(String t) => t.split(RegExp(r'[:;(]')).first.trim();
 
   /// Wikidata: the series and its books with their numbers ("Silo": Wool, Shift...). Null if it doesn't know.
-  static Future<(String, List<(String, double?, int)>)?> _wikidata(String title, String author) async {
+  static Future<(String, List<(String, double?, int, String)>)?> _wikidata(String title, String author) async {
     final t = _short(title).replaceAll('"', '\\"');
     final ln = Meta.words(author).where((w) => w.length > 2).toList();
     if (t.isEmpty || ln.isEmpty) return null;
     final q = 'SELECT ?seriesLabel ?memberLabel ?ord ?date WHERE { '
-        '?book rdfs:label "$t"@en; wdt:P50 ?a; wdt:P179 ?series. ?a rdfs:label ?al. '
-        'FILTER(LANG(?al)="en" && CONTAINS(LCASE(?al), "${ln.last}")) '
-        '?member wdt:P179 ?series. OPTIONAL { ?member p:P179 ?st. ?st ps:P179 ?series; pq:P1545 ?ord. } '
+        // Books are tied to a series as "in the series" (P179) or "part of" (P361), and series list their
+        // books as "has part" (P527): Dust is only linked to Silo the second and third ways.
+        '?book rdfs:label "$t"@en; wdt:P50 ?a; (wdt:P179|wdt:P361) ?series. ?series wdt:P31/wdt:P279* wd:Q277759. '
+        '?a rdfs:label ?al. FILTER(LANG(?al)="en" && CONTAINS(LCASE(?al), "${ln.last}")) '
+        '{ ?member wdt:P179 ?series } UNION { ?member wdt:P361 ?series } UNION { ?series wdt:P527 ?member } '
+        'OPTIONAL { ?member p:P179 ?st. ?st ps:P179 ?series; pq:P1545 ?ord. } '
         'OPTIONAL { ?member wdt:P577 ?date. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } LIMIT 80';
     final u = Uri.https('query.wikidata.org', '/sparql', {'format': 'json', 'query': q});
     final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12))) as Map<String, dynamic>;
@@ -1028,11 +1031,12 @@ class Series {
     var name = v(rows.first, 'seriesLabel');
     if (RegExp(r'^Q\d+$').hasMatch(name)) name = ''; // no English name for the series
     final seen = <String>{};
-    final books = <(String, double?, int)>[];
+    final books = <(String, double?, int, String)>[];
     for (final r in rows) {
       final m = v(r, 'memberLabel');
       if (m.isEmpty || RegExp(r'^Q\d+$').hasMatch(m) || !seen.add(Meta.words(m).join(' '))) continue;
-      books.add((m, double.tryParse(v(r, 'ord')), int.tryParse(v(r, 'date').split('-').first) ?? 9999));
+      final date = v(r, 'date');
+      books.add((m, double.tryParse(v(r, 'ord')), int.tryParse(date.split('-').first) ?? 9999, date.isEmpty ? '9999' : date));
     }
     return books.length < 2 ? null : (name, books);
   }
@@ -1099,15 +1103,36 @@ class Series {
     if (wd != null) {
       final olName = await _olName(title, author).catchError((_) => '');
       final name = olName.isNotEmpty ? olName : (wd.$1.isNotEmpty ? wd.$1 : 'Series');
-      final list = <(SeriesBook, double)>[];
-      for (final (t, ord, year) in wd.$2) {
+      final list = <(SeriesBook, double, String)>[];
+      for (final (t, ord, year, date) in wd.$2) {
         final d = byTitle[Meta.words(_short(t)).join(' ')];
         final e = d != null ? toBook(d, (d['title'] ?? t).toString()) : null;
         if (e == null && !isMine(t)) continue; // nothing to open for it
         final book = e ?? Ebook(OL._id(t), t, author, '', 'ol:');
-        list.add((SeriesBook(book, year, isMine(t)), ord ?? year.toDouble() + 10000));
+        list.add((SeriesBook(book, year, isMine(t)), ord ?? year.toDouble() + 10000, date));
       }
-      list.sort((a, b) => a.$2.compareTo(b.$2));
+      // Books with no number that share a year with another (Wikidata often has only the year: Shift and Dust
+      // are both "2013"): use Apple Books' exact release date to put them in order.
+      final years = <int, int>{};
+      for (final x in list) {
+        if (x.$2 >= 10000) years[x.$1.year] = (years[x.$1.year] ?? 0) + 1;
+      }
+      for (var i = 0; i < list.length; i++) {
+        final x = list[i];
+        if (x.$2 < 10000 || (years[x.$1.year] ?? 0) < 2) continue;
+        try {
+          final want = Meta.words(_short(x.$1.book.title));
+          final hits = await AppleBooks.search('${_short(x.$1.book.title)} $author').timeout(const Duration(seconds: 8));
+          final m = hits.where((h) => Meta.words(_short(h.title)).length == want.length && Meta.words(_short(h.title)).containsAll(want));
+          final d = m.isEmpty ? null : AppleBooks.released[m.first.url];
+          if (d != null && d.year == x.$1.year) list[i] = (x.$1, x.$2, d.toIso8601String());
+        } catch (_) {}
+      }
+      // Book numbers first; books without one by release date (Shift, Jan 2013, before Dust, Aug 2013).
+      list.sort((a, b) {
+        final c = a.$2.compareTo(b.$2);
+        return c != 0 && (a.$2 < 10000 || b.$2 < 10000) ? c : a.$3.compareTo(b.$3);
+      });
       if (list.length >= 2 && list.any((x) => x.$1.current)) {
         Store.setSeriesOf(title, author, name);
         return SeriesInfo(name, [for (final x in list) x.$1]);

@@ -41,7 +41,30 @@ const readerJs = r'''
     return l;
   }
   // Whole pixels only, so a page never lands a sliver off and shows the edge of the next one.
+  // Android's WebView turns the whole book (hundreds of screens wide) into one giant moving layer, which made every
+  // page turn take seconds. There the book sits in a clipped box that is scrolled instead, so only the visible page is drawn.
+  var scroller = null, raf = 0;
+  if (/Android/i.test(navigator.userAgent)) {
+    scroller = document.createElement('div');
+    scroller.id = 'bwv';
+    document.body.appendChild(scroller);
+    scroller.appendChild(bw);
+  }
   function setX(x, anim) {
+    if (scroller) {
+      var to = Math.max(0, Math.round(-x));
+      cancelAnimationFrame(raf);
+      var from = scroller.scrollLeft;
+      if (!anim || from === to) { scroller.scrollLeft = to; return; }
+      var t = performance.now();
+      var step = function(now) {
+        var k = Math.min(1, (now - t) / 160), e = 1 - Math.pow(1 - k, 3);
+        scroller.scrollLeft = Math.round(from + (to - from) * e);
+        if (k < 1) raf = requestAnimationFrame(step); else scroller.scrollLeft = to;
+      };
+      raf = requestAnimationFrame(step);
+      return;
+    }
     bw.style.transition = anim ? 'transform .18s cubic-bezier(.2,.8,.2,1)' : 'none';
     bw.style.transform = 'translate3d(' + Math.round(x) + 'px,0,0)';
   }
@@ -66,7 +89,8 @@ const readerJs = r'''
     var c = cur, m = c.margin;
     gap = m * 2;
     st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;touch-action:none!important;overscroll-behavior:none!important;background:' + c.bg + '!important;color:' + c.fg + '!important;}'
-      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - gap) + 'px;padding:24px 0 32px 0;margin:0 ' + m + 'px;column-width:' + (pw() - gap) + 'px;column-gap:' + gap + 'px;column-fill:auto;font-size:' + size + 'px;line-height:' + (c.lh || 1.6) + ';font-family:' + (c.fam || 'Georgia,serif') + ';transition:transform .18s ease;will-change:transform;}'
+      + '#bw{box-sizing:border-box;height:' + Math.floor(window.innerHeight) + 'px;width:' + (pw() - gap) + 'px;padding:24px 0 32px 0;margin:0 ' + m + 'px;column-width:' + (pw() - gap) + 'px;column-gap:' + gap + 'px;column-fill:auto;font-size:' + size + 'px;line-height:' + (c.lh || 1.6) + ';font-family:' + (c.fam || 'Georgia,serif') + ';' + (scroller ? '' : 'transition:transform .18s ease;will-change:transform;') + '}'
+      + '#bwv{position:fixed!important;left:0;top:0;width:' + pw() + 'px;height:' + Math.floor(window.innerHeight) + 'px;overflow:hidden!important;}'
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
       + '#bw p{text-align:justify;}'

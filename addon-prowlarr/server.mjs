@@ -407,8 +407,17 @@ function words(s) {
 }
 
 // Strip subtitles and series notes: "Dune: Deluxe Edition (Dune #1)" -> "Dune".
+// The part of a title that names the book. "Dune: Messiah" -> "Dune", but "Percy Jackson and the Olympians, Book One:
+// The Lightning Thief" starts with the series, so the book is what comes after the colon.
+const SERIES_PREFIX = /(\bbook|\bvol(ume)?\.?|\bpart|#)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*$/i;
 function shortTitle(t) {
-  return (t ?? '').split(/[:;([]/)[0].trim();
+  const s = t ?? '';
+  const i = s.indexOf(':');
+  if (i > 0 && SERIES_PREFIX.test(s.slice(0, i).trim())) {
+    const rest = s.slice(i + 1).split(/[:;([]/)[0].trim();
+    if (rest) return rest;
+  }
+  return s.split(/[:;([]/)[0].trim();
 }
 
 function lastName(author) {
@@ -815,7 +824,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.1',
+  version: '1.7.2',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

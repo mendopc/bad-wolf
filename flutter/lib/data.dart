@@ -1008,7 +1008,18 @@ class Series {
     return RegExp(r' - (.+?)\s*#\s*\d+\s*$').firstMatch((d['title'] ?? '').toString())?.group(1);
   }
 
-  static String _short(String t) => t.split(RegExp(r'[:;(]')).first.trim();
+  static final _seriesPrefix = RegExp(r'(\bbook|\bvol(ume)?\.?|\bpart|#)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*$', caseSensitive: false);
+
+  /// The part of a title that names the book: "Dune: Messiah" -> "Dune", but "Percy Jackson and the Olympians,
+  /// Book One: The Lightning Thief" starts with the series, so the book is what follows the colon.
+  static String _short(String t) {
+    final i = t.indexOf(':');
+    if (i > 0 && _seriesPrefix.hasMatch(t.substring(0, i).trim())) {
+      final rest = t.substring(i + 1).split(RegExp(r'[:;(]')).first.trim();
+      if (rest.isNotEmpty) return rest;
+    }
+    return t.split(RegExp(r'[:;(]')).first.trim();
+  }
 
   /// Wikidata: the series and its books with their numbers ("Silo": Wool, Shift...). Null if it doesn't know.
   static Future<(String, List<(String, double?, int, String)>)?> _wikidata(String title, String author) async {

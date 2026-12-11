@@ -1034,20 +1034,43 @@ class Series {
         '{ ?member wdt:P179 ?series } UNION { ?member wdt:P361 ?series } UNION { ?series wdt:P527 ?member } '
         'OPTIONAL { ?member p:P179 ?st. ?st ps:P179 ?series; pq:P1545 ?ord. } '
         'OPTIONAL { ?member wdt:P577 ?date. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } LIMIT 80';
-    final u = Uri.https('query.wikidata.org', '/sparql', {'format': 'json', 'query': q});
-    final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12))) as Map<String, dynamic>;
-    final rows = (((j['results'] ?? {})['bindings'] ?? []) as List).cast<Map<String, dynamic>>();
-    if (rows.isEmpty) return null;
+    Future<List<Map<String, dynamic>>> run(String query) async {
+      final u = Uri.https('query.wikidata.org', '/sparql', {'format': 'json', 'query': query});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12))) as Map<String, dynamic>;
+      return (((j['results'] ?? {})['bindings'] ?? []) as List).cast<Map<String, dynamic>>();
+    }
+
+    var rows = await run(q);
     String v(Map<String, dynamic> r, String k) => ((r[k] ?? {})['value'] ?? '').toString();
-    var name = v(rows.first, 'seriesLabel');
+    // Many sequels aren't filed as a series at all, only as "follows" / "followed by" (Ready Player One and Two).
+    // Follow those links from the book, in both directions, keeping books by the same author.
+    var chained = false;
+    if (rows.length < 2) {
+      final cq = 'SELECT ?memberLabel ?date WHERE { '
+          '?book rdfs:label "$t"@en; wdt:P50 ?a; (wdt:P155|wdt:P156) ?link. '
+          '?a rdfs:label ?al. FILTER(LANG(?al)="en" && CONTAINS(LCASE(?al), "${ln.last}")) '
+          '?book (wdt:P155|wdt:P156)* ?member. ?member wdt:P50 ?b. '
+          'OPTIONAL { ?member wdt:P577 ?date. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } LIMIT 40';
+      rows = await run(cq);
+      chained = true;
+    }
+    if (rows.isEmpty) return null;
+    var name = chained ? '' : v(rows.first, 'seriesLabel');
     if (RegExp(r'^Q\d+$').hasMatch(name)) name = ''; // no English name for the series
-    final seen = <String>{};
-    final books = <(String, double?, int, String)>[];
+    final byName = <String, (String, double?, int, String)>{};
     for (final r in rows) {
       final m = v(r, 'memberLabel');
-      if (m.isEmpty || RegExp(r'^Q\d+$').hasMatch(m) || !seen.add(Meta.words(m).join(' '))) continue;
+      final k = Meta.words(m).join(' ');
+      if (m.isEmpty || RegExp(r'^Q\d+$').hasMatch(m)) continue;
       final date = v(r, 'date');
-      books.add((m, double.tryParse(v(r, 'ord')), int.tryParse(date.split('-').first) ?? 9999, date.isEmpty ? '9999' : date));
+      final e = (m, double.tryParse(v(r, 'ord')), int.tryParse(date.split('-').first) ?? 9999, date.isEmpty ? '9999' : date);
+      final old = byName[k];
+      if (old == null || (old.$3 == 9999 && e.$3 != 9999)) byName[k] = e; // keep the copy that knows its date
+    }
+    final books = byName.values.toList();
+    if (chained && books.length >= 2) {
+      books.sort((a, b) => a.$4.compareTo(b.$4));
+      name = '${books.first.$1} series';
     }
     return books.length < 2 ? null : (name, books);
   }

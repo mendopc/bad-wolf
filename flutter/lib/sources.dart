@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'data.dart';
+import 'packs.dart';
 import 'importer.dart';
 import 'player.dart';
 import 'reader.dart';
@@ -495,23 +496,15 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
     return;
   }
 
-  var pick = books.first;
-  // A pack with several books: let the reader choose (best formats first).
-  if (books.length > 1 && _bookRank(books[0].name) == _bookRank(books[1].name)) {
-    final chosen = await showModalBottomSheet<TbFile>(
-      context: context,
-      backgroundColor: C.panel,
-      builder: (c) => SafeArea(
-        child: ListView(shrinkWrap: true, children: [
-          const Padding(padding: EdgeInsets.all(16), child: Text('Which book?', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))),
-          for (final f in books.take(40))
-            ListTile(title: Text(f.name, style: const TextStyle(color: Colors.white)), onTap: () => Navigator.of(c).pop(f)),
-        ]),
-      ),
-    );
-    if (chosen == null) return;
-    pick = chosen;
+  // A pack with several different books: split it, name each one, find its cover and series.
+  final pack = splitPack(books);
+  if (pack.length >= 2) {
+    final chosen = await pickPackBooks(context, pack, files.first.downloadName);
+    if (chosen == null || chosen.isEmpty || !context.mounted) return;
+    await addPack(context, kind, id, chosen);
+    return;
   }
+  final pick = books.first;
   if (!context.mounted) return;
   await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name),
       'Downloading from TorBox…');

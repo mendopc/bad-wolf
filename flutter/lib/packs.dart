@@ -1,0 +1,262 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'data.dart';
+import 'importer.dart';
+import 'reader.dart';
+import 'screens.dart';
+import 'ui.dart';
+
+// Series packs: one download that holds several books. Each book is split out, named, given its cover, put in its
+// series, and remembered as added, so the pack shows which ones you already have.
+
+/// One distinct book found in a pack (its best file format when it comes in several).
+class PackBook {
+  final TbFile file;
+  final String guess; // a readable name made from the file name
+  final bool have; // already on this phone
+  const PackBook(this.file, this.guess, this.have);
+}
+
+const _noise = {
+  'epub', 'pdf', 'mobi', 'azw', 'azw3', 'prc', 'cbz', 'txt', 'html', 'htm', 'retail', 'ebook', 'ebooks', 'kindle', 'repack', 'proper',
+  'ocr', 'scan', 'web', 'fixed', 'convert', 'converted', 'calibre', 'zlib', 'anna', 'archive',
+};
+
+int _rank(String name) {
+  final n = name.toLowerCase();
+  if (n.endsWith('.epub')) return 0;
+  if (n.endsWith('.pdf')) return 1;
+  if (RegExp(r'\.(azw3|mobi|azw|prc)$').hasMatch(n)) return 2;
+  if (n.endsWith('.cbz')) return 3;
+  return 4;
+}
+
+String _fileBase(String path) => path.split('/').last.replaceAll(RegExp(r'\.[A-Za-z0-9]{2,5}$'), '');
+
+String _key(String path) => (Meta.words(Meta.clean(_fileBase(path))).where((w) => !_noise.contains(w)).toList()..sort()).join(' ');
+
+int _natural(String a, String b) {
+  final re = RegExp(r'(\d+)|(\D+)');
+  final x = re.allMatches(a.toLowerCase()).map((m) => m.group(0)!).toList(), y = re.allMatches(b.toLowerCase()).map((m) => m.group(0)!).toList();
+  for (var i = 0; i < x.length && i < y.length; i++) {
+    final nx = int.tryParse(x[i]), ny = int.tryParse(y[i]);
+    final c = nx != null && ny != null ? nx.compareTo(ny) : x[i].compareTo(y[i]);
+    if (c != 0) return c;
+  }
+  return x.length.compareTo(y.length);
+}
+
+/// Is a book with this file name already on the phone?
+bool _have(String guess) {
+  final g = Meta.words(guess);
+  for (final e in Store.ebooks()) {
+    final t = Meta.words(e.title.split(RegExp(r'[:;(]')).first);
+    if (t.isNotEmpty && g.containsAll(t)) return true;
+  }
+  return false;
+}
+
+/// The distinct books in a download's files. One entry per book, even when it comes as EPUB, MOBI and PDF.
+/// Fewer than two entries means it isn't a pack.
+List<PackBook> splitPack(List<TbFile> books) {
+  final real = books.where((f) => !RegExp(r'\.(txt|html?)$', caseSensitive: false).hasMatch(f.name)).toList();
+  final use = real.isNotEmpty ? real : books;
+  final byKey = <String, TbFile>{};
+  for (final f in use) {
+    final k = _key(f.name);
+    if (k.isEmpty) continue;
+    final old = byKey[k];
+    if (old == null || _rank(f.name) < _rank(old.name)) byKey[k] = f;
+  }
+  final files = byKey.values.toList()..sort((a, b) => _natural(a.name, b.name));
+  return [
+    for (final f in files)
+      PackBook(f, Meta.clean(_fileBase(f.name)), _have(Meta.clean(_fileBase(f.name)))),
+  ];
+}
+
+/// "This download is a pack": choose which books to add. Books already on the phone start unticked.
+Future<List<TbFile>?> pickPackBooks(BuildContext context, List<PackBook> items, String packName) {
+  final on = <int>{for (var i = 0; i < items.length; i++) if (!items[i].have) i};
+  return showModalBottomSheet<List<TbFile>>(
+    context: context,
+    backgroundColor: C.panel,
+    isScrollControlled: true,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, set) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('This is a pack of ${items.length} books',
+                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Each one is added as its own book, with its own cover, and put in its series.', style: TextStyle(color: C.muted)),
+              ),
+            ),
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                for (var i = 0; i < items.length; i++)
+                  CheckboxListTile(
+                    value: on.contains(i),
+                    activeColor: C.accent,
+                    onChanged: (v) => set(() => v == true ? on.add(i) : on.remove(i)),
+                    title: Text(items[i].guess, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
+                    subtitle: items[i].have ? const Text('Already on this phone', style: TextStyle(color: C.accent)) : null,
+                  ),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(
+                width: double.infinity,
+                child: PillButton(on.isEmpty ? 'Nothing selected' : 'Add ${on.length} ${on.length == 1 ? 'book' : 'books'}', primary: true, onTap: () {
+                  if (on.isEmpty) return;
+                  final order = on.toList()..sort();
+                  Navigator.pop(ctx, [for (final i in order) items[i].file]);
+                }),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Adds a book to the shelf without asking anything: uses Open Library's exact title, author and cover only
+/// when it's clearly the same book (same author, matching title).
+Future<Ebook> _tidy(Ebook e) async {
+  final weak = e.cover.isEmpty || e.url.startsWith('pdf:') || e.url.startsWith('cbz:');
+  final clean = looksClean(e.title, e.author);
+  if (clean && !weak) return e;
+  BookMatch? m;
+  try {
+    m = await Meta.lookup(e.title, author: e.author).timeout(const Duration(seconds: 30));
+  } catch (_) {}
+  if (m == null) return e;
+  final found = m;
+  if (e.author.trim().isNotEmpty && !sameAuthor(e.author, found.author)) return e;
+  final short = found.title.split(RegExp(r'[:;(]')).first;
+  if (!Meta.similar(short, e.title) || !Meta.similar(e.title, short)) return e;
+  final u = e.copyWith(
+    title: clean ? e.title : found.title,
+    author: e.author.trim().isNotEmpty ? e.author : found.author,
+    cover: (weak && found.cover.isNotEmpty) ? found.cover : e.cover,
+  );
+  Store.updateEbook(u);
+  return u;
+}
+
+/// Downloads the chosen books from TorBox one by one and adds each as its own book.
+Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> files) async {
+  final key = Store.apiKey;
+  final status = ValueNotifier<String>('Adding 1 of ${files.length}…');
+  showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: const Text('Adding the pack'),
+        content: ValueListenableBuilder<String>(
+          valueListenable: status,
+          builder: (_, s, __) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(s),
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(),
+          ]),
+        ),
+      ),
+    ),
+  );
+  final added = <Ebook>[];
+  final failed = <String>[];
+  for (var i = 0; i < files.length; i++) {
+    final f = files[i];
+    status.value = 'Adding ${i + 1} of ${files.length}: ${Meta.clean(_fileBase(f.name))}';
+    try {
+      var b = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, f.fileId)), f.name.split('/').last);
+      // The same book twice (another format of it) is only added once.
+      final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' '));
+      if (dupe) continue;
+      Store.addEbook(b);
+      b = await _tidy(b);
+      added.add(b);
+    } catch (_) {
+      failed.add(Meta.clean(_fileBase(f.name)));
+    }
+  }
+  // Which series are they in? Ask once per book, and let one answer cover the books it lists.
+  status.value = 'Finding the series…';
+  String? seriesName;
+  for (final b in added) {
+    if (Store.seriesOf(b.title, b.author)?.isNotEmpty == true) {
+      seriesName ??= Store.seriesOf(b.title, b.author);
+      continue;
+    }
+    try {
+      final info = await Series.of(b.title, b.author).timeout(const Duration(seconds: 20));
+      if (info == null) continue;
+      seriesName ??= info.name;
+      for (final x in added) {
+        if (Series.position(x.title) != null) Store.setSeriesOf(x.title, x.author, info.name);
+      }
+    } catch (_) {}
+  }
+  // Covers from Apple's book search for any that still have none.
+  for (final b in added) {
+    try {
+      await Covers.fill(b).timeout(const Duration(seconds: 15));
+    } catch (_) {}
+  }
+  refreshApp();
+  if (!context.mounted) return;
+  Navigator.of(context, rootNavigator: true).pop(); // the progress box
+  await showModalBottomSheet(
+    context: context,
+    backgroundColor: C.panel,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                  added.isEmpty ? "Couldn't add any books" : 'Added ${added.length} ${added.length == 1 ? 'book' : 'books'}${seriesName != null && seriesName.isNotEmpty ? ' to $seriesName' : ''}',
+                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+          ),
+          Flexible(
+            child: ListView(shrinkWrap: true, children: [
+              for (final b in added)
+                ListTile(
+                  leading: coverWithCheck(Item.e(b), width: 40, height: 58, radius: 6),
+                  title: Text(b.title, style: const TextStyle(color: Colors.white)),
+                  subtitle: Text(b.author, style: const TextStyle(color: C.muted)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    openReader(context, b);
+                  },
+                ),
+              for (final n in failed) ListTile(leading: const Icon(Icons.error_outline, color: C.red), title: Text("Couldn't add $n", style: const TextStyle(color: C.red))),
+            ]),
+          ),
+        ]),
+      ),
+    ),
+  );
+}

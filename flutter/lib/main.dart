@@ -15,6 +15,8 @@ Future<void> main() async {
     androidNotificationChannelId: 'app.badwolf.audio',
     androidNotificationChannelName: 'Audiobook playback',
     androidNotificationOngoing: true,
+    fastForwardInterval: Duration(seconds: Store.skipSeconds),
+    rewindInterval: Duration(seconds: Store.skipSeconds),
   );
   await Audio.init();
   runApp(const BadWolfApp());

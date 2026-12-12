@@ -13,6 +13,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'data.dart';
 import 'importer.dart';
 import 'readerjs.dart';
+import 'sync.dart';
 import 'ui.dart';
 
 // Reading choices shared by the reader and Settings.
@@ -493,6 +494,8 @@ class _EpubReaderState extends State<EpubReader> {
                 }),
               ],
               if (chapterList.isNotEmpty) [PillButton('Chapters (${chapterList.length})', onTap: _showChapters)],
+              if (Sync.audioFor(e) != null)
+                [PillButton('Sync audiobook', onTap: () => toast(context, Sync.toAudio(e, Sync.audioFor(e)!)))],
             ],
           ),
         ),

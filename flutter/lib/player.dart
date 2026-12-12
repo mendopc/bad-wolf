@@ -9,6 +9,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'data.dart';
+import 'sync.dart';
 import 'ui.dart';
 
 // One audiobook plays at a time; progress is saved every few seconds.
@@ -340,6 +341,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ]),
         const SizedBox(height: 8),
         OfflineButton(b, Audio.chapters),
+        if (Sync.bookFor(b) != null)
+          TextButton.icon(
+            icon: const Icon(Icons.menu_book),
+            label: const Text('Sync my ebook to here'),
+            onPressed: () => toast(context,
+                Sync.toBook(b, Sync.bookFor(b)!, p.currentIndex ?? 0, p.position.inMilliseconds, p.duration?.inMilliseconds ?? 0)),
+          ),
         const SizedBox(height: 16),
         const Text('Chapters', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         StreamBuilder<int?>(

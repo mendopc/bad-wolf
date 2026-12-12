@@ -40,12 +40,38 @@ class Mobi {
       final type = ext == 'jpg' ? 'jpeg' : ext;
       man.write('<item id="img${i++}" href="images/$name" media-type="image/$type"${name == book.cover ? ' properties="cover-image"' : ''}/>');
     }
+    var spineAttr = '';
+    if (book.toc.length >= 2) {
+      final ncx = StringBuffer('<?xml version="1.0" encoding="utf-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head/><docTitle><text>${esc(book.title)}</text></docTitle><navMap>');
+      var open = 0, n = 0;
+      for (final (label, depth, id) in book.toc) {
+        final d = depth < 1 ? 1 : depth;
+        while (open >= d) {
+          ncx.write('</navPoint>');
+          open--;
+        }
+        while (open < d - 1) {
+          open++; // a skipped level is treated as the next one down
+        }
+        n++;
+        ncx.write('<navPoint id="n$n" playOrder="$n"><navLabel><text>${esc(label)}</text></navLabel><content src="book.xhtml#${esc(id)}"/>');
+        open = d;
+      }
+      while (open > 0) {
+        ncx.write('</navPoint>');
+        open--;
+      }
+      ncx.write('</navMap></ncx>');
+      put('OEBPS/toc.ncx', ncx.toString());
+      man.write('<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>');
+      spineAttr = ' toc="ncx"';
+    }
     final meta = StringBuffer('<dc:title>${esc(book.title)}</dc:title>');
     for (final a in book.authors) {
       meta.write('<dc:creator>${esc(a)}</dc:creator>');
     }
     put('OEBPS/content.opf',
-        '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">badwolf</dc:identifier>$meta<dc:language>en</dc:language></metadata><manifest>$man</manifest><spine><itemref idref="book"/></spine></package>');
+        '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">badwolf</dc:identifier>$meta<dc:language>en</dc:language></metadata><manifest>$man</manifest><spine$spineAttr><itemref idref="book"/></spine></package>');
     put('OEBPS/book.xhtml',
         '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8"/><title>${esc(book.title)}</title></head><body>${book.body}</body></html>');
     book.images.forEach((name, data) => files['OEBPS/images/$name'] = data);
@@ -115,8 +141,9 @@ class Mobi {
     final c = h.exth[201];
     if (c != null && c.first.length >= 4) cover = images[_u32(c.first, 0)];
 
-    final body = h.version >= 8 && h.skel != _null && h.frag != _null ? _kf8(recs, base, h, images) : _mobi6(recs, base, h, images);
-    return _Book(title.isEmpty ? 'Untitled' : title, authors, cover, body, imageData);
+    final ncx = _readNcx(recs, base, h);
+    final r = h.version >= 8 && h.skel != _null && h.frag != _null ? _kf8(recs, base, h, images, ncx) : _mobi6(recs, base, h, images, ncx);
+    return _Book(title.isEmpty ? 'Untitled' : title, authors, cover, r.$1, imageData, r.$2);
   }
 
   static String? _imageExt(Uint8List b) {
@@ -222,10 +249,13 @@ class Mobi {
 
   // ---------- old MOBI ----------
 
-  static String _mobi6(List<Uint8List> recs, int base, _Header h, Map<int, String> images) {
+  static (String, List<(String, int, String)>) _mobi6(List<Uint8List> recs, int base, _Header h, Map<int, String> images, List<_NcxEntry> ncx) {
     var raw = latin1.decode(_text(recs, base, h));
     // Links point at byte positions: put an anchor at each one (from the end, so earlier positions stay right).
-    final positions = RegExp(r'''filepos=["']?0*(\d+)''').allMatches(raw).map((m) => int.parse(m.group(1)!)).toSet().toList()
+    final positions = {
+      ...RegExp(r'''filepos=["']?0*(\d+)''').allMatches(raw).map((m) => int.parse(m.group(1)!)),
+      for (final n in ncx) if (n.pos != null) n.pos!, // chapter starts get an anchor too
+    }.toList()
       ..sort((a, b) => b.compareTo(a));
     for (final p in positions) {
       if (p <= raw.length) raw = '${raw.substring(0, p)}<a id="filepos$p"></a>${raw.substring(p)}';
@@ -238,12 +268,24 @@ class Mobi {
     raw = raw.replaceAll(RegExp(r'<mbp:pagebreak[^>]*>', caseSensitive: false), '<div style="page-break-after:always"></div>');
     raw = raw.replaceAll(RegExp(r'</?mbp:[^>]*>', caseSensitive: false), '');
     final body = _bodyRe.firstMatch(raw)?.group(1) ?? raw;
-    return _decode(body, h.encoding == 65001);
+    // The book's own chapter list: every entry must point inside the text, in reading order.
+    final toc = <(String, int, String)>[];
+    var last = -1, okToc = ncx.length >= 2;
+    for (final n in ncx) {
+      final pos = n.pos;
+      if (pos == null || pos > raw.length || pos < last) {
+        okToc = false;
+        break;
+      }
+      last = pos;
+      toc.add((n.label, n.depth, 'filepos$pos'));
+    }
+    return (_decode(body, h.encoding == 65001), okToc ? toc : const <(String, int, String)>[]);
   }
 
   // ---------- KF8 / AZW3 ----------
 
-  static String _kf8(List<Uint8List> recs, int base, _Header h, Map<int, String> images) {
+  static (String, List<(String, int, String)>) _kf8(List<Uint8List> recs, int base, _Header h, Map<int, String> images, List<_NcxEntry> ncx) {
     final all = _text(recs, base, h);
     var flow0 = all;
     if (h.fdst != _null && base + h.fdst < recs.length) {
@@ -296,10 +338,9 @@ class Mobi {
           }
           return list;
         });
-    // kindle:pos:fid:XXXX:off:YYYYYYYYYY -> "#id" of the last element starting at or before that spot
-    String resolve(Match m) {
-      final fid = int.parse(m.group(1)!, radix: 32), off = int.parse(m.group(2)!, radix: 32);
-      if (fid >= frags.length) return '#';
+    // The id of the last element starting at or before this spot, and how far (in characters) before it that element starts.
+    (String, int)? anchorAt(int fid, int off) {
+      if (fid >= frags.length) return null;
       final pos = frags[fid].insert + off;
       for (var i = 0; i < parts.length; i++) {
         final p = parts[i];
@@ -316,10 +357,16 @@ class Mobi {
               hi = mid - 1;
             }
           }
-          return found < 0 ? '#' : '#${list[found].$2}';
+          return found < 0 ? null : (list[found].$2, at - list[found].$1);
         }
       }
-      return '#';
+      return null;
+    }
+
+    // kindle:pos:fid:XXXX:off:YYYYYYYYYY -> "#id" of the last element starting at or before that spot
+    String resolve(Match m) {
+      final a = anchorAt(int.parse(m.group(1)!, radix: 32), int.parse(m.group(2)!, radix: 32));
+      return a == null ? '#' : '#${a.$1}';
     }
 
     final posRe = RegExp(r'kindle:pos:fid:([0-9A-Va-v]{4}):off:([0-9A-Va-v]{10})');
@@ -340,12 +387,69 @@ class Mobi {
       });
       out.write('<div class="bw-part">${_bodyRe.firstMatch(part)?.group(1) ?? part}</div>\n');
     }
-    return _decode(out.toString(), true);
+    // The book's own chapter list. Each entry has to start right at an element with an id and the entries have to run in
+    // reading order; if anything doesn't fit, the book gets no chapter list rather than a wrong one.
+    final toc = <(String, int, String)>[];
+    var okToc = ncx.length >= 2, last = -1;
+    for (final n in ncx) {
+      final fid = n.fid, off = n.off;
+      if (fid == null || off == null || fid >= frags.length) {
+        okToc = false;
+        break;
+      }
+      final pos = frags[fid].insert + off;
+      final a = anchorAt(fid, off);
+      if (a == null || a.$2 > 64 || pos < last) {
+        okToc = false;
+        break;
+      }
+      last = pos;
+      toc.add((n.label, n.depth, a.$1));
+    }
+    return (_decode(out.toString(), true), okToc ? toc : const <(String, int, String)>[]);
   }
 
   static String _slice(String s, int a, int b) {
     final x = a.clamp(0, s.length).toInt(), y = b.clamp(0, s.length).toInt();
     return y > x ? s.substring(x, y) : '';
+  }
+
+  // ---------- the book's own table of contents (NCX index) ----------
+
+  static List<_NcxEntry> _readNcx(List<Uint8List> recs, int base, _Header h) {
+    if (h.ncx == _null || h.ncx == 0) return const [];
+    final idx = base + h.ncx;
+    if (idx <= 0 || idx >= recs.length) return const [];
+    try {
+      final hdr = recs[idx];
+      final count = _u32(hdr, 24), cncxCount = _u32(hdr, 52);
+      final entries = _index(recs, idx);
+      final cncx = <Uint8List>[
+        for (var i = 0; i < cncxCount; i++)
+          if (idx + count + 1 + i < recs.length) recs[idx + count + 1 + i],
+      ];
+      String label(int off) {
+        final r = off >> 16, o = off & 0xFFFF;
+        if (r >= cncx.length || o >= cncx[r].length) return '';
+        final (len, n) = _vwi(cncx[r], o);
+        final end = o + n + len;
+        if (end > cncx[r].length) return '';
+        return utf8.decode(cncx[r].sublist(o + n, end), allowMalformed: true).replaceAll(RegExp(r'\s+'), ' ').trim();
+      }
+
+      final out = <_NcxEntry>[];
+      for (final e in entries) {
+        final t = e.$2;
+        final lab = t[3]?.isNotEmpty == true ? label(t[3]!.first) : '';
+        if (lab.isEmpty) return const []; // can't read a label: don't half-read the list
+        final pf = t[6];
+        out.add(_NcxEntry(lab, t[4]?.isNotEmpty == true ? t[4]!.first + 1 : 1, t[1]?.isNotEmpty == true ? t[1]!.first : null,
+            pf != null && pf.length >= 2 ? pf[0] : null, pf != null && pf.length >= 2 ? pf[1] : null));
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
   }
 
   // ---------- MOBI index tables (INDX / TAGX / IDXT) ----------
@@ -444,18 +548,27 @@ class Mobi {
   }
 }
 
+class _NcxEntry {
+  final String label;
+  final int depth; // 1 = top level
+  final int? pos; // character position in the text (older Kindle books)
+  final int? fid, off; // fragment number and offset in it (AZW3)
+  const _NcxEntry(this.label, this.depth, this.pos, this.fid, this.off);
+}
+
 class _Book {
   final String title;
   final List<String> authors;
   final String? cover;
   final String body;
   final Map<String, Uint8List> images;
-  _Book(this.title, this.authors, this.cover, this.body, this.images);
+  final List<(String, int, String)> toc; // label, depth, id of the element it starts at
+  _Book(this.title, this.authors, this.cover, this.body, this.images, [this.toc = const []]);
 }
 
 class _Header {
   late final int compression, textLength, textRecords, encryption, hlen, encoding, version;
-  late final int huffOff, huffCount, extraFlags, fdst, frag, skel;
+  late final int huffOff, huffCount, extraFlags, fdst, frag, skel, ncx;
   late int firstResource;
   late final Uint8List name;
   final exth = <int, List<Uint8List>>{};
@@ -479,6 +592,7 @@ class _Header {
     final exthFlags = u32(0x80);
     extraFlags = hlen >= 0xE4 ? u16(0xF2) : 0;
     fdst = version >= 8 ? u32(0xC0) : 0xFFFFFFFF;
+    ncx = hlen >= 0xF8 ? u32(0xF4) : 0xFFFFFFFF;
     frag = version >= 8 ? u32(0xF8) : 0xFFFFFFFF;
     skel = version >= 8 ? u32(0xFC) : 0xFFFFFFFF;
     final o = 16 + hlen;

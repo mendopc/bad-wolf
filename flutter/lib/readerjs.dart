@@ -69,7 +69,50 @@ const readerJs = r'''
     bw.style.transform = 'translate3d(' + Math.round(x) + 'px,0,0)';
   }
   function pw() { return Math.floor(window.innerWidth); }
+  // Checks every picture on the page and shrinks any that is bigger than the page, so covers and plates always fit.
+  // SVG pictures with no size info (common for covers) show only their top-left corner, so they get a size from their content.
+  function fitMedia() {
+    var W = pw() - gap, H = Math.floor(window.innerHeight) - 56;
+    if (W < 50 || H < 50) return;
+    bw.querySelectorAll('svg, img, video, canvas').forEach(function(el) {
+      if (el.__bwStyle === undefined) el.__bwStyle = el.getAttribute('style') || '';
+      el.setAttribute('style', el.__bwStyle);
+      var w, h;
+      if (el.tagName.toLowerCase() === 'svg') {
+        if (el.closest('svg') !== el) return; // only the outermost svg
+        var vb = el.viewBox && el.viewBox.baseVal;
+        if (vb && vb.width > 0 && vb.height > 0) { w = vb.width; h = vb.height; }
+        else {
+          try {
+            var b = el.getBBox();
+            if (!(b.width > 0 && b.height > 0)) return;
+            el.setAttribute('viewBox', b.x + ' ' + b.y + ' ' + b.width + ' ' + b.height);
+            w = b.width; h = b.height;
+          } catch (x) { return; }
+        }
+        // Percent sizes are what made it huge or tiny: use the shape of the picture instead.
+        el.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      } else {
+        w = el.naturalWidth || el.videoWidth || el.width; h = el.naturalHeight || el.videoHeight || el.height;
+        if (!(w > 0 && h > 0)) return;
+      }
+      var r = el.getBoundingClientRect();
+      var tooBig = r.width > W + 1 || r.height > H + 1;
+      var isSvg = el.tagName.toLowerCase() === 'svg';
+      if (!tooBig && !isSvg) return;
+      var k = Math.min(1, W / w, H / h);
+      if (isSvg && !tooBig && r.width > 0 && r.height > 0) k = Math.min(r.width / w, r.height / h, 1);
+      var fw = Math.max(1, Math.floor(w * k)), fh = Math.max(1, Math.floor(h * k));
+      if (isSvg || tooBig) {
+        el.style.setProperty('width', fw + 'px', 'important');
+        el.style.setProperty('height', fh + 'px', 'important');
+        el.style.setProperty('max-width', 'none', 'important');
+        el.style.setProperty('max-height', 'none', 'important');
+      }
+    });
+  }
   function layout() {
+    fitMedia();
     var sw = bw.scrollWidth + gap;
     total = Math.max(1, Math.round(sw / pw()));
     period = sw / total;

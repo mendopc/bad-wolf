@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -240,6 +241,13 @@ class _EpubReaderState extends State<EpubReader> {
 
   Ebook get e => widget.book;
 
+  // Each book keeps its own text size, font, spacing, margins and page style.
+  int get fontSize => Store.bookInt(e.id, 'size', Store.fontSize);
+  int get fontIdx => Store.bookInt(e.id, 'font', Store.font);
+  int get spacingIdx => Store.bookInt(e.id, 'spacing', Store.spacing);
+  int get marginIdx => Store.bookInt(e.id, 'margin', Store.margin);
+  int get pageMode => Store.bookInt(e.id, 'pagemode', Store.pageMode);
+
   // The page turns pages itself on a tap (instant); it only asks the app when the menu is open.
   void _setMenu(bool v) {
     setState(() => menu = v);
@@ -292,7 +300,7 @@ class _EpubReaderState extends State<EpubReader> {
       Stats.addReading(now.difference(lastTurn));
       lastTurn = now;
       Stats.reachedPage(e.id, page, total);
-      if (Store.pageMode == 2 && !fitAsked) {
+      if (pageMode == 2 && !fitAsked) {
         fitAsked = true;
         _matchPrint();
       }
@@ -337,15 +345,15 @@ class _EpubReaderState extends State<EpubReader> {
     final t = themes[Store.theme % themes.length];
     web.setBackgroundColor(_hex(t.$2));
     fitAsked = false;
-    web.runJavaScript("window.bwSetup && window.bwSetup(${Store.pageMode == 2 && fitted != null ? fitted : Store.fontSize},'${t.$2}','${t.$3}',"
-        "${Store.progress(e.id)},${spacings[Store.spacing % spacings.length].$2},'${fonts[Store.font % fonts.length].$2}',"
-        "${readerMargins[Store.margin % readerMargins.length].$2})");
+    web.runJavaScript("window.bwSetup && window.bwSetup(${pageMode == 2 && fitted != null ? fitted : fontSize},'${t.$2}','${t.$3}',"
+        "${Store.progress(e.id)},${spacings[spacingIdx % spacings.length].$2},'${fonts[fontIdx % fonts.length].$2}',"
+        "${readerMargins[marginIdx % readerMargins.length].$2})");
     setState(() {});
   }
 
   String get _label {
     final screen = 'Page ${page + 1} of $total';
-    final mode = Store.pageMode;
+    final mode = pageMode;
     if (mode == 0) return screen;
     if (printLabel.isNotEmpty) {
       return 'Page $printLabel${printLast.isNotEmpty ? ' of $printLast' : ''}  ·  screen ${page + 1}/$total';
@@ -355,11 +363,11 @@ class _EpubReaderState extends State<EpubReader> {
   }
 
   void _size(int d) {
-    if (Store.pageMode == 2) {
+    if (pageMode == 2) {
       toast(context, 'Match print sets the text size. Change Pages to pick your own size.');
       return;
     }
-    Store.fontSize = (Store.fontSize + d).clamp(12, 36).toInt();
+    Store.setBookInt(e.id, 'size', (fontSize + d).clamp(12, 36).toInt());
     _restyle();
   }
 
@@ -395,29 +403,29 @@ class _EpubReaderState extends State<EpubReader> {
                   Store.theme = (Store.theme + 1) % themes.length;
                   _restyle();
                 }),
-                PillButton(fonts[Store.font % fonts.length].$1, onTap: () {
-                  Store.font = (Store.font + 1) % fonts.length;
+                PillButton(fonts[fontIdx % fonts.length].$1, onTap: () {
+                  Store.setBookInt(e.id, 'font', (fontIdx + 1) % fonts.length);
                   _restyle();
                 }),
               ],
               [
-                PillButton('Spacing: ${spacings[Store.spacing % spacings.length].$1}', onTap: () {
-                  Store.spacing = (Store.spacing + 1) % spacings.length;
+                PillButton('Spacing: ${spacings[spacingIdx % spacings.length].$1}', onTap: () {
+                  Store.setBookInt(e.id, 'spacing', (spacingIdx + 1) % spacings.length);
                   _restyle();
                 }),
-                PillButton('Margins: ${readerMargins[Store.margin % readerMargins.length].$1}', onTap: () {
-                  Store.margin = (Store.margin + 1) % readerMargins.length;
+                PillButton('Margins: ${readerMargins[marginIdx % readerMargins.length].$1}', onTap: () {
+                  Store.setBookInt(e.id, 'margin', (marginIdx + 1) % readerMargins.length);
                   _restyle();
                 }),
               ],
               [
-                PillButton('Pages: ${pageModes[Store.pageMode % pageModes.length]}', onTap: () {
-                  Store.pageMode = (Store.pageMode + 1) % pageModes.length;
+                PillButton('Pages: ${pageModes[pageMode % pageModes.length]}', onTap: () {
+                  Store.setBookInt(e.id, 'pagemode', (pageMode + 1) % pageModes.length);
                   fitted = null;
                   target = 0;
                   _restyle();
                   toast(context, const ['Showing pages as they fit this screen.', 'Showing the printed book\'s page numbers when the book has them.',
-                    'Sizing the text so pages match the printed book.'][Store.pageMode]);
+                    'Sizing the text so pages match the printed book.'][pageMode]);
                 }),
                 PillButton('Bookmarks', onTap: () {
                   showBookmarks(context, e, total, (f) => web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})'));
@@ -441,7 +449,8 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   DateTime lastTurn = DateTime.now();
   // How much to enlarge each page so book margins are trimmed and the text fills the screen.
   static const zooms = [(1.0, 'Fit page'), (1.12, 'Trim margins'), (1.25, 'Zoom in')];
-  int zoom = Store.p.getInt('page_zoom') ?? 1;
+  // Zoom is remembered per book. A book you haven't opened gets a sensible zoom from checking its pages (PDFs) or Fit page (comics).
+  late int zoom = Store.bookInt(book.id, 'zoom', 0);
 
   double get frac => total > 1 ? page / (total - 1) : 0;
   void goTo(int p);
@@ -525,7 +534,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
                 [
                   PillButton(zooms[zoom % zooms.length].$2, onTap: () {
                     setState(() => zoom = (zoom + 1) % zooms.length);
-                    Store.p.setInt('page_zoom', zoom);
+                    Store.setBookInt(book.id, 'zoom', zoom);
                   }),
                 ],
               ],
@@ -563,10 +572,85 @@ class _PdfReaderState extends State<PdfReader> with PagedReader<PdfReader> {
       final doc = await PdfDocument.openFile(Store.path(book.url.substring(4)));
       total = doc.pagesCount;
       page = (Store.progress(book.id) * (total - 1)).round().clamp(0, total - 1).toInt();
+      if (!Store.hasBookSetting(book.id, 'zoom')) {
+        // First time in this PDF: measure the blank margins on a few pages and zoom just enough to trim them.
+        final z = await _autoZoom(doc).timeout(const Duration(seconds: 8)).catchError((_) => -1);
+        if (z >= 0) {
+          zoom = z;
+          Store.setBookInt(book.id, 'zoom', z);
+        }
+      }
       setState(() => ctl = PdfController(document: Future.value(doc), initialPage: page + 1));
     } catch (x) {
       setState(() => error = "Couldn't open this PDF");
     }
+  }
+
+  // Looks at a handful of pages, finds how much blank margin every one of them has, and picks the biggest zoom
+  // that still keeps all the printed content on screen. -1 if it couldn't tell.
+  Future<int> _autoZoom(PdfDocument doc) async {
+    final n = doc.pagesCount;
+    final picks = <int>{for (final f in [0.2, 0.35, 0.5, 0.65, 0.8]) (1 + (n - 1) * f).round().clamp(1, n).toInt()};
+    var l = 1.0, r = 1.0, t = 1.0, b = 1.0;
+    var seen = 0;
+    for (final pn in picks) {
+      final pg = await doc.getPage(pn);
+      try {
+        const w = 180.0;
+        final img = await pg.render(width: w, height: w * pg.height / pg.width, format: PdfPageImageFormat.png, backgroundColor: '#FFFFFF');
+        if (img == null) continue;
+        final codec = await ui.instantiateImageCodec(img.bytes);
+        final frame = await codec.getNextFrame();
+        final bd = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        final iw = frame.image.width, ih = frame.image.height;
+        if (bd == null || iw < 20 || ih < 20) continue;
+        final px = bd.buffer.asUint8List();
+        int at(int x, int y, int c) => px[(y * iw + x) * 4 + c];
+        // Background = the page's corner colour; content = anything clearly different from it.
+        final bg = [for (var c = 0; c < 3; c++) at(1, 1, c)];
+        bool ink(int x, int y) => [for (var c = 0; c < 3; c++) (at(x, y, c) - bg[c]).abs()].any((d) => d > 40);
+        var minX = iw, maxX = -1, minY = ih, maxY = -1;
+        final colHits = List<int>.filled(iw, 0), rowHits = List<int>.filled(ih, 0);
+        for (var y = 0; y < ih; y++) {
+          for (var x = 0; x < iw; x++) {
+            if (ink(x, y)) {
+              colHits[x]++;
+              rowHits[y]++;
+            }
+          }
+        }
+        // Ignore specks: a column or row only counts if a few pixels in it are ink.
+        for (var x = 0; x < iw; x++) {
+          if (colHits[x] >= 3) {
+            if (x < minX) minX = x;
+            maxX = x;
+          }
+        }
+        for (var y = 0; y < ih; y++) {
+          if (rowHits[y] >= 3) {
+            if (y < minY) minY = y;
+            maxY = y;
+          }
+        }
+        if (maxX < 0 || maxY < 0) continue; // blank page
+        seen++;
+        l = l < minX / iw ? l : minX / iw;
+        r = r < (iw - 1 - maxX) / iw ? r : (iw - 1 - maxX) / iw;
+        t = t < minY / ih ? t : minY / ih;
+        b = b < (ih - 1 - maxY) / ih ? b : (ih - 1 - maxY) / ih;
+      } finally {
+        await pg.close();
+      }
+    }
+    if (seen < 2) return -1;
+    // Zooming about the centre keeps content inside while the zoom is at most 1 / (1 - 2 x smallest margin) per direction.
+    final mx = l < r ? l : r, my = t < b ? t : b;
+    final limit = 0.97 * (1 / (1 - 2 * (mx < my ? mx : my)).clamp(0.2, 1.0));
+    var best = 0;
+    for (var i = 0; i < PagedReader.zooms.length; i++) {
+      if (PagedReader.zooms[i].$1 <= limit) best = i;
+    }
+    return best;
   }
 
   @override

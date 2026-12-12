@@ -124,6 +124,12 @@ class Store {
       (p.getString('bm_$id') ?? '').split(',').map((s) => double.tryParse(s)).whereType<double>().toList()..sort();
   static void setBookmarks(int id, List<double> m) => p.setString('bm_$id', (m.toList()..sort()).join(','));
 
+  /// Reading choices are remembered per book (so a PDF's zoom or one EPUB's margins never leak into the next book).
+  /// The global values below are only where a book you haven't opened before starts.
+  static int bookInt(int id, String key, int fallback) => p.getInt('bk_${id}_$key') ?? fallback;
+  static void setBookInt(int id, String key, int v) => p.setInt('bk_${id}_$key', v);
+  static bool hasBookSetting(int id, String key) => p.containsKey('bk_${id}_$key');
+
   static int get fontSize => p.getInt('read_size') ?? 19;
   static set fontSize(int v) => p.setInt('read_size', v);
   static int get theme => p.getInt('read_theme') ?? 0;

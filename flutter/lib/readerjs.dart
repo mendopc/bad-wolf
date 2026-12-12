@@ -1,6 +1,6 @@
 // Turns a book page into Kindle-style pages: one screen at a time, follows the finger, snaps to the next page.
 const readerJs = r'''
-(function(){if(!window.BW){window.BW={onPage:function(p,t,l,n){BWC.postMessage('p:'+p+':'+t+':'+encodeURIComponent(l||'')+':'+encodeURIComponent(n||''));},tap:function(z){BWC.postMessage('t:'+z);},toggle:function(){BWC.postMessage('t:menu');},fit:function(s){BWC.postMessage('f:'+s);}};}})();
+(function(){if(!window.BW){window.BW={onPage:function(p,t,l,n){BWC.postMessage('p:'+p+':'+t+':'+encodeURIComponent(l||'')+':'+encodeURIComponent(n||''));},tap:function(z){BWC.postMessage('t:'+z);},toggle:function(){BWC.postMessage('t:menu');},fit:function(s){BWC.postMessage('f:'+s);},chapters:function(a){BWC.postMessage('c:'+JSON.stringify(a));}};}})();
 
 (function(){
   if (window.bwReady) return;
@@ -115,20 +115,47 @@ const readerJs = r'''
     fitMedia();
     var sw = bw.scrollWidth + gap;
     total = Math.max(1, Math.round(sw / pw()));
-    period = sw / total;
+    // Columns are laid out exactly one screen apart, whatever the book contains. Dividing the total width instead
+    // drifts a little more on every page when anything overflows, which pushed pages sideways deep into a book.
+    period = pw();
     findMarks();
+    if (!quiet) sendChapters();
   }
+  // Where each chapter of the table of contents starts, as page numbers (-1 = couldn't find it in the text).
+  var tocList = null, quiet = false;
+  function sendChapters() {
+    if (!tocList) return;
+    var secs = bw.querySelectorAll('section.bw-chapter');
+    var base = bw.getBoundingClientRect().left, out = [];
+    for (var i = 0; i < tocList.length; i++) {
+      var s = secs[tocList[i][0]], f = tocList[i][1], el = s;
+      if (s && f) {
+        el = null;
+        var all = s.querySelectorAll('[id],[name]');
+        for (var j = 0; j < all.length; j++) { if (all[j].id === f || all[j].getAttribute('name') === f) { el = all[j]; break; } }
+      }
+      if (!el) { out.push(-1); continue; }
+      var x = el.getBoundingClientRect().left - base;
+      out.push(Math.max(0, Math.min(total - 1, Math.floor((x + 2) / period))));
+    }
+    BW.chapters(out);
+  }
+  window.bwToc = function(list) { tocList = list; if (laidOut) sendChapters(); };
   function show() {
     if (page > total - 1) page = total - 1;
     if (page < 0) page = 0;
     setX(-page * period, true);
     BW.onPage(page, total, printLabel(), lastPrint);
   }
-  function relayout() { var f = total > 1 ? page / (total - 1) : 0; layout(); page = Math.round(f * (total - 1)); show(); }
+  var laidOut = false, curSize = 19, lastW = 0, lastH = 0;
+  // The screen size can still be settling when the book first loads, so everything is measured again if it changes.
+  function relayout() { if (!laidOut) return; var f = total > 1 ? page / (total - 1) : 0; css(curSize); layout(); page = Math.round(f * (total - 1)); show(); }
+  function recheck() { if (laidOut && (pw() !== lastW || Math.floor(window.innerHeight) !== lastH)) relayout(); }
   window.bwGo = function(p) { page = p; show(); };
   window.bwStep = function(d) { page += d; show(); };
   var cur = {};
   function css(size) {
+    curSize = size; lastW = pw(); lastH = Math.floor(window.innerHeight);
     var c = cur, m = c.margin;
     gap = m * 2;
     st.textContent = 'html,body{height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;max-width:none!important;width:auto!important;touch-action:none!important;overscroll-behavior:none!important;background:' + c.bg + '!important;color:' + c.fg + '!important;}'
@@ -143,12 +170,16 @@ const readerJs = r'''
   window.bwSetup = function(size, bg, fg, frac, lh, fam, margin) {
     cur = {bg: bg, fg: fg, lh: lh, fam: fam, margin: margin || 22};
     css(size);
-    setTimeout(function() { layout(); page = Math.round(frac * (total - 1)); show(); }, 300);
+    setTimeout(function() {
+      css(size); layout(); laidOut = true; page = Math.round(frac * (total - 1)); show();
+      setTimeout(recheck, 700); setTimeout(recheck, 1800); setTimeout(recheck, 4000);
+    }, 300);
   };
   // Picks the text size whose page count is closest to the printed book's.
   window.bwFit = function(target) {
     var f = total > 1 ? page / (total - 1) : 0;
     var lo = 10, hi = 34, best = 18, bestDiff = 1e9;
+    quiet = true;
     for (var i = 0; i < 9; i++) {
       var mid = (lo + hi) / 2;
       css(mid); layout();
@@ -157,12 +188,14 @@ const readerJs = r'''
       if (total > target) hi = mid; else lo = mid;
     }
     best = Math.round(best * 4) / 4;
+    quiet = false;
     css(best); layout();
     page = Math.round(f * (total - 1)); show();
     BW.fit(best);
   };
   document.querySelectorAll('img').forEach(function(i) { i.addEventListener('load', relayout); });
-  window.addEventListener('resize', relayout);
+  window.addEventListener('resize', function() { if (laidOut) relayout(); });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', recheck);
   // Pages follow the finger, then snap to the next or previous page.
   document.addEventListener('touchstart', function(e) {
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; t0 = Date.now(); moved = false; dragging = false;

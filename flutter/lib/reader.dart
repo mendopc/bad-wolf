@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'data.dart';
+import 'importer.dart';
 import 'readerjs.dart';
 import 'ui.dart';
 
@@ -239,6 +241,12 @@ class _EpubReaderState extends State<EpubReader> {
   bool marksShown = false;
   DateTime lastTurn = DateTime.now();
 
+  // The book's own table of contents, with each chapter's page on this screen. Empty (and no button) unless the
+  // book has one and nearly all of it could be matched to the text.
+  List<ChapterRef> _toc = const [];
+  int _tocTotal = 0;
+  List<(String, int, int)> chapterList = const []; // label, level, page
+
   Ebook get e => widget.book;
 
   // Each book keeps its own text size, font, spacing, margins and page style.
@@ -270,11 +278,14 @@ class _EpubReaderState extends State<EpubReader> {
       ..setNavigationDelegate(NavigationDelegate(
         onPageFinished: (_) async {
           await web.runJavaScript(readerJs);
+          if (_toc.isNotEmpty) await web.runJavaScript('window.bwToc && window.bwToc(${jsonEncode([for (final c in _toc) [c.section, c.frag]])})');
           _restyle();
         },
       ));
     if (e.url.startsWith('local:')) {
-      web.loadFile(Store.path(e.url.substring(6)));
+      final f = Store.path(e.url.substring(6));
+      (_toc, _tocTotal) = Chapters.read(f.substring(0, f.lastIndexOf('/')));
+      web.loadFile(f);
     } else {
       web.loadRequest(Uri.parse(e.url));
     }
@@ -304,6 +315,15 @@ class _EpubReaderState extends State<EpubReader> {
         fitAsked = true;
         _matchPrint();
       }
+    } else if (m.startsWith('c:')) {
+      final pages = (jsonDecode(m.substring(2)) as List).map((x) => (x as num).toInt()).toList();
+      final found = <(String, int, int)>[
+        for (var i = 0; i < pages.length && i < _toc.length; i++)
+          if (pages[i] >= 0) (_toc[i].label, _toc[i].level, pages[i]),
+      ];
+      // Only show the selector when the list can be trusted: at least two chapters, and nearly every entry the book lists was found.
+      final ok = found.length >= 2 && found.length * 10 >= _tocTotal * 7;
+      setState(() => chapterList = ok ? found : const []);
     } else if (m.startsWith('f:')) {
       fitted = double.tryParse(m.substring(2));
     } else if (m.startsWith('t:')) {
@@ -360,6 +380,45 @@ class _EpubReaderState extends State<EpubReader> {
     }
     if (mode == 2 && target > 0) return 'Page ${(frac * (target - 1)).round() + 1} of $target  ·  matched to print';
     return mode == 1 ? '$screen  ·  no print page numbers in this book' : screen;
+  }
+
+  void _showChapters() {
+    var current = 0;
+    for (var i = 0; i < chapterList.length; i++) {
+      if (chapterList[i].$3 <= page) current = i;
+    }
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: C.panel,
+      isScrollControlled: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.75,
+        child: Column(children: [
+          const Padding(
+              padding: EdgeInsets.all(16), child: Align(alignment: Alignment.centerLeft, child: Text('Chapters', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)))),
+          Expanded(
+            child: ListView.builder(
+              controller: ScrollController(initialScrollOffset: ((current - 2) * 52.0).clamp(0, double.infinity)),
+              itemCount: chapterList.length,
+              itemBuilder: (_, i) {
+                final c = chapterList[i];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.only(left: 16 + (c.$2 - 1).clamp(0, 4) * 16.0, right: 16),
+                  title: Text(c.$1, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: i == current ? C.accent : Colors.white, fontWeight: i == current ? FontWeight.bold : FontWeight.normal)),
+                  trailing: Text('${c.$3 + 1}', style: const TextStyle(color: C.muted)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _setMenu(false);
+                    web.runJavaScript('window.bwGo && window.bwGo(${c.$3})');
+                  },
+                );
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
   }
 
   void _size(int d) {
@@ -431,6 +490,7 @@ class _EpubReaderState extends State<EpubReader> {
                   showBookmarks(context, e, total, (f) => web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})'));
                 }),
               ],
+              if (chapterList.isNotEmpty) [PillButton('Chapters (${chapterList.length})', onTap: _showChapters)],
             ],
           ),
         ),

@@ -176,3 +176,134 @@ class Importer {
     return Ebook(id, title.isEmpty ? (fallbackName.isEmpty ? 'Untitled' : fallbackName) : title, author, cover, 'local:$rel/book.html');
   }
 }
+
+/// One entry of a book's own table of contents.
+class ChapterRef {
+  final String label;
+  final int section; // which chapter file of the book, in reading order
+  final String frag; // id inside that file ('' = its start)
+  final int level; // 1 = top level
+  const ChapterRef(this.label, this.section, this.frag, this.level);
+}
+
+/// Reads the table of contents the book itself carries (EPUB 3 nav or EPUB 2 NCX). Nothing is guessed: if the book has
+/// none, or it can't be read, the list is empty. [total] counts every entry the book lists, found or not.
+class Chapters {
+  static (List<ChapterRef>, int) read(String dir) {
+    try {
+      return _read(dir);
+    } catch (_) {
+      return (const <ChapterRef>[], 0);
+    }
+  }
+
+  static (List<ChapterRef>, int) _read(String dir) {
+    String rd(String r) => utf8.decode(File(p.join(dir, r)).readAsBytesSync(), allowMalformed: true);
+    final container = XmlDocument.parse(rd('META-INF/container.xml'));
+    final opfPath = container.descendants.whereType<XmlElement>().firstWhere((e) => e.name.local == 'rootfile').getAttribute('full-path');
+    if (opfPath == null) return (const <ChapterRef>[], 0);
+    final opfDir = p.dirname(opfPath) == '.' ? '' : p.dirname(opfPath);
+    final opf = XmlDocument.parse(rd(opfPath));
+    final manifest = <String, XmlElement>{};
+    final spine = <String>[];
+    String? ncxId;
+    for (final e in opf.descendants.whereType<XmlElement>()) {
+      switch (e.name.local) {
+        case 'item':
+          manifest[e.getAttribute('id') ?? ''] = e;
+        case 'itemref':
+          final r = e.getAttribute('idref');
+          if (r != null) spine.add(r);
+        case 'spine':
+          ncxId = e.getAttribute('toc');
+      }
+    }
+    // The same numbering the importer uses when it joins the chapter files into one page.
+    final index = <String, int>{};
+    var n = 0;
+    for (final idref in spine) {
+      final href = manifest[idref]?.getAttribute('href');
+      if (href == null) continue;
+      final rel = p.normalize(p.join(opfDir, Uri.decodeFull(href.split('#').first)));
+      if (!File(p.join(dir, rel)).existsSync()) continue;
+      index.putIfAbsent(rel, () => n);
+      n++;
+    }
+
+    (List<ChapterRef>, int) collect(List<(String, String, int)> raw, String baseDir) {
+      final out = <ChapterRef>[];
+      for (final (label, href, level) in raw) {
+        if (label.isEmpty || href.isEmpty) continue;
+        final parts = href.split('#');
+        if (parts.first.isEmpty) continue;
+        final i = index[p.normalize(p.join(baseDir, Uri.decodeFull(parts.first)))];
+        if (i == null) continue;
+        final frag = parts.length > 1 ? Uri.decodeFull(parts[1]) : '';
+        if (out.isNotEmpty && out.last.section == i && out.last.frag == frag) continue;
+        out.add(ChapterRef(label, i, frag, level));
+      }
+      return (out, raw.length);
+    }
+
+    String clean(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    // EPUB 3: <nav epub:type="toc">
+    (List<ChapterRef>, int) fromNav() {
+      XmlElement? item;
+      for (final e in manifest.values) {
+        if ((e.getAttribute('properties') ?? '').split(' ').contains('nav')) item = e;
+      }
+      final href = item?.getAttribute('href');
+      if (href == null) return (const <ChapterRef>[], 0);
+      final navRel = p.normalize(p.join(opfDir, Uri.decodeFull(href.split('#').first)));
+      final doc = XmlDocument.parse(rd(navRel));
+      XmlElement? toc;
+      for (final e in doc.descendants.whereType<XmlElement>().where((e) => e.name.local == 'nav')) {
+        final t = e.attributes.where((a) => a.name.local == 'type').map((a) => a.value).join(' ');
+        if (t.split(' ').contains('toc')) toc = e;
+      }
+      if (toc == null) return (const <ChapterRef>[], 0);
+      final raw = <(String, String, int)>[];
+      for (final a in toc.descendants.whereType<XmlElement>().where((e) => e.name.local == 'a')) {
+        final level = a.ancestors.whereType<XmlElement>().where((e) => e.name.local == 'ol').length;
+        raw.add((clean(a.innerText), a.getAttribute('href') ?? '', level < 1 ? 1 : level));
+      }
+      return collect(raw, p.dirname(navRel) == '.' ? '' : p.dirname(navRel));
+    }
+
+    // EPUB 2: toc.ncx
+    (List<ChapterRef>, int) fromNcx() {
+      XmlElement? item = ncxId != null ? manifest[ncxId] : null;
+      for (final e in manifest.values) {
+        if (e.getAttribute('media-type') == 'application/x-dtbncx+xml') item ??= e;
+      }
+      final href = item?.getAttribute('href');
+      if (href == null) return (const <ChapterRef>[], 0);
+      final ncxRel = p.normalize(p.join(opfDir, Uri.decodeFull(href.split('#').first)));
+      final doc = XmlDocument.parse(rd(ncxRel));
+      final raw = <(String, String, int)>[];
+      for (final np in doc.descendants.whereType<XmlElement>().where((e) => e.name.local == 'navPoint')) {
+        XmlElement? text;
+        for (final c in np.children.whereType<XmlElement>()) {
+          if (c.name.local == 'navLabel') text = c.descendants.whereType<XmlElement>().where((e) => e.name.local == 'text').firstOrNull;
+        }
+        XmlElement? content;
+        for (final c in np.children.whereType<XmlElement>()) {
+          if (c.name.local == 'content') content = c;
+        }
+        final level = np.ancestors.whereType<XmlElement>().where((e) => e.name.local == 'navPoint').length + 1;
+        raw.add((clean(text?.innerText ?? ''), content?.getAttribute('src') ?? '', level));
+      }
+      return collect(raw, p.dirname(ncxRel) == '.' ? '' : p.dirname(ncxRel));
+    }
+
+    var best = (const <ChapterRef>[], 0);
+    for (final f in [fromNav, fromNcx]) {
+      try {
+        final r = f();
+        if (r.$1.length > best.$1.length) best = r;
+      } catch (_) {}
+    }
+    return best;
+  }
+}

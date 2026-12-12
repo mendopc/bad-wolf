@@ -284,7 +284,9 @@ class _EpubReaderState extends State<EpubReader> {
       ));
     if (e.url.startsWith('local:')) {
       final f = Store.path(e.url.substring(6));
-      (_toc, _tocTotal) = Chapters.read(f.substring(0, f.lastIndexOf('/')));
+      final toc = Chapters.read(f.substring(0, f.lastIndexOf('/')));
+      _toc = toc.$1;
+      _tocTotal = toc.$2;
       web.loadFile(f);
     } else {
       web.loadRequest(Uri.parse(e.url));

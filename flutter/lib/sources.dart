@@ -290,7 +290,7 @@ String _note(RankedSource r) => switch (r.speed) {
 (bool, String) _kindOf(AddonSource s, bool audioPage) {
   final text = '${s.detail} ${s.name}';
   final f = (s.format.isNotEmpty ? s.format : _guessFormat(text)).toUpperCase();
-  final pack = RegExp(r'\b(pack|collection|complete|series|\d+\s*(books|epubs|novels|tomos))\b', caseSensitive: false).hasMatch(text);
+  final pack = RegExp(r'\b(pack|collection|complete|series|trilogy|saga|omnibus|box\s*set|books?\s*\d+\s*(-|to|–)\s*\d+|\d+\s*(books|epubs|novels|tomos))\b', caseSensitive: false).hasMatch(text);
   String label(String fmt) => [if (fmt.isNotEmpty) fmt, if (pack) 'Pack'].join('  ·  ');
   if (s.kind == 'audio' || f == 'M4B' || f == 'MP3' || f == 'AUDIO' ||
       RegExp(r'\b(audiobooks?|unabridged|narrated|read by)\b', caseSensitive: false).hasMatch(text)) {
@@ -307,6 +307,17 @@ String _note(RankedSource r) => switch (r.speed) {
   return (audioPage, label(''));
 }
 
+Widget _packBadge() => Container(
+      margin: const EdgeInsets.only(bottom: 3, left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(color: const Color(0xFFE8A33D), borderRadius: BorderRadius.circular(8)),
+      child: const Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.library_books, size: 12, color: Colors.black),
+        SizedBox(width: 4),
+        Text('SERIES PACK', style: TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
+      ]),
+    );
+
 Widget _formatTag(bool audio, String fmt) => Container(
       margin: const EdgeInsets.only(bottom: 3),
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -314,7 +325,7 @@ Widget _formatTag(bool audio, String fmt) => Container(
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(audio ? Icons.headphones : Icons.menu_book, size: 12, color: Colors.white),
         const SizedBox(width: 4),
-        Text('${audio ? 'Audiobook' : 'Ebook'}${fmt.isNotEmpty ? '  ·  $fmt' : ''}',
+        Text('${audio ? 'Audiobook' : 'Ebook'}${fmt.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '').isNotEmpty ? '  ·  ${fmt.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '')}' : ''}',
             style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
       ]),
     );
@@ -350,7 +361,7 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                   ],
                 ]),
                 const SizedBox(height: 3),
-                Padding(padding: const EdgeInsets.only(top: 4), child: _formatTag(kind.$1, kind.$2)),
+                Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [_formatTag(kind.$1, kind.$2), if (kind.$2.contains('Pack')) _packBadge()])),
                 Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),

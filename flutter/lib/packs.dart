@@ -188,7 +188,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
     try {
       var b = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, f.fileId)), f.name.split('/').last);
       // The same book twice (another format of it) is only added once.
-      final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' '));
+      final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
       if (dupe) continue;
       Store.addEbook(b);
       b = await _tidy(b);

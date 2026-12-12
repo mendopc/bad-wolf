@@ -13,7 +13,14 @@ import 'mobi.dart';
 // Turns a file the user owns (EPUB, PDF, CBZ, Kindle MOBI/AZW3, TXT or HTML) into a book on the shelf.
 // Everything is stored under imports/bookN inside the app's own folder.
 class Importer {
-  static int _newId() => -(DateTime.now().millisecondsSinceEpoch ~/ 1000 % 2000000000);
+  static int _lastId = 0;
+  // Ids come from the clock, but two books imported in the same second must never share one.
+  static int _newId() {
+    var id = -(DateTime.now().millisecondsSinceEpoch ~/ 1000 % 2000000000);
+    if (_lastId != 0 && id >= _lastId) id = _lastId - 1;
+    _lastId = id;
+    return id;
+  }
 
   static Future<Ebook> importBytes(List<int> bytes, String fileName) async {
     if (bytes.length < 4) throw Exception('That file is empty');

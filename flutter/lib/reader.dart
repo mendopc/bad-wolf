@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -242,6 +243,17 @@ class _EpubReaderState extends State<EpubReader> {
   bool marksShown = false;
   DateTime lastTurn = DateTime.now();
 
+  // The page stays covered until the layout is right and the last page is open, so the unfinished first layout
+  // (wrong dimensions, stretched cover) is never seen. A layout that came out the same last time shows at once.
+  bool _ready = false;
+  final DateTime _opened = DateTime.now();
+  Timer? _revealT, _capT;
+  Size _scr = Size.zero;
+  void _reveal() {
+    if (_ready || !mounted) return;
+    setState(() => _ready = true);
+  }
+
   // The book's own table of contents, with each chapter's page on this screen. Empty (and no button) unless the
   // book has one and nearly all of it could be matched to the text.
   List<ChapterRef> _toc = const [];
@@ -271,6 +283,7 @@ class _EpubReaderState extends State<EpubReader> {
     super.initState();
     applyBrightness(Store.brightness);
     stayAwake(true);
+    _capT = Timer(const Duration(seconds: 4), _reveal); // never keep the book hidden longer than this
     final t = themes[Store.theme % themes.length];
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -304,6 +317,15 @@ class _EpubReaderState extends State<EpubReader> {
         printLast = parts.length > 4 ? Uri.decodeComponent(parts[4]) : '';
       });
       Store.setProgress(e.id, frac);
+      final layoutNow = '${_scr.width.round()}x${_scr.height.round()}:$total:${fontSize}_${fontIdx}_${spacingIdx}_${marginIdx}_$pageMode';
+      if (!_ready) {
+        if (Store.p.getString('lay_${e.id}') == layoutNow) {
+          _reveal();
+        } else {
+          _revealT ??= Timer(const Duration(milliseconds: 1500), _reveal);
+        }
+      }
+      if (_ready || DateTime.now().difference(_opened) > const Duration(milliseconds: 1800)) Store.p.setString('lay_${e.id}', layoutNow);
       if (widget.showBookmarks && !marksShown && total > 1) {
         marksShown = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -438,16 +460,31 @@ class _EpubReaderState extends State<EpubReader> {
     applyBrightness(-1);
     stayAwake(false);
     Stats.addReading(DateTime.now().difference(lastTurn));
+    _revealT?.cancel();
+    _capT?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final t = themes[Store.theme % themes.length];
+    _scr = MediaQuery.of(context).size;
     return Scaffold(
       backgroundColor: _hex(t.$2),
       body: Stack(children: [
         SafeArea(child: WebViewWidget(controller: web, gestureRecognizers: {Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer())})),
+        if (!_ready)
+          Positioned.fill(
+            child: Container(
+              color: _hex(t.$2),
+              alignment: Alignment.center,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Cover(e.cover, width: 110, height: 160),
+                const SizedBox(height: 16),
+                const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+              ]),
+            ),
+          ),
         Positioned.fill(
           child: ReaderChrome(
             book: e,
@@ -495,7 +532,15 @@ class _EpubReaderState extends State<EpubReader> {
               ],
               if (chapterList.isNotEmpty) [PillButton('Chapters (${chapterList.length})', onTap: _showChapters)],
               if (Sync.audioFor(e) != null)
-                [PillButton('Sync audiobook', onTap: () => toast(context, Sync.toAudio(e, Sync.audioFor(e)!)))],
+                [
+                  PillButton('Listen from here', onTap: () {
+                    var label = '';
+                    for (final c in chapterList) {
+                      if (c.$3 <= page) label = c.$1;
+                    }
+                    Sync.listen(context, e, frac, chapterLabel: label);
+                  }),
+                ],
             ],
           ),
         ),

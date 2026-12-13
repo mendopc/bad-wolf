@@ -1,53 +1,138 @@
+import 'package:flutter/material.dart';
+
 import 'data.dart';
+import 'player.dart';
+import 'reader.dart';
+import 'ui.dart';
 
-/// Links an ebook with its audiobook (same title and author) so one can pick up where the other left off.
-/// The spot is worked out from how far through the book you are, so it lands near the right place, not on the exact word.
+/// Links an ebook with its audiobook (same book) so you can flip between reading and listening.
+/// Spots are matched by chapter name when the two share chapter titles, otherwise by how far through the book you are.
 class Sync {
-  static const _noise = {'the', 'a', 'an', 'of', 'and', 'unabridged', 'audiobook', 'book', 'novel', 'epub', 'pdf', 'mp3', 'm4b'};
+  static const _noise = {'the', 'a', 'an', 'of', 'and', 'unabridged', 'abridged', 'audiobook', 'book', 'novel', 'epub', 'pdf', 'mp3', 'm4b', 'ebook'};
 
-  static Set<String> _words(String s) =>
-      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9 ]'), ' ').split(RegExp(r'\s+')).where((w) => w.isNotEmpty && !_noise.contains(w)).toSet();
+  static List<String> _words(String s) {
+    final t = s.toLowerCase().replaceAll('’', "'").replaceAll("sorcerer's", "philosopher's").replaceAll(RegExp(r"[^a-z0-9' ]"), ' ');
+    return t.split(RegExp(r'\s+')).where((w) => w.isNotEmpty && !_noise.contains(w) && int.tryParse(w) == null).toList();
+  }
 
-  static bool _same(String t1, String a1, String t2, String a2) {
-    final x = _words(t1), y = _words(t2);
-    if (x.isEmpty || y.isEmpty) return false;
+  static bool _noAuthor(String a) => a.trim().isEmpty || RegExp(r'in your torbox', caseSensitive: false).hasMatch(a);
+
+  /// 0 = not the same book; higher = a closer match.
+  static double _score(Ebook e, Book b) {
+    final x = _words(e.title).toSet(), y = _words(b.title).toSet();
+    if (x.isEmpty || y.isEmpty) return 0;
+    if (!_noAuthor(e.author) && !_noAuthor(b.author)) {
+      final p = _words(e.author).toSet(), q = _words(b.author).toSet();
+      if (p.isNotEmpty && q.isNotEmpty && p.intersection(q).isEmpty) return 0;
+    }
     final common = x.intersection(y).length;
-    if (common < (x.length < y.length ? x.length : y.length) || common * 10 < (x.length > y.length ? x.length : y.length) * 7) return false;
-    final p = _words(a1), q = _words(a2);
-    return p.isEmpty || q.isEmpty || p.intersection(q).isNotEmpty;
+    final jac = common / x.union(y).length;
+    if (jac >= 0.7) return jac;
+    // The audiobook's name often carries more (a book number, the narrator): fine if it holds the whole ebook title.
+    final extra = y.difference(x).length;
+    if (x.length >= 3 && common == x.length && extra <= 5) return 0.6 + 0.05 * (5 - extra) / 5;
+    return 0;
   }
 
   static Book? audioFor(Ebook e) {
-    for (final b in Store.library()) {
-      if (_same(e.title, e.author, b.title, b.author)) return b;
+    final lib = Store.library();
+    final saved = Store.p.getString('pair_e${e.id}');
+    if (saved != null) {
+      for (final b in lib) {
+        if (b.id == saved) return b;
+      }
     }
-    return null;
+    Book? best;
+    var top = 0.0;
+    for (final b in lib) {
+      final s = _score(e, b);
+      if (s > top) {
+        top = s;
+        best = b;
+      }
+    }
+    if (best != null) {
+      Store.p.setString('pair_e${e.id}', best.id);
+      Store.p.setInt('pair_a${best.id}', e.id);
+    }
+    return best;
   }
 
   static Ebook? bookFor(Book b) {
-    for (final e in Store.ebooks()) {
-      if (_same(e.title, e.author, b.title, b.author)) return e;
+    final ebooks = Store.ebooks();
+    final saved = Store.p.getInt('pair_a${b.id}');
+    if (saved != null) {
+      for (final e in ebooks) {
+        if (e.id == saved) return e;
+      }
     }
-    return null;
+    Ebook? best;
+    var top = 0.0;
+    for (final e in ebooks) {
+      final s = _score(e, b);
+      if (s > top) {
+        top = s;
+        best = e;
+      }
+    }
+    if (best != null) {
+      Store.p.setString('pair_e${best.id}', b.id);
+      Store.p.setInt('pair_a${b.id}', best.id);
+    }
+    return best;
   }
 
-  /// Sets the audiobook to the chapter that matches how far through the ebook you are. Returns a message for the user.
-  static String toAudio(Ebook e, Book b) {
-    final n = Store.chapterCount(b.id);
-    if (n < 1) return 'Open the audiobook once so the app knows its chapters, then try again.';
-    final f = Store.progress(e.id).clamp(0.0, 1.0).toDouble();
-    final ch = (f * n).floor().clamp(0, n - 1).toInt();
-    Store.saveAudioProgress(b.id, ch, 0);
-    return 'Audiobook set to the start of chapter ${ch + 1} of $n (about ${(f * 100).round()}% through).';
+  static Future<List<Chapter>> chaptersOf(Book b) async {
+    if (b.id.startsWith('tbx:')) {
+      final parts = b.id.split(':');
+      return TorBox.audioChapters(Store.apiKey, parts[1], int.parse(parts[2]), group: parts.length > 3 ? int.parse(parts[3].substring(1)) : null);
+    }
+    return IA.chapters(b.id);
   }
 
-  /// Sets the ebook to the spot matching where the audiobook is.
-  static String toBook(Book b, Ebook e, int chapter, int posMs, int durMs) {
+  static String _name(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'^\s*chapter\s+[\w-]+\s*[-:.–]?\s*'), '').replaceAll(RegExp(r'[^a-z ]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  /// The audio chapter whose name matches the ebook chapter you are in, or -1. Only a clear match counts.
+  static int _byName(String ebookChapter, List<Chapter> chs) {
+    final n = _name(ebookChapter);
+    if (n.length < 4) return -1;
+    final hits = <int>[
+      for (var i = 0; i < chs.length; i++)
+        if (_name(chs[i].title) == n) i,
+    ];
+    return hits.length == 1 ? hits.first : -1;
+  }
+
+  /// From the ebook: open the audiobook at the matching spot and start playing.
+  static Future<void> listen(BuildContext context, Ebook e, double fraction, {String chapterLabel = ''}) async {
+    final b = audioFor(e);
+    if (b == null) return;
+    toast(context, 'Finding the spot in the audiobook…');
+    try {
+      final chs = await chaptersOf(b);
+      if (chs.isEmpty) return;
+      var ch = chapterLabel.isNotEmpty ? _byName(chapterLabel, chs) : -1;
+      final exact = ch >= 0;
+      if (!exact) ch = (fraction.clamp(0.0, 1.0) * chs.length).floor().clamp(0, chs.length - 1).toInt();
+      if (!context.mounted) return;
+      toast(context, exact ? 'Playing from chapter ${ch + 1}: ${chs[ch].title}' : 'Playing from about ${(fraction * 100).round()}% in (approximate)');
+      await Audio.play(b, chs, ch, 0);
+      if (context.mounted) Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));
+    } catch (x) {
+      if (context.mounted) toast(context, "Couldn't open the audiobook: ${x.toString().replaceFirst('Exception: ', '')}");
+    }
+  }
+
+  /// From the audiobook: set the ebook to the matching spot and open it.
+  static Future<void> read(BuildContext context, Book b, Ebook e, int chapter, int posMs, int durMs) async {
     final n = Store.chapterCount(b.id);
-    if (n < 1) return 'The audiobook has no chapter count yet.';
     final within = durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0).toDouble() : 0.0;
-    final f = ((chapter + within) / n).clamp(0.0, 1.0).toDouble();
+    final f = n > 0 ? ((chapter + within) / n).clamp(0.0, 1.0).toDouble() : 0.0;
     Store.setProgress(e.id, f);
-    return 'Ebook set to about ${(f * 100).round()}% through. Open it to continue there.';
+    toast(context, 'Opening the ebook at about ${(f * 100).round()}% (approximate)');
+    await openReader(context, e);
   }
+
+  static String sameFormatNote(Ebook e) => audioFor(e) != null ? '  ·  Audiobook too' : '';
 }

@@ -12,6 +12,7 @@ import 'player.dart';
 import 'reader.dart';
 import 'screens.dart';
 import 'sources.dart';
+import 'sync.dart';
 import 'ui.dart';
 
 // ---------- Search ----------
@@ -282,7 +283,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     super.dispose();
   }
 
-  String _ebookLabel(Ebook e) => '${(Store.progress(e.id) * 100).round()}% read${e.author.isNotEmpty ? '  ·  ${e.author}' : ''}';
+  String _ebookLabel(Ebook e) => '${(Store.progress(e.id) * 100).round()}% read${e.author.isNotEmpty ? '  ·  ${e.author}' : ''}${Sync.sameFormatNote(e)}';
 
   String _audioLabel(Book b) {
     final pr = Store.audioProgress(b.id);
@@ -1364,6 +1365,8 @@ class _EbookDetailState extends State<EbookDetail> {
     final buttons = <Widget>[];
     if (e.isLocal) {
       buttons.add(PillButton(pct > 0 ? 'Resume ($pct%)' : 'Read', primary: true, onTap: () => openReader(context, e)));
+      final pair = Sync.audioFor(e);
+      if (pair != null) buttons.add(PillButton('Listen: ${pair.title}', onTap: () => openItem(context, Item.a(pair))));
     } else if (e.url.startsWith('ia:')) {
       buttons.add(PillButton('Download from Internet Archive', primary: true, onTap: () {
         addAndOpen(context, () async => Importer.importBytes(await IA.epubBytes(e.url.substring(3)), '${e.title}.epub'), 'Downloading…');
@@ -1640,6 +1643,11 @@ class _AudioDetailState extends State<AudioDetail> {
                 ),
             ],
             if (chs.isNotEmpty) ...[
+              if (Sync.bookFor(b) != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: PillButton('Read the ebook instead', onTap: () => openReader(context, Sync.bookFor(b)!)),
+                ),
               PillButton(pr != null ? 'Resume chapter ${pr.chapter + 1}' : 'Play', primary: true, onTap: () {
                 Audio.play(b, chs, pr?.chapter ?? 0, pr?.positionMs ?? 0);
                 Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));

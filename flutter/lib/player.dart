@@ -344,9 +344,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         if (Sync.bookFor(b) != null)
           TextButton.icon(
             icon: const Icon(Icons.menu_book),
-            label: const Text('Sync my ebook to here'),
-            onPressed: () => toast(context,
-                Sync.toBook(b, Sync.bookFor(b)!, p.currentIndex ?? 0, p.position.inMilliseconds, p.duration?.inMilliseconds ?? 0)),
+            label: const Text('Read from here'),
+            onPressed: () => Sync.read(context, b, Sync.bookFor(b)!, p.currentIndex ?? 0, p.position.inMilliseconds, p.duration?.inMilliseconds ?? 0),
           ),
         const SizedBox(height: 16),
         const Text('Chapters', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),

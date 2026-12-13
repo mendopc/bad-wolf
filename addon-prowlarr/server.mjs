@@ -750,33 +750,47 @@ async function streamSources(type, id, title, author, base, write) {
     // So a search that finds nothing can be diagnosed from addon.log: how many came back, and what was turned down.
     const dropped = rels.filter((r) => !keep.includes(r)).slice(0, 6).map((r) => String(r.title).slice(0, 90));
     if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'got', rels.length, 'kept', keep.length, dropped.length ? 'turned down: ' + JSON.stringify(dropped) : '');
+    if (!packRun) {
+      const derived = seriesFromNames(title, author, rels);
+      if (derived) {
+        console.error(new Date().toISOString(), 'stream', JSON.stringify(title), 'series from release names:', JSON.stringify(derived));
+        startPacks(derived);
+      }
+    }
     send(rank(keep, type));
   };
   const quiet = (e) => console.error(new Date().toISOString(), 'stream', JSON.stringify(title), e.message);
   const q = (short + ' ' + ln).trim();
 
-  // Alongside: the book's series (from Open Library), to find packs that hold it but don't name it,
-  // like "Rebecca Yarros - Renegades T1-2-3 - Epub" for Wilder (The Renegades #1).
-  const packs = seriesOf(short, author).then(async (series) => {
-    if (!series || !ln) return;
-    const onPack = (rels) => {
-      // The series search also turns up this very book when it is filed under the series name first
-      // ("Dungeon Crawler Carl 02 - Carl's Doomsday Scenario"): those are plain copies of it, not packs.
-      const same = rels.filter((r) => sameBook(title, author, r.title));
-      const ok = rels.filter((r) => samePack(series, author, r.title) && !sameBook(title, author, r.title));
-      for (const r of ok) r.packOf = series;
-      if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
-      send(rank([...same, ...ok], type));
-    };
-    const pq = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + ln).trim();
-    await searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet);
-  }).catch(quiet);
+  // Alongside: the book's series, to find packs that hold it but don't name it, like
+  // "Rebecca Yarros - Renegades T1-2-3 - Epub" for Wilder (The Renegades #1), and copies filed under the series
+  // name first ("Dungeon Crawler Carl 02 - Carl's Doomsday Scenario"). The name comes from Open Library, or when it
+  // has none, from the release names the first search finds.
+  let packRun = null;
+  const startPacks = (series) => {
+    if (packRun || !series || !ln) return;
+    packRun = (async () => {
+      const onPack = (rels) => {
+        // The series search also turns up this very book when it is filed under the series name first:
+        // those are plain copies of it, not packs.
+        const same = rels.filter((r) => sameBook(title, author, r.title));
+        const ok = rels.filter((r) => samePack(series, author, r.title) && !sameBook(title, author, r.title));
+        for (const r of ok) r.packOf = series;
+        if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
+        send(rank([...same, ...ok], type));
+      };
+      const pq = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + ln).trim();
+      await searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet);
+    })();
+  };
+  const olSeries = seriesOf(short, author).then((s) => startPacks(s)).catch(quiet);
 
   await searchAll(q, type, deadline, onBatch).catch(quiet);
   // Nothing matched: ask again in any category (some indexers file books under "Other"), then the title alone.
   if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true).catch(quiet);
   if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch).catch(quiet);
-  await packs;
+  await olSeries;
+  if (packRun) await packRun;
   await Promise.all(writes);
 }
 
@@ -805,6 +819,57 @@ async function seriesOf(title, author) {
   seriesCache.set(k, name);
   while (seriesCache.size > 2000) seriesCache.delete(seriesCache.keys().next().value);
   return name;
+}
+
+// Open Library doesn't know every book's series ("Carl's Doomsday Scenario" has none), but release names usually
+// say it: "Carls Doomsday Scenario (Dungeon Crawler Carl 02)", "Dungeon Crawler Carl, Book 2: Carl's Doomsday Scenario",
+// "Matt Dinniman - Dungeon Crawler Carl 02 - Carls Doomsday Scenario". Read the series from the names that hold this
+// book's title with a book number next to it, and take the one most names agree on.
+function seriesFromNames(title, author, rels) {
+  const tw = words(title);
+  if (tw.length < 2) return '';
+  const aw = new Set(words(author));
+  const norm = (n) => String(n ?? '').replace(/[’‘]/g, "'").replace(/([a-z])[_.]s\b/gi, '$1s').replace(/[_.]+/g, ' ')
+    .replace(/[\[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
+  const flat = (n) => ' ' + n.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/'/g, '').replace(/[^a-z0-9]+/g, ' ') + ' ';
+  const num = '(?:(?:book|bk|vol(?:ume)?|part|no)\\.?\\s*)?#?0?(\\d{1,2})';
+  const clean = (c) => {
+    let w = c.replace(/[-–:,]+/g, ' ').split(/\s+/).filter(Boolean);
+    while (w.length && aw.has(words(w[0])[0] ?? '')) w.shift(); // "Matt Dinniman - Dungeon Crawler Carl"
+    while (w.length && aw.has(words(w[w.length - 1])[0] ?? '')) w.pop();
+    while (w.length && /^(by|from|the)$/i.test(w[0])) w.shift();
+    if (!w.length || w.length > 6) return '';
+    const ws = words(w.join(' '));
+    if (!ws.length || ws.some((x) => BOOK_NOISE.has(x) || PACK_WORDS.has(x) || aw.has(x) || /^\d/.test(x))) return '';
+    if (ws.every((x) => tw.includes(x))) return '';
+    return w.join(' ');
+  };
+  const votes = new Map();
+  for (const r of rels) {
+    const name = norm(r.title);
+    const f = flat(name);
+    const at = f.indexOf(' ' + tw.join(' ') + ' ');
+    if (at < 0) continue;
+    // Cut the original name where the title starts: words are in the same order, so count words.
+    const orig = name.split(' ');
+    let cut = -1;
+    for (let i = 0; i < orig.length; i++) {
+      if (words(orig[i])[0] === tw[0] && words(orig.slice(i, i + tw.length + 2).join(' ')).slice(0, tw.length).join(' ') === tw.join(' ')) { cut = i; break; }
+    }
+    if (cut < 0) continue;
+    const before = orig.slice(0, cut).join(' ').replace(/[\s:,-]*\b(the|a|an)$/i, '');
+    const after = orig.slice(cut + tw.length).join(' ');
+    let m = new RegExp('^(.*?)[\\s,:-]*' + num + '[\\s:,-]*$', 'i').exec(before);
+    let series = m ? clean(m[1]) : '';
+    if (!series) {
+      m = new RegExp('^[\\s,:-]*(?:by\\s+[A-Za-z. ]+?\\s+)?([A-Za-z][A-Za-z\' ]*?)[\\s,]*' + num + '\\b', 'i').exec(after);
+      series = m ? clean(m[1]) : '';
+    }
+    if (series) votes.set(series, (votes.get(series) ?? 0) + 1);
+  }
+  let best = '', n = 0;
+  for (const [k, v] of votes) if (v > n) { best = k; n = v; }
+  return best;
 }
 
 // A pack of this series by this author: the series name and the author's last name are both in it, and it
@@ -843,7 +908,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.6',
+  version: '1.7.7',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

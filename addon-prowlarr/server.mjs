@@ -776,11 +776,21 @@ async function streamSources(type, id, title, author, base, write) {
         const same = rels.filter((r) => sameBook(title, author, r.title));
         const ok = rels.filter((r) => samePack(series, author, r.title) && !sameBook(title, author, r.title));
         for (const r of ok) r.packOf = series;
-        if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
+        if (rels.length) {
+          console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
+          // What came back, so a missing copy can be told apart from one that was turned down.
+          if (!same.length) console.error('   names:', JSON.stringify(rels.slice(0, 30).map((r) => String(r.title).slice(0, 80))));
+        }
         send(rank([...same, ...ok], type));
       };
       const pq = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + ln).trim();
-      await searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet);
+      // A second, narrower search: the series name with the book's own title ("Dungeon Crawler Carl Carls Doomsday
+      // Scenario"), so one book's copies aren't crowded out by the newest books of a long series.
+      const pq2 = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + short).trim();
+      await Promise.all([
+        searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet),
+        pq2.toLowerCase() === pq.toLowerCase() ? null : searchAll(pq2, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet),
+      ]);
     })();
   };
   const olSeries = seriesOf(short, author).then((s) => startPacks(s)).catch(quiet);
@@ -908,7 +918,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.7',
+  version: '1.7.8',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

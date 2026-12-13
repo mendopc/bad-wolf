@@ -290,7 +290,8 @@ String _note(RankedSource r) => switch (r.speed) {
 (bool, String) _kindOf(AddonSource s, bool audioPage) {
   final text = '${s.detail} ${s.name}';
   final f = (s.format.isNotEmpty ? s.format : _guessFormat(text)).toUpperCase();
-  final tiny = (s.size ?? 0) > 0 && (s.size ?? 0) < 1200000 && s.kind != 'audio'; // too small to hold several books
+  final explicit = RegExp(r'\b(pack|box\s*set)\b|\b\d+\s*-\s*\d+\b|\bbooks?\s*\d+\s*(-|to)\s*\d+', caseSensitive: false).hasMatch(text);
+  final tiny = !explicit && (s.size ?? 0) > 0 && (s.size ?? 0) < 1200000 && s.kind != 'audio'; // vague words ("collection") on a file too small to hold several books
   final pack = !tiny && RegExp(r'\b(pack|collection|complete|series|trilogy|saga|omnibus|box\s*set|books?\s*\d+\s*(-|to|–)\s*\d+|\d+\s*(books|epubs|novels|tomos))\b', caseSensitive: false).hasMatch(text);
   String label(String fmt) => [if (fmt.isNotEmpty) fmt, if (pack) 'Pack'].join('  ·  ');
   if (s.kind == 'audio' || f == 'M4B' || f == 'MP3' || f == 'AUDIO' ||
@@ -541,8 +542,31 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   }
   final pick = books.first;
   if (!context.mounted) return;
-  if (books.length == 1 && RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set)\b', caseSensitive: false).hasMatch(files.first.downloadName)) {
-    toast(context, 'That one is a single file holding the whole collection, so it is added as one book.');
+  final packish = RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set|\d+\s*-\s*\d+)\b', caseSensitive: false).hasMatch(files.first.downloadName);
+  if (packish || books.length > 1) {
+    // Looks like a pack but didn't split into books: show exactly what is inside before adding anything.
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: C.panel,
+        title: Text(books.length == 1 ? 'This download has one book file' : 'This download has ${books.length} book files'),
+        content: SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(files.first.downloadName, style: const TextStyle(color: C.muted, fontSize: 12)),
+            const SizedBox(height: 8),
+            for (final f in books) Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(f.name.split('/').last, style: const TextStyle(color: Colors.white))),
+            const SizedBox(height: 8),
+            Text(books.length == 1 ? 'It has no separate books to pick from, so it is added as one book.' : 'Only the first one is added.',
+                style: const TextStyle(color: C.muted)),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add it')),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) return;
   }
   await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name),
       'Downloading from TorBox…');

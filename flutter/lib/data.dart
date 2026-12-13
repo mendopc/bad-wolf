@@ -1340,7 +1340,11 @@ class AppleBooks {
     }
     // The English edition of a book comes before its translations, so it is the one that is kept.
     final maps = list.whereType<Map>().toList();
-    final ordered = [...maps.where((x) => looksEnglish('${x['description'] ?? ''}')), ...maps.where((x) => !looksEnglish('${x['description'] ?? ''}'))];
+    // English editions first; among those, the one most people have rated (the main edition, with the usual cover).
+    int rated(Map x) => x['userRatingCount'] is num ? (x['userRatingCount'] as num).toInt() : 0;
+    final eng = maps.where((x) => looksEnglish('${x['description'] ?? ''}')).toList()..sort((a, b) => rated(b).compareTo(rated(a)));
+    final other = maps.where((x) => !looksEnglish('${x['description'] ?? ''}')).toList()..sort((a, b) => rated(b).compareTo(rated(a)));
+    final ordered = [...eng, ...other];
     return _unique(ordered.map((x) => _book('${x['trackId'] ?? ''}', '${x['trackName'] ?? ''}', '${x['artistName'] ?? ''}',
         '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}', '${x['releaseDate'] ?? ''}')));
   }

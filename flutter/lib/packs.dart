@@ -68,7 +68,13 @@ List<PackBook> splitPack(List<TbFile> books) {
     var k = _key(f.name);
     if (k.isEmpty) k = f.name.toLowerCase(); // a name like "01.epub" still counts as a book of its own
     final old = byKey[k];
-    if (old == null || _rank(f.name) < _rank(old.name)) byKey[k] = f;
+    if (old == null) {
+      byKey[k] = f;
+    } else if (_rank(f.name) == _rank(old.name)) {
+      byKey['$k#${f.fileId}'] = f; // two files of the same kind with the same name are two books, not two formats
+    } else if (_rank(f.name) < _rank(old.name)) {
+      byKey[k] = f;
+    }
   }
   final files = byKey.values.toList()..sort((a, b) => _natural(a.name, b.name));
   return [

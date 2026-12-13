@@ -154,6 +154,17 @@ class _SearchScreenState extends State<SearchScreen> {
   /// The 10 best of one kind across every source: a good match first, then the most popular. One per title and author.
   static List<Item> _top(List<(String, List<Item>)> res, String q, bool audio) {
     final scored = <(double, Item)>[];
+    // The same book turning up in several sources is a good sign it is the real one (a quiz book or fan guide
+    // with the same title usually turns up once).
+    String vkey(Item i) => '${Meta.words(i.title).join(' ')}|${Meta.words(i.author).isEmpty ? '' : Meta.words(i.author).last}';
+    final votes = <String, int>{};
+    for (final (_, items) in res) {
+      for (final i in items) {
+        final e = i.ebook;
+        if (e != null && RegExp(r'seeders?|torbox').hasMatch(e.author.toLowerCase())) continue;
+        votes[vkey(i)] = (votes[vkey(i)] ?? 0) + 1;
+      }
+    }
     for (final (_, items) in res) {
       for (final i in items) {
         if (isAudiobook(i) != audio) continue;
@@ -161,7 +172,7 @@ class _SearchScreenState extends State<SearchScreen> {
         if (m < 0.5) continue; // not really what was searched for
         final e = i.ebook;
         if (e != null && RegExp(r'seeders?').hasMatch(e.author)) continue; // torrent results have their own section below
-        var s = m * 100 + (_pop[i] ?? 0);
+        var s = m * 100 + (_pop[i] ?? 0) + math.min(40, 10.0 * ((votes[vkey(i)] ?? 1) - 1));
         final ql = q.toLowerCase(), tl = i.title.toLowerCase();
         // Books about the book, and boxed sets, come after the book itself unless that's what was searched for.
         if (!_derivRe.hasMatch(ql) && _derivRe.hasMatch(tl)) s -= 60;

@@ -199,8 +199,8 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
       if (dupe) continue;
       // Already in the library (another edition of the same book): keep the one that's there.
-      final key = Series.posKey(editionless(b.title));
-      final have = Store.ebooks().any((x) => x.id != b.id && Series.posKey(editionless(x.title)) == key && sameAuthor(x.author, b.author));
+      final dupKey = Series.posKey(editionless(b.title));
+      final have = Store.ebooks().any((x) => x.id != b.id && Series.posKey(editionless(x.title)) == dupKey && sameAuthor(x.author, b.author));
       if (have) {
         Store.removeEbook(b);
         continue;

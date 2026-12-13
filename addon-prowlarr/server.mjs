@@ -851,6 +851,7 @@ function seriesFromNames(title, author, rels) {
     if (!w.length || w.length > 6) return '';
     const ws = words(w.join(' '));
     if (!ws.length || ws.some((x) => BOOK_NOISE.has(x) || PACK_WORDS.has(x) || aw.has(x) || /^\d/.test(x))) return '';
+    if (ws.some((x) => /^(season|seasons|episode|episodes|chapterised|chapterized|chapter|chapters|part|parts|disc|disk)$/.test(x))) return '';
     if (ws.every((x) => tw.includes(x))) return '';
     return w.join(' ');
   };
@@ -918,7 +919,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.8',
+  version: '1.7.9',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

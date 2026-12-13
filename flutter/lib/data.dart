@@ -580,7 +580,29 @@ class Addons {
   /// or pg:<n>, ia:<id>, lv:<id>, ol:<key> for built-in books.
   /// Gives copies in batches as they arrive: an addon that streams (one JSON line per indexer, see ADDONS.md)
   /// shows each indexer's copies right away; any other addon gives one batch with everything.
+  /// Titles with a curly apostrophe ("Carl’s") miss most indexer results. Ask with the plain one first; if few copies
+  /// turn up, ask once more with the apostrophe left out ("Carls"), and merge what comes back.
   static Stream<List<AddonSource>> sources(Addon a, String type, String id, String title, String author) async* {
+    final plain = title.replaceAll('\u2019', "'").replaceAll('\u2018', "'");
+    final seen = <String>{};
+    var count = 0;
+    await for (final batch in _sourcesOne(a, type, id, plain, author)) {
+      final fresh = [for (final x in batch) if (seen.add(x.url)) x];
+      count += fresh.length;
+      if (fresh.isNotEmpty) yield fresh;
+    }
+    final bare = plain.replaceAll("'", '');
+    if (bare != plain && count < 5) {
+      try {
+        await for (final batch in _sourcesOne(a, type, id, bare, author)) {
+          final fresh = [for (final x in batch) if (seen.add(x.url)) x];
+          if (fresh.isNotEmpty) yield fresh;
+        }
+      } catch (_) {}
+    }
+  }
+
+  static Stream<List<AddonSource>> _sourcesOne(Addon a, String type, String id, String title, String author) async* {
     final u = Uri.parse('${a.base}sources/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}.json')
         .replace(queryParameters: {'title': title, 'author': author, 'stream': '1'});
     final r = await Net.client.send(http.Request('GET', u)..headers.addAll(Net.ua)).timeout(const Duration(seconds: 30));

@@ -458,11 +458,19 @@ function sameBook(title, author, releaseName) {
   const a = words(author);
   const initials = a.filter((w) => w.length === 1).join('');
   const authorWords = new Set([...a, initials].filter(Boolean));
-  const extras = got.filter((w) => !near(titleWords, w) && !near(authorWords, w) && !BOOK_NOISE.has(w) && !PACK_WORDS.has(w) &&
-    !/^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit)?$/.test(w));
-  return extras.length === 0;
+  const isExtra = (w) => !near(titleWords, w) && !near(authorWords, w) && !BOOK_NOISE.has(w) && !PACK_WORDS.has(w) &&
+    !/^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit)?$/.test(w);
+  if (!got.some(isExtra)) return true;
+  // Releases often put the series in front: "Dungeon Crawler Carl 02 - Carl's Doomsday Scenario". That is fine when the
+  // title comes right after a book number and nothing else follows it ("... Study Guide" is not the book).
+  for (let at = 1; at + want.length <= got.length; at++) {
+    if (!want.every((w, k) => near(new Set([got[at + k]]), w) || got[at + k] === w)) continue;
+    const before = got.slice(0, at).filter((w) => !near(authorWords, w) && !BOOK_NOISE.has(w));
+    const after = got.slice(at + want.length);
+    if (/^\d{1,2}$/.test(before[before.length - 1] ?? '') && !after.some(isExtra)) return true;
+  }
+  return false;
 }
-
 // Words in release names that say nothing about which book it is.
 const BOOK_NOISE = new Set(['epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 'fb2', 'djvu', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a', 'aac',
   'flac', 'ogg', 'opus', 'kbps', 'kbs', 'vbr', 'retail', 'ebook', 'ebooks', 'audiobook', 'audiobooks', 'audio', 'en', 'eng', 'english',
@@ -824,7 +832,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.2',
+  version: '1.7.3',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

@@ -208,7 +208,15 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     if (readable) {
       opts.add(('Start from the beginning', Icons.restart_alt, () {
         Store.setProgress(e.id, 0);
+        refreshApp(); // the Reading tile must not keep counting it
         return openReader(context, e);
+      }));
+    }
+    if (pct > 0) {
+      opts.add(('Clear progress', Icons.clear_all, () {
+        Store.setProgress(e.id, 0);
+        Stats.unfinish('e${e.id}');
+        refreshApp();
       }));
     }
     if (Stats.isFinished('e${e.id}')) {
@@ -227,6 +235,7 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     opts.add(('Book details', Icons.info_outline, () => openItem(context, i)));
     if (Store.ebooks().any((x) => x.id == e.id)) {
       opts.add(('Change cover', Icons.image_outlined, () => changeCover(context, e)));
+      opts.add(('Set series', Icons.format_list_numbered, () => seriesDialog(context, e)));
       opts.add(('Fix name and cover', Icons.auto_fix_high, () => offerCleanup(context, e, quiet: false)));
       opts.add(('Edit name', Icons.edit, () => renameDialog(context, e.title, e.author, (t, a) {
             final renamed = e.copyWith(title: t, author: a);
@@ -325,6 +334,33 @@ Future<void> renameDialog(BuildContext context, String title, String author, voi
   );
   if (ok == true && t.text.trim().isNotEmpty) {
     save(t.text.trim(), a.text.trim());
+    refreshApp();
+  }
+}
+
+/// Lets the user name a book's series and its number by hand, for books the online sources don't know.
+/// Leave the series empty to forget it.
+Future<void> seriesDialog(BuildContext context, Ebook e) async {
+  final own = Store.ownSeries(e.id);
+  final known = own?.$1 ?? Store.seriesOf(e.title, e.author) ?? '';
+  final name = TextEditingController(text: known);
+  final numField = TextEditingController(text: own?.$2?.toString() ?? '');
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Set series'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'Series (empty to clear)')),
+        TextField(controller: numField, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Book number (1, 2, 3...)')),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+      ],
+    ),
+  );
+  if (ok == true) {
+    Store.setOwnSeries(e.id, name.text, int.tryParse(numField.text.trim()));
     refreshApp();
   }
 }

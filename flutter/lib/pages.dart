@@ -336,10 +336,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   List<Widget> _bySeries(BuildContext context, List<Ebook> books) {
     final groups = <String, List<Ebook>>{};
     final unknown = <Ebook>[];
+    final canon = <String, String>{}; // "The Prison Healer" and "the prison healer" are one series
     for (final e in books) {
-      final s = Store.seriesOf(e.title, e.author);
+      // A series the book carries itself (file name, metadata, or set by hand) beats the online lookups.
+      final own = Store.ownSeries(e.id);
+      final s = own?.$1 ?? Store.seriesOf(e.title, e.author);
       if (s == null) unknown.add(e);
-      groups.putIfAbsent(s == null || s.isEmpty ? '' : s, () => []).add(e);
+      final name = s == null || s.isEmpty ? '' : canon.putIfAbsent(s.toLowerCase(), () => s);
+      groups.putIfAbsent(name, () => []).add(e);
     }
     if (unknown.isNotEmpty && !_looking) {
       _looking = true;
@@ -358,13 +362,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Learn the reading order of each series once (any book of it will do), then list its books in that order.
     for (final n in names) {
       final g = groups[n]!;
-      if (g.length > 1 && g.any((e) => Series.position(e.title) == null) && _ordered.add(n)) {
+      if (g.length > 1 && g.any((e) => Store.ownSeries(e.id) == null && Series.position(e.title) == null) && _ordered.add(n)) {
         final e = g.firstWhere((e) => e.author.isNotEmpty, orElse: () => g.first);
         Series.of(e.title, e.author, background: true).then((_) => refreshApp()).catchError((_) {});
       }
     }
+    int? posOf(Ebook e) {
+      final o = Store.ownSeries(e.id);
+      return o?.$2 != null ? o!.$2! - 1 : Series.position(e.title);
+    }
+
     int order(Ebook a, Ebook b) {
-      final pa = Series.position(a.title), pb = Series.position(b.title);
+      final pa = posOf(a), pb = posOf(b);
       if (pa != null && pb != null && pa != pb) return pa.compareTo(pb);
       if (pa != null && pb == null) return -1;
       if (pa == null && pb != null) return 1;

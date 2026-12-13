@@ -46,7 +46,11 @@ Future<void> openReader(BuildContext context, Ebook e, {bool showBookmarks = fal
   } else {
     page = EpubReader(e, showBookmarks: showBookmarks);
   }
-  return Navigator.of(context).push(MaterialPageRoute(builder: (_) => page)).then((_) => refreshApp());
+  return Navigator.of(context).push(MaterialPageRoute(builder: (_) => page)).then((_) {
+    refreshApp();
+    // The reader saves your place as it closes: look again a moment later so the Home tiles never show a stale count.
+    Future.delayed(const Duration(milliseconds: 700), refreshApp);
+  });
 }
 
 void applyBrightness(double v) {

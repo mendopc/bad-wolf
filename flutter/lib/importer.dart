@@ -23,6 +23,16 @@ class Importer {
   }
 
   static Future<Ebook> importBytes(List<int> bytes, String fileName) async {
+    final e = await _importBytes(bytes, fileName);
+    try {
+      // Many file names carry the series: "The Blood Traitor (The Prison Healer, #3) -- Lynette Noni -- ..."
+      final h = SeriesHint.parse(p.basenameWithoutExtension(fileName));
+      if (h != null && Store.ownSeries(e.id) == null) Store.setOwnSeries(e.id, h.series, h.number);
+    } catch (_) {}
+    return e;
+  }
+
+  static Future<Ebook> _importBytes(List<int> bytes, String fileName) async {
     if (bytes.length < 4) throw Exception('That file is empty');
     final head = String.fromCharCodes(bytes.take(4));
     // Turn file names like Harry_Potter_and_the_Book.pdf into a readable title.
@@ -142,6 +152,8 @@ class Importer {
     final spine = <String>[];
     var title = '', author = '';
     String? coverId;
+    var calSeries = '';
+    int? calIndex;
     for (final e in els) {
       switch (e.name.local) {
         case 'item':
@@ -150,7 +162,13 @@ class Importer {
           final r = e.getAttribute('idref');
           if (r != null) spine.add(r);
         case 'meta':
-          if (e.getAttribute('name') == 'cover') coverId = e.getAttribute('content');
+          final mn = e.getAttribute('name');
+          if (mn == 'cover') coverId = e.getAttribute('content');
+          // The series, as Calibre (name/content) or EPUB 3 (property) write it.
+          if (mn == 'calibre:series') calSeries = (e.getAttribute('content') ?? '').trim();
+          if (mn == 'calibre:series_index') calIndex = int.tryParse((e.getAttribute('content') ?? '').split('.').first);
+          if (e.getAttribute('property') == 'belongs-to-collection' && calSeries.isEmpty) calSeries = e.innerText.trim();
+          if (e.getAttribute('property') == 'group-position') calIndex ??= int.tryParse(e.innerText.trim().split('.').first);
         case 'title':
           if (title.isEmpty) title = e.innerText.trim();
         case 'creator':
@@ -188,6 +206,7 @@ class Importer {
     }
     coverHref ??= coverId != null ? manifest[coverId]?.$1 : null;
     final cover = coverHref != null ? 'file:$rel/${p.normalize(p.join(opfDir, Uri.decodeFull(coverHref)))}' : '';
+    if (calSeries.isNotEmpty) Store.setOwnSeries(id, calSeries, calIndex);
     return Ebook(id, title.isEmpty ? (fallbackName.isEmpty ? 'Untitled' : fallbackName) : title, author, cover, 'local:$rel/book.html');
   }
 }

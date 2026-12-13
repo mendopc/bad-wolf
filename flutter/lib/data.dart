@@ -120,6 +120,23 @@ class Store {
   static void setSeriesOf(String title, String author, String series) =>
       p.setString('series_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}', series);
 
+  /// A book's own series (from its file name or metadata, or set by hand): name and book number. It beats online lookups.
+  static (String, int?)? ownSeries(int id) {
+    final v = p.getString('ownser_$id');
+    if (v == null || v.isEmpty) return null;
+    final i = v.lastIndexOf('|');
+    if (i < 0) return (v, null);
+    return (v.substring(0, i), int.tryParse(v.substring(i + 1)));
+  }
+
+  static void setOwnSeries(int id, String name, int? number) {
+    if (name.trim().isEmpty) {
+      p.remove('ownser_$id');
+    } else {
+      p.setString('ownser_$id', '${name.trim()}|${number ?? ''}');
+    }
+  }
+
   static List<double> bookmarks(int id) =>
       (p.getString('bm_$id') ?? '').split(',').map((s) => double.tryParse(s)).whereType<double>().toList()..sort();
   static void setBookmarks(int id, List<double> m) => p.setString('bm_$id', (m.toList()..sort()).join(','));
@@ -1007,6 +1024,58 @@ class Meta {
 
 // ---------- series: which series a book is in, and the other books in it (Open Library) ----------
 
+/// Reads a series name and book number out of text like "The Blood Traitor (The Prison Healer, #3)",
+/// "[Dungeon Crawler Carl 02] - Carl's Doomsday Scenario" or "Dungeon Crawler Carl, Book 2: Carl's Doomsday Scenario".
+class SeriesHint {
+  final String series;
+  final int? number;
+  final String title; // the book's own title as that text gives it
+  const SeriesHint(this.series, this.number, this.title);
+
+  static final _paren = RegExp(
+      r'^(.*?)\s*[(\[]\s*([^()\[\]]*?[A-Za-z][^()\[\]]*?)\s*[,;:]?\s*(?:#|no\.?\s*|book\s*|bk\.?\s*|vol(?:ume)?\.?\s*|part\s*)\s*(\d{1,2})\s*[)\]]',
+      caseSensitive: false);
+  static final _bare = RegExp(r'^(.*?)\s*[(\[]\s*([A-Za-z][^()\[\]]*?)\s+0?(\d{1,2})\s*[)\]]\s*[-\u2013\u2014:]?\s*(.*)$', caseSensitive: false);
+  static final _prefix = RegExp(r'^(.+?)\s*,?\s*(?:book|bk\.?|vol(?:ume)?\.?)\s*(\d{1,2})\s*[:\-\u2013\u2014]\s*(.+)$', caseSensitive: false);
+  static final _noise = RegExp(
+      r'\b(edition|unabridged|abridged|kindle|ebook|epub|pdf|mobi|retail|audio|audiobook|illustrated|anna|zlib|libgen|isbn|v\d)\b',
+      caseSensitive: false);
+
+  static String? _clean(String raw) {
+    var n = raw.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    n = n.replaceAll(RegExp(r'^[\s\-\u2013\u2014,:;]+|[\s\-\u2013\u2014,:;]+$'), '');
+    if (n.length < 2 || n.length > 60 || RegExp(r'^[\d\s]+$').hasMatch(n) || _noise.hasMatch(n)) return null;
+    return n;
+  }
+
+  static SeriesHint? parse(String raw) {
+    var s = raw.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    s = s.replaceAll(RegExp(r'\.(epub|pdf|mobi|azw3?|cbz|txt|fb2)$', caseSensitive: false), '');
+    var m = _paren.firstMatch(s);
+    if (m != null) {
+      final name = _clean(m.group(2)!);
+      if (name != null) {
+        final head = m.group(1)!.trim();
+        return SeriesHint(name, int.tryParse(m.group(3)!), head.isNotEmpty ? head : s.substring(m.end).replaceAll(RegExp(r'^[\s\-\u2013\u2014:]+'), ''));
+      }
+    }
+    m = _bare.firstMatch(s);
+    if (m != null) {
+      final name = _clean(m.group(2)!);
+      if (name != null && name.split(' ').length >= 2) {
+        final head = m.group(1)!.trim();
+        return SeriesHint(name, int.tryParse(m.group(3)!), head.isNotEmpty ? head : m.group(4)!.trim());
+      }
+    }
+    m = _prefix.firstMatch(s);
+    if (m != null) {
+      final name = _clean(m.group(1)!);
+      if (name != null) return SeriesHint(name, int.tryParse(m.group(2)!), m.group(3)!.trim());
+    }
+    return null;
+  }
+}
+
 class SeriesBook {
   final Ebook book;
   final int year;
@@ -1129,8 +1198,48 @@ class Series {
     });
       if (wd != null) name = wd.$1.isNotEmpty ? wd.$1 : 'Series';
     }
+    if (name.isEmpty) {
+      // Last resort: some listings put the series in the title ("Draekora (The Medoran Chronicles, #3)").
+      final h = await _hintOnline(title, author).catchError((_) {
+        _failed++;
+        return null;
+      });
+      if (h != null) {
+        name = h.series;
+        if (h.number != null) Store.p.setInt('spos_${posKey(title)}', h.number! - 1);
+      }
+    }
     if (name.isNotEmpty || _failed == failedBefore) Store.setSeriesOf(title, author, name);
     return name;
+  }
+
+  /// Looks for the book's series in listing titles on Open Library and Apple Books, only where the title is clearly this book.
+  static Future<SeriesHint?> _hintOnline(String title, String author) async {
+    final mine = Meta.words(_short(title));
+    if (mine.isEmpty) return null;
+    final aw = Meta.words(author);
+    final names = <String>[];
+    try {
+      final u = Uri.https('openlibrary.org', '/search.json', {'title': _short(title), if (author.isNotEmpty) 'author': author, 'limit': '10', 'fields': 'title'});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12)));
+      for (final d in ((j is Map ? j['docs'] : null) ?? []) as List) {
+        if (d is Map) names.add('${d['title'] ?? ''}');
+      }
+    } catch (_) {
+      _failed++;
+    }
+    try {
+      for (final h in await AppleBooks.search('${_short(title)} $author').timeout(const Duration(seconds: 12))) {
+        if (aw.isEmpty || Meta.words(h.author).any(aw.contains)) names.add(h.title);
+      }
+    } catch (_) {}
+    for (final t in names) {
+      final h = SeriesHint.parse(t);
+      if (h == null) continue;
+      final w = Meta.words(_short(h.title));
+      if (w.length == mine.length && w.containsAll(mine)) return h;
+    }
+    return null;
   }
 
   // Lookups that failed on the network (as opposed to finding nothing) are counted, so "no series" is only remembered

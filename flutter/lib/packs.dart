@@ -140,6 +140,25 @@ Future<List<TbFile>?> pickPackBooks(BuildContext context, List<PackBook> items, 
   );
 }
 
+/// One cover per book from Apple's most-rated English edition of it (same author, same title, not a study guide),
+/// so every book of a pack gets the same style. '' if nothing fits.
+Future<String> _editionCover(String title, String author) async {
+  final t = Meta.clean(title).split(RegExp(r'[:;(\[]')).first.trim();
+  if (t.isEmpty) return '';
+  try {
+    final hits = await AppleBooks.search('$t $author'.trim()).timeout(const Duration(seconds: 10));
+    final want = Meta.words(t);
+    for (final h in hits) {
+      if (Covers.notTheBook.hasMatch(h.title) && !Covers.notTheBook.hasMatch(title)) continue;
+      if (author.trim().isNotEmpty && !sameAuthor(author, h.author)) continue;
+      final hw = Meta.words(editionless(h.title).split(RegExp(r'[:;(\[]')).first);
+      if (hw.length != want.length || !hw.containsAll(want)) continue;
+      if (h.cover.isNotEmpty) return h.cover;
+    }
+  } catch (_) {}
+  return '';
+}
+
 /// Adds a book to the shelf without asking anything: uses Open Library's exact title, author and cover only
 /// when it's clearly the same book (same author, matching title).
 Future<Ebook> _tidy(Ebook e) async {
@@ -179,6 +198,13 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       // The same book twice (another format of it) is only added once.
       final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
       if (dupe) continue;
+      // Already in the library (another edition of the same book): keep the one that's there.
+      final key = Series.posKey(editionless(b.title));
+      final have = Store.ebooks().any((x) => x.id != b.id && Series.posKey(editionless(x.title)) == key && sameAuthor(x.author, b.author));
+      if (have) {
+        Store.removeEbook(b);
+        continue;
+      }
       Store.addEbook(b);
       b = await _tidy(b);
       added.add(b);
@@ -218,10 +244,30 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
       if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', 1000 + extra++);
     }
   }
-  // Covers from Apple's book search for any that still have none.
+  // Order: every book of the pack gets its place in the series (alternate titles count); the rest are extras.
+  if (seriesName != null && seriesName.isNotEmpty) {
+    for (final x in added) {
+      if (Series.position(x.title) != null) continue;
+      try {
+        await Series.of(x.title, x.author).timeout(const Duration(seconds: 20));
+      } catch (_) {}
+    }
+    var extra = 0;
+    for (final x in added) {
+      if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', 1000 + extra++);
+    }
+  }
+  // Covers: one consistent edition for the whole pack; a book with no match there keeps its own or gets a found one.
+  status.value = 'Getting covers…';
   for (final b in added) {
     try {
-      await Covers.fill(b).timeout(const Duration(seconds: 15));
+      final c = await _editionCover(b.title, b.author);
+      if (c.isNotEmpty) {
+        final cur = Store.ebooks().where((x) => x.id == b.id).firstOrNull ?? b;
+        Store.updateEbook(cur.copyWith(cover: c));
+      } else {
+        await Covers.fill(b).timeout(const Duration(seconds: 15));
+      }
     } catch (_) {}
   }
   refreshApp();

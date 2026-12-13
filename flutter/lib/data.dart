@@ -1168,7 +1168,11 @@ class Series {
     return info;
   }
 
-  static String posKey(String title) => (Meta.words(_short(title)).toList()..sort()).join(' ');
+  static String posKey(String title) {
+    // Regional titles of one book share a key, so Sorcerer's Stone sorts as Philosopher's Stone.
+    final t = _short(title).toLowerCase().replaceAll('\u2019', "'").replaceAll(RegExp(r"sorcerer'?s"), "philosopher's").replaceAll('the golden compass', 'northern lights');
+    return (Meta.words(t).toList()..sort()).join(' ');
+  }
 
   /// This book's place in its series (0 = first), or null if not looked up yet.
   static int? position(String title) => Store.p.getInt('spos_${posKey(title)}');
@@ -1402,6 +1406,8 @@ Future<List<Ebook>> appleFirst(Future<List<Ebook>> Function() apple, Future<List
 // Apple's book search first (free, no key, reliable), Open Library as a backup.
 
 class Covers {
+  /// Study guides, summaries, quizzes and the like have their own covers; never use those for the real book.
+  static final notTheBook = RegExp(r'summary|study guide|quiz|trivia|unofficial|companion|workbook|analysis|easy reads|cliffs|sparknotes|\bguide to\b|conversation starters|book club', caseSensitive: false);
   /// A cover image address for this book, or '' if none was found.
   static Future<String> find(String title, String author, {bool audio = false}) async {
     final t = Meta.clean(title).split(RegExp(r'[:;(\[]')).first.trim();
@@ -1415,7 +1421,9 @@ class Covers {
       var bestScore = -1.0;
       for (final x in ((j is Map ? j['results'] : null) ?? []) as List) {
         if (x is! Map) continue;
-        final have = Meta.words('${x['trackName'] ?? x['collectionName'] ?? ''}');
+        final tn = '${x['trackName'] ?? x['collectionName'] ?? ''}';
+        if (notTheBook.hasMatch(tn) && !notTheBook.hasMatch(title)) continue;
+        final have = Meta.words(tn);
         final hits = want.where(have.contains).length;
         if (want.isEmpty || hits < (want.length * 0.6).ceil()) continue;
         final score = hits / want.length - 0.04 * (have.length - hits);

@@ -543,7 +543,11 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   final pick = books.first;
   if (!context.mounted) return;
   final packish = RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set|\d+\s*-\s*\d+)\b', caseSensitive: false).hasMatch(files.first.downloadName);
-  if (packish || books.length > 1) {
+  if (books.length == 1 && packish) {
+    await addOmnibus(context, kind, id, pick);
+    return;
+  }
+  if (books.length > 1) {
     // Looks like a pack but didn't split into books: show exactly what is inside before adding anything.
     final go = await showDialog<bool>(
       context: context,

@@ -168,24 +168,7 @@ Future<Ebook> _tidy(Ebook e) async {
 Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> files) async {
   final key = Store.apiKey;
   final status = ValueNotifier<String>('Adding 1 of ${files.length}…');
-  showDialog(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => PopScope(
-      canPop: false,
-      child: AlertDialog(
-        title: const Text('Adding the pack'),
-        content: ValueListenableBuilder<String>(
-          valueListenable: status,
-          builder: (_, s, __) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(s),
-            const SizedBox(height: 12),
-            const LinearProgressIndicator(),
-          ]),
-        ),
-      ),
-    ),
-  );
+  _showProgress(context, status);
   final added = <Ebook>[];
   final failed = <String>[];
   for (var i = 0; i < files.length; i++) {
@@ -203,6 +186,11 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       failed.add(Meta.clean(_fileBase(f.name)));
     }
   }
+  await _finishPack(context, status, added, failed);
+}
+
+/// Series, covers and the summary sheet for books just added from a pack.
+Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, List<Ebook> added, List<String> failed) async {
   // Which series are they in? Ask once per book, and let one answer cover the books it lists.
   status.value = 'Finding the series…';
   String? seriesName;
@@ -275,4 +263,93 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       ),
     ),
   );
+}
+
+
+void _showProgress(BuildContext context, ValueNotifier<String> status) {
+  showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: const Text('Adding the pack'),
+        content: ValueListenableBuilder<String>(
+          valueListenable: status,
+          builder: (_, s, __) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(s),
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(),
+          ]),
+        ),
+      ),
+    ),
+  );
+}
+
+/// The books of the series this omnibus belongs to, found by looking up the titles in its own table of contents.
+Future<List<String>> _seriesTitles(Ebook whole) async {
+  final path = Store.path(whole.url.substring(6));
+  final refs = Chapters.read(path.substring(0, path.lastIndexOf('/'))).$1;
+  final skip = RegExp(r'^(chapter|contents|table|copyright|title|cover|dedication|acknowledg|about|also|praise|epigraph|prologue|epilogue|map|glossary|preview|excerpt)\b', caseSensitive: false);
+  final tried = <String>{};
+  final clock = Stopwatch()..start();
+  for (final r in refs) {
+    final l = r.label.trim();
+    if (l.isEmpty || l.length > 60 || skip.hasMatch(l) || !tried.add(l.toLowerCase())) continue;
+    if (tried.length > 8 || clock.elapsedMilliseconds > 45000 || whole.author.trim().isEmpty) break;
+    try {
+      final info = await Series.of(l, whole.author).timeout(const Duration(seconds: 20));
+      if (info != null) return [for (final b in info.books) b.book.title];
+    } catch (_) {}
+  }
+  return const [];
+}
+
+/// A single file that holds a whole series: split it into one book each when its table of contents allows it
+/// (picker, names, covers, series). Otherwise it is added as the one book it is.
+Future<void> addOmnibus(BuildContext context, String kind, int id, TbFile f) async {
+  final status = ValueNotifier<String>('Downloading…');
+  _showProgress(context, status);
+  Ebook? whole;
+  List<Ebook>? parts;
+  try {
+    whole = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(Store.apiKey, kind, id, f.fileId)), f.name.split('/').last);
+    if (whole.url.startsWith('local:')) {
+      status.value = 'Looking for the books inside…';
+      final titles = await _seriesTitles(whole);
+      if (titles.isNotEmpty) parts = await splitOmnibus(whole, titles);
+    }
+  } catch (x) {
+    if (context.mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+      toast(context, "Couldn't add it: ${x.toString().replaceFirst('Exception: ', '')}");
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  Navigator.of(context, rootNavigator: true).pop();
+  if (parts == null || parts.length < 2) {
+    Store.addEbook(whole);
+    refreshApp();
+    toast(context, "This file is one book, and I couldn't find where each book in it starts, so it is added as one book.");
+    await openReader(context, whole);
+    return;
+  }
+  final items = [
+    for (var i = 0; i < parts.length; i++) PackBook(TbFile(kind, id, whole.title, i, parts[i].title), parts[i].title, _have(parts[i].title)),
+  ];
+  final chosen = await pickPackBooks(context, items, whole.title);
+  if (chosen == null || chosen.isEmpty || !context.mounted) return;
+  final s2 = ValueNotifier<String>('Adding the books…');
+  _showProgress(context, s2);
+  final added = <Ebook>[];
+  for (final c in chosen) {
+    var b = parts[c.fileId];
+    Store.addEbook(b);
+    s2.value = 'Finding the cover for ${b.title}…';
+    b = await _tidy(b);
+    added.add(b);
+  }
+  await _finishPack(context, s2, added, <String>[]);
 }

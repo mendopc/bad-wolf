@@ -114,11 +114,19 @@ class Importer {
 
   static Future<Ebook> _epub(Archive zip, String fallbackName) async {
     final (id, rel, dir) = await _newDir();
+    final names = [for (final f in zip.files) f.name];
     for (final f in zip.files) {
       if (!f.isFile) continue;
+      // Some zips list a folder (like META-INF) as an empty entry without the trailing slash: that is a folder, not a file.
+      if (f.size == 0 && names.any((n) => n.startsWith('${f.name}/'))) continue;
       final norm = p.normalize(f.name);
       if (norm.startsWith('..') || p.isAbsolute(norm)) continue;
       final out = File(p.join(dir.path, norm));
+      var up = out.parent;
+      while (up.path.length > dir.path.length) {
+        if (FileSystemEntity.typeSync(up.path) == FileSystemEntityType.file) up.deleteSync(); // a stray file where a folder belongs
+        up = up.parent;
+      }
       await out.parent.create(recursive: true);
       await out.writeAsBytes(f.content as List<int>);
     }
@@ -182,6 +190,54 @@ class Importer {
     final cover = coverHref != null ? 'file:$rel/${p.normalize(p.join(opfDir, Uri.decodeFull(coverHref)))}' : '';
     return Ebook(id, title.isEmpty ? (fallbackName.isEmpty ? 'Untitled' : fallbackName) : title, author, cover, 'local:$rel/book.html');
   }
+}
+
+/// Splits an EPUB that holds several books into one book each, cutting where the book's own table of contents starts
+/// each known title. Returns null unless every cut falls cleanly at the start of a chapter file.
+Future<List<Ebook>?> splitOmnibus(Ebook e, List<String> titles) async {
+  if (!e.url.startsWith('local:') || !e.url.endsWith('/book.html')) return null;
+  final path = Store.path(e.url.substring(6));
+  final dir = path.substring(0, path.lastIndexOf('/'));
+  final refs = Chapters.read(dir).$1;
+  if (refs.length < 2) return null;
+  String norm(String s) =>
+      (Meta.words(s.replaceAll(RegExp(r'^\s*(book|part|volume)\s+\w+\s*[:.\-\u2013]\s*', caseSensitive: false), '')).toList()..sort()).join(' ');
+  final want = {for (final t in titles) norm(t): t};
+  final cuts = <(int, String)>[];
+  var last = -1;
+  for (final r in refs) {
+    final t = want[norm(r.label)];
+    if (t == null || cuts.any((c) => c.$2 == t)) continue;
+    if (r.frag.isNotEmpty) return null; // starts mid-file: can't cut cleanly
+    if (r.section <= last) continue;
+    cuts.add((r.section, t));
+    last = r.section;
+  }
+  if (cuts.length < 2) return null;
+  const marker = "<section class='bw-chapter'>";
+  final html = File(path).readAsStringSync();
+  final parts = html.split(marker);
+  if (parts.length - 1 <= cuts.last.$1) return null;
+  final head = parts.first;
+  final secs = [
+    for (var i = 1; i < parts.length; i++) i == parts.length - 1 ? parts[i].replaceFirst(RegExp(r'</body>\s*</html>\s*$'), '') : parts[i],
+  ];
+  final rel = e.url.substring(6, e.url.lastIndexOf('/'));
+  final out = <Ebook>[];
+  for (var i = 0; i < cuts.length; i++) {
+    final from = i == 0 ? 0 : cuts[i].$1;
+    final to = i + 1 < cuts.length ? cuts[i + 1].$1 : secs.length;
+    final b = StringBuffer(head);
+    for (var s = from; s < to && s < secs.length; s++) {
+      b.write(marker);
+      b.write(secs[s]);
+    }
+    b.write('</body></html>');
+    final name = 'book_${i + 1}.html';
+    await File('$dir/$name').writeAsString(b.toString());
+    out.add(Ebook(Importer._newId(), cuts[i].$2, e.author, '', 'local:$rel/$name'));
+  }
+  return out;
 }
 
 /// One entry of a book's own table of contents.

@@ -298,9 +298,12 @@ class _EpubReaderState extends State<EpubReader> {
       ));
     if (e.url.startsWith('local:')) {
       final f = Store.path(e.url.substring(6));
-      final toc = Chapters.read(f.substring(0, f.lastIndexOf('/')));
-      _toc = toc.$1;
-      _tocTotal = toc.$2;
+      if (f.endsWith('/book.html')) {
+        // (A book cut out of a bigger file has its own page file, and the chapter positions would not line up.)
+        final toc = Chapters.read(f.substring(0, f.lastIndexOf('/')));
+        _toc = toc.$1;
+        _tocTotal = toc.$2;
+      }
       web.loadFile(f);
     } else {
       web.loadRequest(Uri.parse(e.url));

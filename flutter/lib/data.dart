@@ -1108,7 +1108,7 @@ class Series {
   static Future<SeriesInfo?> of(String title, String author) {
     if (author.trim().isEmpty) return Future.value(null);
     final k = '${title.toLowerCase()}|${author.toLowerCase()}';
-    return _cache[k] ??= _of(title, author).then((info) {
+    return _cache[k] ??= _ofWithAlts(title, author).then((info) {
       if (info != null) {
         // Remember each book's place in its series so Library can list them in reading order.
         for (var i = 0; i < info.books.length; i++) {
@@ -1120,6 +1120,52 @@ class Series {
       _cache.remove(k);
       return null;
     });
+  }
+
+  /// The same book under its other regional title ("Sorcerer's Stone" / "Philosopher's Stone"), if it has one.
+  static List<String> _altTitles(String t) {
+    final s = t.replaceAll('\u2019', "'");
+    final out = <String>[];
+    const pairs = [
+      ["sorcerer's stone", "philosopher's stone"],
+      ["the golden compass", "northern lights"],
+      ["the subtle knife", "the subtle knife"],
+    ];
+    for (final p in pairs) {
+      if (p[0] == p[1]) continue;
+      for (var i = 0; i < 2; i++) {
+        final a = p[i], b = p[1 - i];
+        final at = s.toLowerCase().indexOf(a);
+        if (at >= 0) out.add(s.substring(0, at) + b + s.substring(at + a.length));
+      }
+    }
+    // Without a leading "The", and without a subtitle or edition note.
+    final noThe = s.replaceFirst(RegExp(r'^the\s+', caseSensitive: false), '');
+    if (noThe != s) out.add(noThe);
+    final base = s.split(RegExp(r'\s[-\u2013\u2014]\s|:|\(')).first.trim();
+    if (base.isNotEmpty && base != s) out.add(base);
+    return out;
+  }
+
+  /// Tries the title as given, then its alternate titles. A lookup that found nothing is not repeated for six hours.
+  static Future<SeriesInfo?> _ofWithAlts(String title, String author) async {
+    final nk = 'sernone_${title.toLowerCase()}|${author.toLowerCase()}';
+    final when = Store.p.getInt(nk);
+    if (when != null && DateTime.now().millisecondsSinceEpoch - when < 6 * 3600 * 1000) return null;
+    var info = await _of(title, author);
+    if (info == null) {
+      for (final alt in _altTitles(title)) {
+        info = await _of(alt, author);
+        if (info != null) {
+          Store.setSeriesOf(title, author, info.name);
+          final i = info.books.indexWhere((b) => posKey(b.book.title) == posKey(alt));
+          if (i >= 0) Store.p.setInt('spos_${posKey(title)}', i);
+          break;
+        }
+      }
+    }
+    if (info == null) Store.p.setInt(nk, DateTime.now().millisecondsSinceEpoch);
+    return info;
   }
 
   static String posKey(String title) => (Meta.words(_short(title)).toList()..sort()).join(' ');
@@ -1221,6 +1267,8 @@ class AppleBooks {
   /// Release dates for Apple books, by their url. A date in the future means it's a pre-order: not out yet.
   static final Map<String, DateTime> released = {};
 
+  static bool isEnglish(String url) => looksEnglish(about[url] ?? '');
+
   /// How many ratings each Apple book has, by its url: a rough "how popular is it".
   static final Map<String, int> ratings = {};
 
@@ -1290,7 +1338,10 @@ class AppleBooks {
       final n = x['userRatingCount'];
       if (n is num && x['trackId'] != null) ratings['apple:${x['trackId']}'] = n.toInt();
     }
-    return _unique(list.whereType<Map>().map((x) => _book('${x['trackId'] ?? ''}', '${x['trackName'] ?? ''}', '${x['artistName'] ?? ''}',
+    // The English edition of a book comes before its translations, so it is the one that is kept.
+    final maps = list.whereType<Map>().toList();
+    final ordered = [...maps.where((x) => looksEnglish('${x['description'] ?? ''}')), ...maps.where((x) => !looksEnglish('${x['description'] ?? ''}'))];
+    return _unique(ordered.map((x) => _book('${x['trackId'] ?? ''}', '${x['trackName'] ?? ''}', '${x['artistName'] ?? ''}',
         '${x['artworkUrl100'] ?? x['artworkUrl60'] ?? ''}', '${x['description'] ?? ''}', '${x['releaseDate'] ?? ''}')));
   }
 
@@ -1468,6 +1519,24 @@ class TbDownload {
   }
 }
 
+class AudioGroup {
+  final String name;
+  final List<TbFile> files;
+  const AudioGroup(this.name, this.files);
+}
+
+/// Compares names the way people read them: "Chapter 2" before "Chapter 10".
+int naturalCompare(String a, String b) {
+  final re = RegExp(r'(\d+)|(\D+)');
+  final x = re.allMatches(a.toLowerCase()).map((m) => m.group(0)!).toList(), y = re.allMatches(b.toLowerCase()).map((m) => m.group(0)!).toList();
+  for (var i = 0; i < x.length && i < y.length; i++) {
+    final nx = int.tryParse(x[i]), ny = int.tryParse(y[i]);
+    final c = nx != null && ny != null ? nx.compareTo(ny) : x[i].compareTo(y[i]);
+    if (c != 0) return c;
+  }
+  return x.length.compareTo(y.length);
+}
+
 class TbFile {
   final String kind;
   final int downloadId;
@@ -1568,11 +1637,38 @@ class TorBox {
     return '$base/$kind/requestdl?token=$key&$idParam=$downloadId&file_id=$fileId&redirect=true';
   }
 
-  static Future<List<Chapter>> audioChapters(String key, String kind, int downloadId) async {
-    final fs = (await files(key)).where((f) => f.kind == kind && f.downloadId == downloadId && isAudio(f.name)).toList()
-      ..sort((a, b) => a.name.compareTo(b.name));
+  /// The books inside an audio download: one per folder (disc folders count as their book), or one per .m4b file.
+  /// One entry means it's a single audiobook.
+  static List<AudioGroup> groupAudio(List<TbFile> all) {
+    final fs = all.where((f) => isAudio(f.name)).toList()..sort((a, b) => naturalCompare(a.name, b.name));
+    if (fs.isEmpty) return const [];
+    String base(String n) => n.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), '');
+    final single = fs.where((f) => RegExp(r'\.(m4b|m4a)$', caseSensitive: false).hasMatch(f.name)).toList();
+    if (single.length >= 2 && single.length == fs.length) {
+      return [for (final f in single) AudioGroup(Meta.clean(base(f.name)), [f])];
+    }
+    final by = <String, List<TbFile>>{};
+    for (final f in fs) {
+      var dir = f.name.contains('/') ? f.name.substring(0, f.name.lastIndexOf('/')) : '';
+      if (RegExp(r'^(cd|disc|disk|part)\s*\d+$', caseSensitive: false).hasMatch(dir.split('/').last)) {
+        dir = dir.contains('/') ? dir.substring(0, dir.lastIndexOf('/')) : '';
+      }
+      (by[dir] ??= []).add(f);
+    }
+    final keys = by.keys.toList()..sort(naturalCompare);
+    return [for (final k in keys) AudioGroup(Meta.clean(k.isEmpty ? fs.first.downloadName : k.split('/').last), by[k]!)];
+  }
+
+  /// The chapters of a download's audio, in natural order (2 before 10). With [group], only that book of a pack.
+  static Future<List<Chapter>> audioChapters(String key, String kind, int downloadId, {int? group}) async {
+    var fs = (await files(key)).where((f) => f.kind == kind && f.downloadId == downloadId && isAudio(f.name)).toList();
+    if (group != null) {
+      final gs = groupAudio(fs);
+      fs = group >= 0 && group < gs.length ? gs[group].files : <TbFile>[];
+    }
+    fs.sort((a, b) => naturalCompare(a.name, b.name));
     if (fs.isEmpty) throw Exception('No audio files in this TorBox download');
-    return fs.map((f) => Chapter(f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), fileUrl(key, kind, downloadId, f.fileId))).toList();
+    return fs.map((f) => Chapter(f.name.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), ''), fileUrl(key, kind, downloadId, f.fileId))).toList();
   }
 
   /// Returns the TorBox torrent id when TorBox gives one.
@@ -1694,12 +1790,21 @@ class TorBox {
     return out;
   }
 
+  static const _filler = {
+    'the', 'a', 'an', 'of', 'and', 'series', 'complete', 'collection', 'collections', 'edition', 'book', 'books', 'omnibus', 'box', 'boxed',
+    'set', 'trilogy', 'saga', 'novel', 'novels', 'volume', 'vol', 'part', 'epub', 'pdf', 'mobi', 'ebook', 'ebooks', 'audiobook', 'unabridged',
+  };
+
+  /// Does this file or download name belong to this book? The words that make the title *this* book (Divergent, not
+  /// "series" or "complete collection") all have to be there.
   static bool matches(String title, String name) {
     final t = Meta.words(title.split(':').first.split(';').first);
     if (t.isEmpty) return false;
+    var key = t.where((w) => !_filler.contains(w)).toList();
+    if (key.isEmpty) key = t.toList();
     final n = Meta.words(name);
-    final hit = t.where(n.contains).length;
-    return hit >= (t.length * 0.7).floor().clamp(1, 1000);
+    final hit = key.where(n.contains).length;
+    return hit >= (key.length * 0.8).ceil().clamp(1, 1000);
   }
 }
 
@@ -1710,4 +1815,66 @@ String fmtMs(int ms) {
   final h = s ~/ 3600, m = (s % 3600) ~/ 60, sec = s % 60;
   String two(int v) => v.toString().padLeft(2, '0');
   return h > 0 ? '$h:${two(m)}:${two(sec)}' : '$m:${two(sec)}';
+}
+
+
+/// Rough check that a piece of text is English: enough common English words and almost no accented letters.
+bool looksEnglish(String s) {
+  final w = RegExp(r"[A-Za-z']+").allMatches(s.toLowerCase()).map((m) => m.group(0)!).toList();
+  if (w.length < 8) return true;
+  const common = {'the', 'and', 'of', 'to', 'a', 'in', 'is', 'that', 'it', 'with', 'as', 'for', 'was', 'his', 'her', 'he', 'she', 'on', 'by', 'an', 'are', 'from', 'at', 'be', 'this', 'who', 'but', 'not', 'they', 'their'};
+  final hits = w.where(common.contains).length;
+  final odd = s.runes.where((r) => r > 127 && r != 0x2019 && r != 0x201C && r != 0x201D && r != 0x2014 && r != 0x2013 && r != 0x2026).length;
+  return hits / w.length >= 0.16 && odd / s.length < 0.03;
+}
+
+/// A description for a book: English, and about this book. Apple's first, then Open Library, then Google Books.
+/// Remembered on the phone.
+class Blurb {
+  static final Map<String, Future<String>> _mem = {};
+
+  static bool _good(String s, String title) {
+    final t = s.trim();
+    if (t.length < 80 || !looksEnglish(t)) return false;
+    final wide = RegExp(r'\b(all (three|four|five|six|seven|\d+) (books|novels)|box(ed)? set|complete collection|omnibus)\b', caseSensitive: false);
+    if (wide.hasMatch(t) && !wide.hasMatch(title)) return false; // describes a boxed set, not this book
+    return true;
+  }
+
+  static Future<String> find(String title, String author, {String apple = '', String? olWork}) {
+    final key = 'about_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}';
+    final saved = Store.p.getString(key);
+    if (saved != null && saved.isNotEmpty && looksEnglish(saved)) return Future.value(saved);
+    return _mem[key] ??= _find(title, author, apple, olWork).then((s) {
+      if (s.isNotEmpty) Store.p.setString(key, s);
+      return s;
+    }).catchError((_) => '');
+  }
+
+  static Future<String> _find(String title, String author, String apple, String? olWork) async {
+    if (_good(apple, title)) return apple;
+    try {
+      var k = olWork ?? '';
+      if (k.isEmpty) k = await OL.findWork(Meta.clean(title), author).timeout(const Duration(seconds: 12));
+      if (k.isNotEmpty) {
+        final w = k.startsWith('/') ? k : '/works/$k';
+        final s = await OL.description(w).timeout(const Duration(seconds: 12));
+        if (_good(s, title)) return s.trim();
+      }
+    } catch (_) {}
+    try {
+      final q = 'intitle:${Meta.clean(title)}${author.isNotEmpty ? '+inauthor:$author' : ''}';
+      final u = Uri.https('www.googleapis.com', '/books/v1/volumes', {'q': q, 'langRestrict': 'en', 'maxResults': '6'});
+      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12))) as Map<String, dynamic>;
+      for (final it in ((j['items'] ?? []) as List).whereType<Map>()) {
+        final v = it['volumeInfo'];
+        if (v is! Map) continue;
+        final t = '${v['title'] ?? ''}';
+        if (!Meta.similar(t, title) || !Meta.similar(title, t)) continue;
+        final s = '${v['description'] ?? ''}'.replaceAll(RegExp(r'<[^>]+>'), ' ').replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+        if (_good(s, title)) return s;
+      }
+    } catch (_) {}
+    return '';
+  }
 }

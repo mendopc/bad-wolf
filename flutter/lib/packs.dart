@@ -65,8 +65,8 @@ List<PackBook> splitPack(List<TbFile> books) {
   final use = real.isNotEmpty ? real : books;
   final byKey = <String, TbFile>{};
   for (final f in use) {
-    final k = _key(f.name);
-    if (k.isEmpty) continue;
+    var k = _key(f.name);
+    if (k.isEmpty) k = f.name.toLowerCase(); // a name like "01.epub" still counts as a book of its own
     final old = byKey[k];
     if (old == null || _rank(f.name) < _rank(old.name)) byKey[k] = f;
   }
@@ -78,7 +78,7 @@ List<PackBook> splitPack(List<TbFile> books) {
 }
 
 /// "This download is a pack": choose which books to add. Books already on the phone start unticked.
-Future<List<TbFile>?> pickPackBooks(BuildContext context, List<PackBook> items, String packName) {
+Future<List<TbFile>?> pickPackBooks(BuildContext context, List<PackBook> items, String packName, {bool audio = false}) {
   final on = <int>{for (var i = 0; i < items.length; i++) if (!items[i].have) i};
   return showModalBottomSheet<List<TbFile>>(
     context: context,
@@ -97,11 +97,11 @@ Future<List<TbFile>?> pickPackBooks(BuildContext context, List<PackBook> items, 
                     style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('Each one is added as its own book, with its own cover, and put in its series.', style: TextStyle(color: C.muted)),
+                child: Text(audio ? 'Each one is added as its own audiobook, with its own chapters.' : 'Each one is added as its own book, with its own cover, and put in its series.', style: const TextStyle(color: C.muted)),
               ),
             ),
             Flexible(
@@ -203,7 +203,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
   for (final b in added) {
     if (Store.seriesOf(b.title, b.author)?.isNotEmpty == true) {
       seriesName ??= Store.seriesOf(b.title, b.author);
-      continue;
+      break;
     }
     try {
       final info = await Series.of(b.title, b.author).timeout(const Duration(seconds: 20));
@@ -212,7 +212,17 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       for (final x in added) {
         if (Series.position(x.title) != null) Store.setSeriesOf(x.title, x.author, info.name);
       }
+      break;
     } catch (_) {}
+  }
+  // A pack is one series: every book in it goes under that series, and the ones the series data doesn't number
+  // (companion stories and the like) come after the numbered books, as extras.
+  if (seriesName != null && seriesName.isNotEmpty) {
+    var extra = 0;
+    for (final x in added) {
+      if (Store.seriesOf(x.title, x.author)?.isNotEmpty != true) Store.setSeriesOf(x.title, x.author, seriesName);
+      if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', 1000 + extra++);
+    }
   }
   // Covers from Apple's book search for any that still have none.
   for (final b in added) {
@@ -246,7 +256,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
                 ListTile(
                   leading: coverWithCheck(Item.e(b), width: 40, height: 58, radius: 6),
                   title: Text(b.title, style: const TextStyle(color: Colors.white)),
-                  subtitle: Text(b.author, style: const TextStyle(color: C.muted)),
+                  subtitle: Text((Series.position(b.title) ?? 0) >= 1000 ? 'Extra  ·  ${b.author}' : b.author, style: const TextStyle(color: C.muted)),
                   onTap: () {
                     Navigator.pop(ctx);
                     openReader(context, b);

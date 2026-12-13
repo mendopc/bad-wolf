@@ -147,6 +147,9 @@ class _SearchScreenState extends State<SearchScreen> {
     return math.min(1, hits * 0.6 + inTitle * 0.25 + starts);
   }
 
+  static final _derivRe = RegExp(r'\b(unofficial|quiz|quizbook|trivia|study guide|summary|companion|workbook|analysis|movie|illustrated|journal|notebook|coloring|colouring|cookbook|sparknotes|cliffsnotes)\b');
+  static final _collRe = RegExp(r"\b(collection|collector's|box(ed)? set|omnibus|complete series|trilogy|saga|\d+[- ]books?|four-book|three-book|bundle)\b");
+
   /// The 10 best of one kind across every source: a good match first, then the most popular. One per title and author.
   static List<Item> _top(List<(String, List<Item>)> res, String q, bool audio) {
     final scored = <(double, Item)>[];
@@ -155,7 +158,16 @@ class _SearchScreenState extends State<SearchScreen> {
         if (isAudiobook(i) != audio) continue;
         final m = _match(i, q);
         if (m < 0.5) continue; // not really what was searched for
-        scored.add((m * 100 + (_pop[i] ?? 0), i));
+        final e = i.ebook;
+        if (e != null && RegExp(r'seeders?').hasMatch(e.author)) continue; // torrent results have their own section below
+        var s = m * 100 + (_pop[i] ?? 0);
+        final ql = q.toLowerCase(), tl = i.title.toLowerCase();
+        // Books about the book, and boxed sets, come after the book itself unless that's what was searched for.
+        if (!_derivRe.hasMatch(ql) && _derivRe.hasMatch(tl)) s -= 60;
+        if (!_collRe.hasMatch(ql) && _collRe.hasMatch(tl)) s -= 35;
+        if (Meta.words(i.title).join(' ') == Meta.words(q).join(' ')) s += 40;
+        if (e != null && e.url.startsWith('apple:') && !AppleBooks.isEnglish(e.url)) s -= 50;
+        scored.add((s, i));
       }
     }
     scored.sort((a, b) => b.$1.compareTo(a.$1));
@@ -1244,6 +1256,7 @@ class _EbookDetailState extends State<EbookDetail> {
   void initState() {
     super.initState();
     if (!e.url.startsWith('tbx:')) series = Series.of(e.title, e.author);
+    about = Blurb.find(e.title, e.author, apple: AppleBooks.about[e.url] ?? '', olWork: e.url.startsWith('ol:') ? e.url.substring(3) : null);
     if (e.url.startsWith('apple:')) {
       AppleBooks.releaseDate(e.url).then((d) {
         if (d == null || !mounted) return;
@@ -1282,11 +1295,6 @@ class _EbookDetailState extends State<EbookDetail> {
     }
     if (catalog) {
       // A catalog book (Open Library or an addon): look for copies the user can read or listen to.
-      final work = e.url.startsWith('ol:') ? Future.value(e.url.substring(3)) : OL.findWork(Meta.clean(e.title), e.author).catchError((_) => '');
-      final apple = AppleBooks.about[e.url] ?? '';
-      about = apple.isNotEmpty
-          ? Future.value(apple)
-          : work.then<String>((k) async => k.isEmpty ? '' : await OL.description(k)).catchError((_) => '');
       // Titles differ ("Moby Dick" vs "Moby Dick; or, The Whale"), so a match in either direction counts,
       // but the author has to match too, or "Twist" by Alice Feeney would turn up Oliver Twist.
       bool same(String a, String by) {
@@ -1566,6 +1574,7 @@ class AudioDetail extends StatefulWidget {
 class _AudioDetailState extends State<AudioDetail> {
   late Future<List<Chapter>> chapters;
   SourceFeed? addonSources;
+  List<AudioGroup>? packGroups; // set when this download holds several audiobooks
 
   Book get b => widget.book;
 
@@ -1578,10 +1587,18 @@ class _AudioDetailState extends State<AudioDetail> {
     }
   }
 
-  Future<List<Chapter>> _load() {
+  Future<List<Chapter>> _load() async {
     if (b.id.startsWith('tbx:')) {
       final parts = b.id.split(':');
-      return TorBox.audioChapters(Store.apiKey, parts[1], int.parse(parts[2]));
+      final dl = int.parse(parts[2]);
+      if (parts.length < 4) {
+        final gs = TorBox.groupAudio((await TorBox.files(Store.apiKey)).where((f) => f.kind == parts[1] && f.downloadId == dl).toList());
+        if (gs.length >= 2) {
+          packGroups = gs;
+          return <Chapter>[];
+        }
+      }
+      return TorBox.audioChapters(Store.apiKey, parts[1], dl, group: parts.length > 3 ? int.parse(parts[3].substring(1)) : null);
     }
     return IA.chapters(b.id);
   }
@@ -1601,6 +1618,27 @@ class _AudioDetailState extends State<AudioDetail> {
             if (s.hasError) Text("Couldn't load chapters: ${s.error}", style: const TextStyle(color: C.red)),
             addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover),
             if (!s.hasData && !s.hasError) const Center(child: CircularProgressIndicator()),
+            if (packGroups != null) ...[
+              sectionTitle('This download holds ${packGroups!.length} audiobooks'),
+              PillButton('Add all ${packGroups!.length} to my library', primary: true, onTap: () {
+                final parts = b.id.split(':');
+                for (var i = 0; i < packGroups!.length; i++) {
+                  Store.addBook(Book('tbx:${parts[1]}:${parts[2]}:f$i', packGroups![i].name, 'In your TorBox'));
+                }
+                refreshApp();
+                toast(context, 'Added ${packGroups!.length} audiobooks');
+              }),
+              for (var i = 0; i < packGroups!.length; i++)
+                ListTile(
+                  title: Text(packGroups![i].name, style: const TextStyle(color: Colors.white)),
+                  subtitle: Text('${packGroups![i].files.length} ${packGroups![i].files.length == 1 ? 'file' : 'chapters'}', style: const TextStyle(color: C.muted)),
+                  trailing: const Icon(Icons.chevron_right, color: C.muted),
+                  onTap: () {
+                    final parts = b.id.split(':');
+                    openItem(context, Item.a(Book('tbx:${parts[1]}:${parts[2]}:f$i', packGroups![i].name, 'In your TorBox')));
+                  },
+                ),
+            ],
             if (chs.isNotEmpty) ...[
               PillButton(pr != null ? 'Resume chapter ${pr.chapter + 1}' : 'Play', primary: true, onTap: () {
                 Audio.play(b, chs, pr?.chapter ?? 0, pr?.positionMs ?? 0);

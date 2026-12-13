@@ -290,7 +290,8 @@ String _note(RankedSource r) => switch (r.speed) {
 (bool, String) _kindOf(AddonSource s, bool audioPage) {
   final text = '${s.detail} ${s.name}';
   final f = (s.format.isNotEmpty ? s.format : _guessFormat(text)).toUpperCase();
-  final pack = RegExp(r'\b(pack|collection|complete|series|trilogy|saga|omnibus|box\s*set|books?\s*\d+\s*(-|to|–)\s*\d+|\d+\s*(books|epubs|novels|tomos))\b', caseSensitive: false).hasMatch(text);
+  final tiny = (s.size ?? 0) > 0 && (s.size ?? 0) < 1200000 && s.kind != 'audio'; // too small to hold several books
+  final pack = !tiny && RegExp(r'\b(pack|collection|complete|series|trilogy|saga|omnibus|box\s*set|books?\s*\d+\s*(-|to|–)\s*\d+|\d+\s*(books|epubs|novels|tomos))\b', caseSensitive: false).hasMatch(text);
   String label(String fmt) => [if (fmt.isNotEmpty) fmt, if (pack) 'Pack'].join('  ·  ');
   if (s.kind == 'audio' || f == 'M4B' || f == 'MP3' || f == 'AUDIO' ||
       RegExp(r'\b(audiobooks?|unabridged|narrated|read by)\b', caseSensitive: false).hasMatch(text)) {
@@ -498,10 +499,33 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
 
   if (books.isEmpty && audio.isNotEmpty) {
     final name = files.first.downloadName;
+    // A download with several audiobooks in it: show them, let the user pick, and add each as its own audiobook.
+    final groups = TorBox.groupAudio(audio);
+    if (groups.length >= 2) {
+      final have = {for (final b in Store.library()) b.id};
+      final items = [
+        for (var i = 0; i < groups.length; i++)
+          PackBook(TbFile(kind, id, name, i, groups[i].name), groups[i].name, have.contains('tbx:$kind:$id:f$i')),
+      ];
+      final chosen = await pickPackBooks(context, items, name, audio: true);
+      if (chosen == null || chosen.isEmpty || !context.mounted) return;
+      for (final c in chosen) {
+        Store.addBook(Book('tbx:$kind:$id:f${c.fileId}', c.name, 'In your TorBox'));
+      }
+      refreshApp();
+      toast(context, 'Added ${chosen.length} audiobooks to your library');
+      openItem(context, Item.a(Book('tbx:$kind:$id:f${chosen.first.fileId}', chosen.first.name, 'In your TorBox')));
+      return;
+    }
     openItem(context, Item.a(Book('tbx:$kind:$id', name, 'In your TorBox')));
     return;
   }
   if (books.isEmpty) {
+    final archive = files.any((f) => RegExp(r'\.(zip|rar|7z|tar|gz)$', caseSensitive: false).hasMatch(f.name));
+    if (archive) {
+      toast(context, "The books are inside a .zip or .rar archive, which Bad Wolf can't unpack yet. Pick another source.");
+      return;
+    }
     final kfx = files.any((f) => RegExp(r'\.kfx$', caseSensitive: false).hasMatch(f.name));
     toast(context, kfx ? "TorBox has it, but only as a Kindle KFX file, which Bad Wolf can't open. Pick another source." : 'TorBox has it, but there is no book file inside.');
     return;
@@ -517,6 +541,9 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   }
   final pick = books.first;
   if (!context.mounted) return;
+  if (books.length == 1 && RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set)\b', caseSensitive: false).hasMatch(files.first.downloadName)) {
+    toast(context, 'That one is a single file holding the whole collection, so it is added as one book.');
+  }
   await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name),
       'Downloading from TorBox…');
 }

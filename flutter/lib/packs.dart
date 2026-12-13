@@ -35,7 +35,18 @@ int _rank(String name) {
 
 String _fileBase(String path) => path.split('/').last.replaceAll(RegExp(r'\.[A-Za-z0-9]{2,5}$'), '');
 
-String _key(String path) => (Meta.words(Meta.clean(_fileBase(path))).where((w) => !_noise.contains(w)).toList()..sort()).join(' ');
+final _verRe = RegExp(r'\bv(\d+(?:\.\d+)*)\b', caseSensitive: false);
+
+String _key(String path) =>
+    (Meta.words(Meta.clean(_fileBase(path).replaceAll(_verRe, ' '))).where((w) => !_noise.contains(w)).toList()..sort()).join(' ');
+
+/// A version number in a file name ("(v5.0)") as a comparable number; 0 when it has none.
+double _version(String path) {
+  final m = _verRe.firstMatch(_fileBase(path));
+  if (m == null) return 0;
+  final parts = m.group(1)!.split('.').map((s) => int.tryParse(s) ?? 0).toList();
+  return parts[0] * 1000.0 + (parts.length > 1 ? parts[1] : 0);
+}
 
 int _natural(String a, String b) {
   final re = RegExp(r'(\d+)|(\D+)');
@@ -70,6 +81,8 @@ List<PackBook> splitPack(List<TbFile> books) {
     final old = byKey[k];
     if (old == null) {
       byKey[k] = f;
+    } else if (_rank(f.name) == _rank(old.name) && (_version(f.name) > 0 || _version(old.name) > 0)) {
+      if (_version(f.name) > _version(old.name)) byKey[k] = f; // two versions of one book: keep the newer
     } else if (_rank(f.name) == _rank(old.name)) {
       byKey['$k#${f.fileId}'] = f; // two files of the same kind with the same name are two books, not two formats
     } else if (_rank(f.name) < _rank(old.name)) {
@@ -233,7 +246,10 @@ Future<Ebook> _tidy(Ebook e) async {
 }
 
 /// Downloads the chosen books from TorBox one by one and adds each as its own book.
-Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> files) async {
+const _partBase = 1 << 30;
+
+Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> files,
+    {List<Ebook> parts = const [], String hint = '', String hintAuthor = ''}) async {
   final key = Store.apiKey;
   final status = ValueNotifier<String>('Adding 1 of ${files.length}…');
   _showProgress(context, status);
@@ -243,7 +259,8 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
     final f = files[i];
     status.value = 'Adding ${i + 1} of ${files.length}: ${Meta.clean(_fileBase(f.name))}';
     try {
-      var b = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, f.fileId)), f.name.split('/').last);
+      final isPart = f.fileId >= _partBase;
+      var b = isPart ? parts[f.fileId - _partBase] : await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, f.fileId)), f.name.split('/').last);
       // The same book twice (another format of it) is only added once.
       final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
       if (dupe) continue;
@@ -251,7 +268,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       final dupKey = Series.posKey(editionless(b.title));
       final have = Store.ebooks().any((x) => x.id != b.id && Series.posKey(editionless(x.title)) == dupKey && sameAuthor(x.author, b.author));
       if (have) {
-        Store.removeEbook(b);
+        if (!isPart) Store.removeEbook(b); // a part shares its folder with the other parts
         continue;
       }
       Store.addEbook(b);
@@ -261,15 +278,26 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       failed.add(Meta.clean(_fileBase(f.name)));
     }
   }
-  await _finishPack(context, status, added, failed);
+  await _finishPack(context, status, added, failed, hint: hint, hintAuthor: hintAuthor);
 }
 
 /// Series, covers and the summary sheet for books just added from a pack.
-Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, List<Ebook> added, List<String> failed) async {
+Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, List<Ebook> added, List<String> failed,
+    {String hint = '', String hintAuthor = ''}) async {
   // Which series are they in? Ask once per book, and let one answer cover the books it lists.
   status.value = 'Finding the series…';
   String? seriesName;
-  for (final b in added) {
+  int? hintPos; // where the omnibus' own title sits in its series: its parts all belong at that spot
+  if (hint.isNotEmpty && hintAuthor.isNotEmpty) {
+    try {
+      final info = await Series.of(hint, hintAuthor).timeout(const Duration(seconds: 25));
+      if (info != null) {
+        seriesName = info.name;
+        hintPos = Series.position(hint);
+      }
+    } catch (_) {}
+  }
+  for (final b in (seriesName == null ? added : <Ebook>[])) {
     if (Store.seriesOf(b.title, b.author)?.isNotEmpty == true) {
       seriesName ??= Store.seriesOf(b.title, b.author);
       break;
@@ -290,7 +318,7 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
     var extra = 0;
     for (final x in added) {
       if (Store.seriesOf(x.title, x.author)?.isNotEmpty != true) Store.setSeriesOf(x.title, x.author, seriesName);
-      if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', 1000 + extra++);
+      if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', hintPos ?? (1000 + extra++));
     }
   }
   // Order: every book of the pack gets its place in the series (alternate titles count); the rest are extras.
@@ -303,7 +331,7 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
     }
     var extra = 0;
     for (final x in added) {
-      if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', 1000 + extra++);
+      if (Series.position(x.title) == null) Store.p.setInt('spos_${Series.posKey(x.title)}', hintPos ?? (1000 + extra++));
     }
   }
   // Covers: one consistent edition for the whole pack; a book with no match there keeps its own or gets a found one.
@@ -399,6 +427,103 @@ Future<List<String>> _seriesTitles(Ebook whole) async {
     } catch (_) {}
   }
   return const [];
+}
+
+final _omniRe = RegExp(r'omnibus|collection|complete|box\s*set|boxed|trilogy|saga|anthology|bundle|compendium|\b\d{1,2}\s*[-\u2013]\s*\d{1,2}\b', caseSensitive: false);
+final _packWordRe = RegExp(r'\b(pack|series|collection|complete|omnibus|box\s*set|\d+\s*-\s*\d+)\b', caseSensitive: false);
+
+/// Could this one file hold several books? By its own name, or (when it is the only file) the download's name.
+bool looksOmnibus(TbFile f, String downloadName, {required bool only}) =>
+    _omniRe.hasMatch(_fileBase(f.name)) || (only && _packWordRe.hasMatch(downloadName));
+
+/// Does this download need the pack treatment (a picker, splitting)? More than one book in it, or a file that is
+/// probably a whole series.
+bool isPackDownload(List<TbFile> books, String downloadName) {
+  final u = splitPack(books);
+  return u.length >= 2 || (u.isNotEmpty && looksOmnibus(u.first.file, downloadName, only: u.length == 1));
+}
+
+String _stripPackWords(String s) => s
+    .replaceAll(RegExp(r'\b(omnibus|edition|collection|complete|series|box\s*set|boxed|trilogy|saga|anthology|bundle|compendium|retail|epub|the|books?|\d{1,2}\s*[-\u2013]\s*\d{1,2})\b', caseSensitive: false), ' ')
+    .replaceAll(RegExp(r'[\[\]()]'), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// Handles every download that holds more than one book, however it is packed: separate files, one file per book
+/// in several formats or versions, or whole-series files (omnibus) that get opened and split by their own contents.
+/// Shows one picker with all the books found, then adds them with covers and series.
+Future<void> addSmartPack(BuildContext context, String kind, int id, List<TbFile> books, String downloadName) async {
+  final status = ValueNotifier<String>('Looking inside the pack…');
+  _showProgress(context, status);
+  final uniq = [for (final p in splitPack(books)) p.file]; // one file per book/version
+  final plain = <TbFile>[];
+  final parts = <Ebook>[];
+  final items = <PackBook>[];
+  Ebook? firstWhole;
+  for (final f in uniq) {
+    if (!looksOmnibus(f, downloadName, only: uniq.length == 1)) {
+      plain.add(f);
+      continue;
+    }
+    Ebook? whole;
+    List<Ebook>? got;
+    try {
+      status.value = 'Opening ${Meta.clean(_fileBase(f.name))}…';
+      whole = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(Store.apiKey, kind, id, f.fileId)), f.name.split('/').last);
+      if (whole.url.startsWith('local:')) {
+        got = await splitNumbered(whole, '$downloadName ${f.name}');
+        if (got == null || got.length < 2) {
+          status.value = 'Looking up the series…';
+          final titles = await _seriesTitles(whole);
+          if (titles.isNotEmpty) got = await splitOmnibus(whole, titles);
+        }
+      }
+    } catch (_) {}
+    if (got != null && got.length >= 2) {
+      firstWhole ??= whole;
+      for (final b in got) {
+        items.add(PackBook(TbFile(kind, id, whole!.title, _partBase + parts.length, b.title), b.title, _have(b.title)));
+        parts.add(b);
+      }
+    } else {
+      if (whole != null) Store.removeEbook(whole); // not split: it stays a single file in the list
+      plain.add(f);
+    }
+  }
+  items.addAll(splitPack(plain));
+  if (!context.mounted) return;
+  Navigator.of(context, rootNavigator: true).pop();
+  if (items.isEmpty) {
+    toast(context, 'TorBox has it, but there is no book file inside.');
+    return;
+  }
+  // One file that couldn't be split: say so plainly instead of guessing.
+  if (items.length == 1 && parts.isEmpty) {
+    final f = items.first.file;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: C.panel,
+        title: const Text("Couldn't split this file"),
+        content: Text(
+            '"${items.first.guess}" looks like several books in one file, but its contents list doesn\'t show where each one starts. I don\'t guess, so I can\'t split it. Add it as one book?',
+            style: const TextStyle(color: C.muted)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add as one book')),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) return;
+    await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(Store.apiKey, kind, id, f.fileId)), f.name.split('/').last),
+        'Downloading from TorBox…');
+    return;
+  }
+  final chosen = await pickPackBooks(context, items, downloadName);
+  if (chosen == null || chosen.isEmpty || !context.mounted) return;
+  final author = firstWhole?.author ?? '';
+  await addPack(context, kind, id, chosen,
+      parts: parts, hint: firstWhole == null ? '' : _stripPackWords(firstWhole.title.isNotEmpty ? firstWhole.title : downloadName), hintAuthor: author);
 }
 
 /// A single file that holds a whole series: split it into one book each when its table of contents allows it

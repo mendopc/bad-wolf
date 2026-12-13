@@ -562,46 +562,13 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
     return;
   }
 
-  // A pack with several different books: split it, name each one, find its cover and series.
-  final pack = splitPack(books);
-  if (pack.length >= 2) {
-    final chosen = await pickPackBooks(context, pack, files.first.downloadName);
-    if (chosen == null || chosen.isEmpty || !context.mounted) return;
-    await addPack(context, kind, id, chosen);
+  // Anything that holds more than one book (separate files, versions, or whole-series files): one picker, split properly.
+  if (isPackDownload(books, files.first.downloadName)) {
+    await addSmartPack(context, kind, id, books, files.first.downloadName);
     return;
   }
-  final pick = books.first;
+  final pick = splitPack(books).isNotEmpty ? splitPack(books).first.file : books.first;
   if (!context.mounted) return;
-  final packish = RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set|\d+\s*-\s*\d+)\b', caseSensitive: false).hasMatch('${files.first.downloadName} ${pick.name}');
-  if (books.length == 1 && packish) {
-    await addOmnibus(context, kind, id, pick);
-    return;
-  }
-  if (books.length > 1) {
-    // Looks like a pack but didn't split into books: show exactly what is inside before adding anything.
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: C.panel,
-        title: Text(books.length == 1 ? 'This download has one book file' : 'This download has ${books.length} book files'),
-        content: SingleChildScrollView(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Text(files.first.downloadName, style: const TextStyle(color: C.muted, fontSize: 12)),
-            const SizedBox(height: 8),
-            for (final f in books) Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(f.name.split('/').last, style: const TextStyle(color: Colors.white))),
-            const SizedBox(height: 8),
-            Text(books.length == 1 ? 'It has no separate books to pick from, so it is added as one book.' : 'Only the first one is added.',
-                style: const TextStyle(color: C.muted)),
-          ]),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add it')),
-        ],
-      ),
-    );
-    if (go != true || !context.mounted) return;
-  }
   await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name),
       'Downloading from TorBox…');
 }

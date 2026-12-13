@@ -348,6 +348,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           try {
             await Series.nameOf(e.title, e.author);
           } catch (_) {}
+          await Future.delayed(const Duration(milliseconds: 500));
         }
         _looking = false;
         refreshApp();
@@ -359,7 +360,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       final g = groups[n]!;
       if (g.length > 1 && g.any((e) => Series.position(e.title) == null) && _ordered.add(n)) {
         final e = g.firstWhere((e) => e.author.isNotEmpty, orElse: () => g.first);
-        Series.of(e.title, e.author).then((_) => refreshApp()).catchError((_) {});
+        Series.of(e.title, e.author, background: true).then((_) => refreshApp()).catchError((_) {});
       }
     }
     int order(Ebook a, Ebook b) {
@@ -418,10 +419,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _fillingAudio = true;
       () async {
         var changed = false;
-        for (final b in Store.library().where((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox')).take(30)) {
+        for (final b in Store.library().where((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox')).take(8)) {
           try {
             if (await fillAudiobook(b)) changed = true;
           } catch (_) {}
+          await Future.delayed(const Duration(milliseconds: 600));
         }
         if (changed) refreshApp();
       }();
@@ -1465,7 +1467,7 @@ class _EbookDetailState extends State<EbookDetail> {
                 ? const SizedBox.shrink()
                 : Padding(
                     padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(s.data!.split('\n').first, maxLines: 8, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
+                    child: _ExpandText(s.data!),
                   ),
           ),
         _seriesRow(),
@@ -1724,4 +1726,24 @@ class _AudioDetailState extends State<AudioDetail> {
       ),
     );
   }
+}
+
+/// A description that shows the first lines and opens fully when tapped.
+class _ExpandText extends StatefulWidget {
+  final String text;
+  const _ExpandText(this.text);
+  @override
+  State<_ExpandText> createState() => _ExpandTextState();
+}
+
+class _ExpandTextState extends State<_ExpandText> {
+  bool open = false;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: () => setState(() => open = !open),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(widget.text, maxLines: open ? null : 7, overflow: open ? TextOverflow.visible : TextOverflow.ellipsis, style: const TextStyle(color: C.muted, height: 1.4)),
+          if (widget.text.length > 260) Padding(padding: const EdgeInsets.only(top: 4), child: Text(open ? 'Show less' : 'More', style: const TextStyle(color: C.accent))),
+        ]),
+      );
 }

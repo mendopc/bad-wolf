@@ -1095,31 +1095,78 @@ class Series {
   static Future<String> nameOf(String title, String author) async {
     final known = Store.seriesOf(title, author);
     if (known != null && known.isNotEmpty) return known;
-    var name = await _olName(title, author).catchError((_) => '');
+    final failedBefore = _failed;
+    var name = await _olName(title, author).catchError((_) {
+      _failed++;
+      return '';
+    });
     if (name.isEmpty) {
-      final wd = await _wikidata(title, author).catchError((_) => null);
+      final wd = await _wikidata(title, author).catchError((_) {
+      _failed++;
+      return null;
+    });
       if (wd != null) name = wd.$1.isNotEmpty ? wd.$1 : 'Series';
     }
-    Store.setSeriesOf(title, author, name);
+    if (name.isNotEmpty || _failed == failedBefore) Store.setSeriesOf(title, author, name);
     return name;
   }
 
+  // Lookups that failed on the network (as opposed to finding nothing) are counted, so "no series" is only remembered
+  // when the services really answered.
+  static int _failed = 0;
+  static bool _migrated = false;
+  static Future<void> _tail = Future.value();
+
+  /// Earlier versions remembered failed lookups as "no series" (for hours, or for good). Forget those once.
+  static void _migrate() {
+    if (_migrated) return;
+    _migrated = true;
+    if (Store.p.getBool('series_fix3') == true) return;
+    for (final k in Store.p.getKeys().toList()) {
+      if (k.startsWith('sernone_') || (k.startsWith('series_') && Store.p.getString(k) == '')) Store.p.remove(k);
+    }
+    Store.p.setBool('series_fix3', true);
+  }
+
+  /// Background lookups go one at a time with a pause, so they don't flood Open Library and Wikidata.
+  static Future<T> _queued<T>(Future<T> Function() job) {
+    final c = Completer<T>();
+    _tail = _tail.then((_) async {
+      try {
+        c.complete(await job());
+      } catch (e, s) {
+        c.completeError(e, s);
+      }
+      await Future.delayed(const Duration(milliseconds: 500));
+    });
+    return c.future;
+  }
+
   /// The book's series with every book in it, in order, oldest first when there are no numbers. Null if none.
-  static Future<SeriesInfo?> of(String title, String author) {
+  /// [background] lookups wait their turn; the book page you are looking at does not.
+  static Future<SeriesInfo?> of(String title, String author, {bool background = false}) {
     if (author.trim().isEmpty) return Future.value(null);
+    _migrate();
     final k = '${title.toLowerCase()}|${author.toLowerCase()}';
-    return _cache[k] ??= _ofWithAlts(title, author).then((info) {
+    return _cache[k] ??= () async {
+      final before = _failed;
+      SeriesInfo? info;
+      try {
+        info = background ? await _queued(() => _ofWithAlts(title, author)) : await _ofWithAlts(title, author);
+      } catch (_) {
+        _cache.remove(k);
+        return null;
+      }
       if (info != null) {
         // Remember each book's place in its series so Library can list them in reading order.
         for (var i = 0; i < info.books.length; i++) {
           Store.p.setInt('spos_${posKey(info.books[i].book.title)}', i);
         }
+      } else if (_failed != before) {
+        _cache.remove(k); // a failure isn't an answer: try again next time
       }
       return info;
-    }).catchError((_) {
-      _cache.remove(k);
-      return null;
-    });
+    }();
   }
 
   /// The same book under its other regional title ("Sorcerer's Stone" / "Philosopher's Stone"), if it has one.
@@ -1152,6 +1199,7 @@ class Series {
     final nk = 'sernone_${title.toLowerCase()}|${author.toLowerCase()}';
     final when = Store.p.getInt(nk);
     if (when != null && DateTime.now().millisecondsSinceEpoch - when < 6 * 3600 * 1000) return null;
+    final failedBefore = _failed;
     var info = await _of(title, author);
     if (info == null) {
       for (final alt in _altTitles(title)) {
@@ -1164,7 +1212,7 @@ class Series {
         }
       }
     }
-    if (info == null) Store.p.setInt(nk, DateTime.now().millisecondsSinceEpoch);
+    if (info == null && _failed == failedBefore) Store.p.setInt(nk, DateTime.now().millisecondsSinceEpoch);
     return info;
   }
 
@@ -1202,9 +1250,15 @@ class Series {
     }
 
     // 1. Wikidata: knows the order (book numbers) for many series Open Library doesn't, like Silo or Harry Potter.
-    final wd = await _wikidata(title, author).catchError((_) => null);
+    final wd = await _wikidata(title, author).catchError((_) {
+      _failed++;
+      return null;
+    });
     if (wd != null) {
-      final olName = await _olName(title, author).catchError((_) => '');
+      final olName = await _olName(title, author).catchError((_) {
+      _failed++;
+      return '';
+    });
       final name = olName.isNotEmpty ? olName : (wd.$1.isNotEmpty ? wd.$1 : 'Series');
       final list = <(SeriesBook, double, String)>[];
       for (final (t, ord, year, date) in wd.$2) {
@@ -1856,6 +1910,22 @@ bool looksEnglish(String s) {
 class Blurb {
   static final Map<String, Future<String>> _mem = {};
 
+  /// Promotions ("now a streaming series", "coming this Christmas") are not descriptions of the book.
+  static final _promo = RegExp(
+      r'\b(HBO|Apple TV|Netflix|Amazon Prime|streaming|coming (this|soon|to)|now a (major|#?1|hit)|major motion picture|the basis for|new york times best|#1 bestsell|soon to be)\b',
+      caseSensitive: false);
+
+  /// Keeps the paragraphs that describe the book; drops promotions and headline lines. '' if nothing is left.
+  static String clean(String s) {
+    final paras = s.split(RegExp(r'\n+')).map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
+    final keep = [
+      for (final x in paras)
+        if (!_promo.hasMatch(x) && !(x == x.toUpperCase() && x.length < 160)) x,
+    ];
+    final out = keep.join('\n\n');
+    return out.length < 80 ? '' : out;
+  }
+
   static bool _good(String s, String title) {
     final t = s.trim();
     if (t.length < 80 || !looksEnglish(t)) return false;
@@ -1865,7 +1935,7 @@ class Blurb {
   }
 
   static Future<String> find(String title, String author, {String apple = '', String? olWork}) {
-    final key = 'about_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}';
+    final key = 'about2_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}';
     final saved = Store.p.getString(key);
     if (saved != null && saved.isNotEmpty && looksEnglish(saved)) return Future.value(saved);
     return _mem[key] ??= _find(title, author, apple, olWork).then((s) {
@@ -1875,14 +1945,25 @@ class Blurb {
   }
 
   static Future<String> _find(String title, String author, String apple, String? olWork) async {
-    if (_good(apple, title)) return apple;
+    final ap = clean(apple);
+    if (_good(ap, title)) return ap;
     try {
       var k = olWork ?? '';
       if (k.isEmpty) k = await OL.findWork(Meta.clean(title), author).timeout(const Duration(seconds: 12));
       if (k.isNotEmpty) {
         final w = k.startsWith('/') ? k : '/works/$k';
-        final s = await OL.description(w).timeout(const Duration(seconds: 12));
-        if (_good(s, title)) return s.trim();
+        final s = clean(await OL.description(w).timeout(const Duration(seconds: 12)));
+        if (_good(s, title)) return s;
+      }
+    } catch (_) {}
+    // Apple's catalog, searched by title and author (works for books that came from your own files).
+    try {
+      final want = Meta.words(editionless(title).split(RegExp(r'[:;(]')).first);
+      for (final h in await AppleBooks.search('${Meta.clean(title)} $author'.trim()).timeout(const Duration(seconds: 10))) {
+        final hw = Meta.words(editionless(h.title).split(RegExp(r'[:;(]')).first);
+        if (hw.length != want.length || !hw.containsAll(want)) continue;
+        final s = clean(AppleBooks.about[h.url] ?? '');
+        if (_good(s, title)) return s;
       }
     } catch (_) {}
     try {
@@ -1894,7 +1975,7 @@ class Blurb {
         if (v is! Map) continue;
         final t = '${v['title'] ?? ''}';
         if (!Meta.similar(t, title) || !Meta.similar(title, t)) continue;
-        final s = '${v['description'] ?? ''}'.replaceAll(RegExp(r'<[^>]+>'), ' ').replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+        final s = clean('${v['description'] ?? ''}'.replaceAll(RegExp(r'<[^>]+>'), ' ').replaceAll(RegExp(r'[ \t]+'), ' ').trim());
         if (_good(s, title)) return s;
       }
     } catch (_) {}

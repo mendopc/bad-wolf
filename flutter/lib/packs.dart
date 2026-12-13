@@ -210,7 +210,7 @@ Future<bool> fillAudiobook(Book b) async {
   Store.addBook(nb);
   // Series: look the real title up, then file this audiobook under it and give it the same place in the order.
   try {
-    final info = await Series.of(editionless(hit.title), author).timeout(const Duration(seconds: 25));
+    final info = await Series.of(editionless(hit.title), author, background: true).timeout(const Duration(seconds: 60));
     final name = info?.name ?? Store.seriesOf(editionless(hit.title), author);
     if (name != null && name.isNotEmpty) {
       Store.setSeriesOf(b.title, author, name);

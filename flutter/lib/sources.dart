@@ -422,10 +422,12 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
   }
   refreshApp();
   if (!context.mounted) return;
+  id ??= await _findSent('torrents', title);
   if (id == null) {
-    toast(context, 'Sent. It will show under Downloading now on Home.');
+    if (context.mounted) toast(context, 'Sent. It will show under Downloading now on Home.');
     return;
   }
+  if (!context.mounted) return;
   final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files);
@@ -462,13 +464,35 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title)
   }
   refreshApp();
   if (!context.mounted) return;
+  id ??= await _findSent('usenet', title);
   if (id == null) {
-    toast(context, 'Sent. It will show under Downloading now on Home.');
+    if (context.mounted) toast(context, 'Sent. It will show under Downloading now on Home.');
     return;
   }
+  if (!context.mounted) return;
   final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet'));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files, kind: 'usenet');
+}
+
+/// TorBox sometimes accepts a download without saying its id (it was queued, or already there). Find it in the list:
+/// the newest one of that kind added in the last 15 minutes whose name shares the book's words.
+Future<int?> _findSent(String kind, String title) async {
+  final want = Meta.words(title).where((w) => w.length > 2).toSet();
+  if (want.isEmpty) return null;
+  for (var i = 0; i < 4; i++) {
+    try {
+      for (final d in await TorBox.downloads(Store.apiKey, refresh: true)) {
+        if (d.kind != kind) continue;
+        final at = DateTime.tryParse(d.created);
+        if (at != null && DateTime.now().difference(at).inMinutes > 15) continue;
+        final have = Meta.words(d.name).toSet();
+        if (want.where(have.contains).length >= (want.length * 0.6).ceil()) return d.id;
+      }
+    } catch (_) {}
+    await Future.delayed(const Duration(seconds: 3));
+  }
+  return null;
 }
 
 // Already finished in the user's TorBox: skip adding it again and go straight to the files.
@@ -548,7 +572,7 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   }
   final pick = books.first;
   if (!context.mounted) return;
-  final packish = RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set|\d+\s*-\s*\d+)\b', caseSensitive: false).hasMatch(files.first.downloadName);
+  final packish = RegExp(r'\b(pack|collection|complete|series|omnibus|box\s*set|\d+\s*-\s*\d+)\b', caseSensitive: false).hasMatch('${files.first.downloadName} ${pick.name}');
   if (books.length == 1 && packish) {
     await addOmnibus(context, kind, id, pick);
     return;
@@ -597,6 +621,7 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
   String name = '';
   String? error;
   int checks = 0;
+  int emptyChecks = 0;
 
   @override
   void initState() {
@@ -623,6 +648,12 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
       if (t.$1 && t.$4.isNotEmpty) {
         timer?.cancel();
         Navigator.of(context).pop(t.$4);
+        return;
+      }
+      // Finished but TorBox lists no files (it can take a moment): after a few looks, say so instead of waiting forever.
+      if (t.$1 && ++emptyChecks >= 4) {
+        timer?.cancel();
+        Navigator.of(context).pop(<TbFile>[]);
         return;
       }
       setState(() {

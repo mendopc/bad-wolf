@@ -213,6 +213,58 @@ Future<List<Ebook>?> splitOmnibus(Ebook e, List<String> titles) async {
     cuts.add((r.section, t));
     last = r.section;
   }
+  return _writeParts(e, path, dir, cuts);
+}
+
+const _ordWords = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10};
+const _roman = {'i': 1, 'ii': 2, 'iii': 3, 'iv': 4, 'v': 5, 'vi': 6, 'vii': 7, 'viii': 8, 'ix': 9, 'x': 10};
+
+/// Splits an omnibus whose table of contents lists its books as a numbered run with one prefix ("Wool 1", "Wool 2"...,
+/// "Part One", "Part Two"...). Only when the run is 1..n with no gaps, each entry starts a file of the book, and the
+/// prefix is a word from the download's name (or the count matches a range in the name like "01-05").
+Future<List<Ebook>?> splitNumbered(Ebook e, String downloadName) async {
+  if (!e.url.startsWith('local:') || !e.url.endsWith('/book.html')) return null;
+  final path = Store.path(e.url.substring(6));
+  final dir = path.substring(0, path.lastIndexOf('/'));
+  final refs = Chapters.read(dir).$1;
+  if (refs.length < 2) return null;
+  final nameWords = Meta.words(downloadName).toSet();
+  final range = RegExp(r'(\d{1,2})\s*[-\u2013]\s*(\d{1,2})').firstMatch(downloadName);
+  final rangeN = range == null ? null : (int.parse(range.group(2)!) - int.parse(range.group(1)!) + 1);
+  final re = RegExp(r"^\s*([A-Za-z][A-Za-z' ]*?)\s*[#.]?\s*(\d{1,2}|[A-Za-z]+)\b(.*)$");
+  const notBooks = {'chapter', 'ch', 'section', 'scene', 'act', 'page', 'track', 'part', 'episode'};
+  final groups = <String, List<(ChapterRef, int)>>{};
+  for (final r in refs) {
+    final m = re.firstMatch(r.label.replaceAll('\u2019', "'"));
+    if (m == null) continue;
+    final prefix = m.group(1)!.trim().toLowerCase();
+    final raw = m.group(2)!.toLowerCase();
+    final n = int.tryParse(raw) ?? _ordWords[raw] ?? _roman[raw];
+    if (n == null || prefix.isEmpty || prefix.split(' ').length > 3) continue;
+    groups.putIfAbsent(prefix, () => []).add((r, n));
+  }
+  List<(ChapterRef, int)>? best;
+  for (final g in groups.entries) {
+    final l = g.value;
+    if (l.length < 2 || l.length > 15) continue;
+    if (g.key == 'chapter' || g.key == 'ch') continue;
+    // numbers run 1..n (or 0..n) in order, each a start of a file, files increasing
+    var ok = true;
+    for (var i = 0; i < l.length; i++) {
+      if (l[i].$2 != l.first.$2 + i || l[i].$1.frag.isNotEmpty || (i > 0 && l[i].$1.section <= l[i - 1].$1.section)) ok = false;
+    }
+    if (!ok || l.first.$2 > 1) continue;
+    final inName = g.key.split(' ').any(nameWords.contains);
+    final countOk = rangeN != null && rangeN == l.length;
+    if (!(inName || countOk) || (notBooks.contains(g.key) && !countOk)) continue;
+    if (best == null || l.length > best.length) best = l;
+  }
+  if (best == null) return null;
+  String tidy(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return _writeParts(e, path, dir, [for (final x in best) (x.$1.section, tidy(x.$1.label))]);
+}
+
+Future<List<Ebook>?> _writeParts(Ebook e, String path, String dir, List<(int, String)> cuts) async {
   if (cuts.length < 2) return null;
   const marker = "<section class='bw-chapter'>";
   final html = File(path).readAsStringSync();

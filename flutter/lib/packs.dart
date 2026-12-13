@@ -412,8 +412,13 @@ Future<void> addOmnibus(BuildContext context, String kind, int id, TbFile f) asy
     whole = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(Store.apiKey, kind, id, f.fileId)), f.name.split('/').last);
     if (whole.url.startsWith('local:')) {
       status.value = 'Looking for the books inside…';
-      final titles = await _seriesTitles(whole);
-      if (titles.isNotEmpty) parts = await splitOmnibus(whole, titles);
+      // 1. The book's own contents list numbers its books ("Wool 1"... "Wool 5"): reliable, and needs no lookup.
+      parts = await splitNumbered(whole, '${f.downloadName} ${f.name}');
+      // 2. Otherwise the series' book titles, found online, matched against its contents.
+      if (parts == null || parts.length < 2) {
+        final titles = await _seriesTitles(whole);
+        if (titles.isNotEmpty) parts = await splitOmnibus(whole, titles);
+      }
     }
   } catch (x) {
     if (context.mounted) {
@@ -425,9 +430,26 @@ Future<void> addOmnibus(BuildContext context, String kind, int id, TbFile f) asy
   if (!context.mounted) return;
   Navigator.of(context, rootNavigator: true).pop();
   if (parts == null || parts.length < 2) {
-    Store.addEbook(whole);
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: C.panel,
+        title: const Text("Couldn't split this file"),
+        content: Text(
+            '"${whole!.title}" is one file, and its contents list doesn\'t show where each book starts. I don\'t guess, so I can\'t split it into separate books. Add it as one book?',
+            style: const TextStyle(color: C.muted)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add as one book')),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) {
+      if (whole != null) Store.removeEbook(whole);
+      return;
+    }
+    Store.addEbook(whole!);
     refreshApp();
-    toast(context, "This file is one book, and I couldn't find where each book in it starts, so it is added as one book.");
     await openReader(context, whole);
     return;
   }

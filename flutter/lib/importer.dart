@@ -118,13 +118,13 @@ class Importer {
     for (final f in zip.files) {
       if (!f.isFile) continue;
       // Some zips list a folder (like META-INF) as an empty entry without the trailing slash: that is a folder, not a file.
-      if (f.size == 0 && names.any((n) => n.startsWith('${f.name}/'))) continue;
+      if (!f.name.endsWith('/') && names.any((n) => n.startsWith('${f.name}/'))) continue;
       final norm = p.normalize(f.name);
       if (norm.startsWith('..') || p.isAbsolute(norm)) continue;
       final out = File(p.join(dir.path, norm));
       var up = out.parent;
       while (up.path.length > dir.path.length) {
-        if (FileSystemEntity.typeSync(up.path) == FileSystemEntityType.file) up.deleteSync(); // a stray file where a folder belongs
+        if (FileSystemEntity.typeSync(up.path) == FileSystemEntityType.file) File(up.path).deleteSync(); // a stray file where a folder belongs
         up = up.parent;
       }
       await out.parent.create(recursive: true);

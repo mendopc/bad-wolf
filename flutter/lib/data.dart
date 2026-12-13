@@ -36,7 +36,7 @@ class Book {
 
   const Book(this.id, this.title, this.author);
 
-  String get cover => id.startsWith('tbx:') ? '' : 'https://archive.org/services/img/$id';
+  String get cover => id.startsWith('tbx:') ? (Store.p.getString('acover_$id') ?? '') : 'https://archive.org/services/img/$id';
 
   Map<String, dynamic> toJson() => {'id': id, 'title': title, 'author': author};
 

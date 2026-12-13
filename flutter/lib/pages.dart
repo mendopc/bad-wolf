@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 
 import 'data.dart';
 import 'importer.dart';
+import 'packs.dart';
 import 'player.dart';
 import 'reader.dart';
 import 'screens.dart';
@@ -381,9 +382,50 @@ class _LibraryScreenState extends State<LibraryScreen> {
     ];
   }
 
+  bool _fillingAudio = false;
+
+  List<Widget> _audioBySeries(BuildContext context, List<Book> books) {
+    final groups = <String, List<Book>>{};
+    for (final b in books) {
+      groups.putIfAbsent(Store.seriesOf(b.title, b.author) ?? '', () => []).add(b);
+    }
+    final names = groups.keys.where((k) => k.isNotEmpty).toList()..sort((a, b) => _sortTitle(a).compareTo(_sortTitle(b)));
+    int order(Book a, Book b) {
+      final pa = Series.position(a.title), pb = Series.position(b.title);
+      if (pa != null && pb != null && pa != pb) return pa.compareTo(pb);
+      if (pa != null && pb == null) return -1;
+      if (pa == null && pb != null) return 1;
+      return _sortTitle(a.title).compareTo(_sortTitle(b.title));
+    }
+
+    return [
+      for (final n in names) ...[
+        sectionTitle('$n  ·  audiobooks'),
+        for (final b in groups[n]!..sort(order)) listEntry(context, Item.a(b), _audioLabel(b)),
+      ],
+      if (groups[''] != null) ...[
+        sectionTitle('Audiobooks'),
+        for (final b in groups['']!) listEntry(context, Item.a(b), _audioLabel(b)),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final ebooks = Store.ebooks();
+    // Audiobooks from TorBox come without a cover or author: find them once in the background.
+    if (!_fillingAudio && Store.library().any((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox'))) {
+      _fillingAudio = true;
+      () async {
+        var changed = false;
+        for (final b in Store.library().where((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox')).take(30)) {
+          try {
+            if (await fillAudiobook(b)) changed = true;
+          } catch (_) {}
+        }
+        if (changed) refreshApp();
+      }();
+    }
     final local = _sorted(ebooks.where((e) => e.isLocal).toList());
     final online = _sorted(ebooks.where((e) => !e.isLocal).toList());
     final audio = Store.library().toList();
@@ -432,7 +474,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           for (final e in online) listEntry(context, Item.e(e), _ebookLabel(e)),
         ],
       ],
-      if (audio.isNotEmpty) ...[
+      if (audio.isNotEmpty && seriesView) ..._audioBySeries(context, audio) else if (audio.isNotEmpty) ...[
         sectionTitle('Audiobooks'),
         for (final b in audio) listEntry(context, Item.a(b), _audioLabel(b)),
       ],

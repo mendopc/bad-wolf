@@ -159,6 +159,55 @@ Future<String> _editionCover(String title, String author) async {
   return '';
 }
 
+/// Gives an audiobook from TorBox (which has no cover or author of its own) the cover, author and series of the
+/// matching Apple audiobook, only when the title clearly matches. A miss is not retried for a day.
+Future<bool> fillAudiobook(Book b) async {
+  if (!b.id.startsWith('tbx:')) return false;
+  final noAuthor = b.author.isEmpty || b.author == 'In your TorBox';
+  if (b.cover.isNotEmpty && !noAuthor) return false;
+  final tk = 'atried_${b.id}';
+  final when = Store.p.getInt(tk);
+  if (when != null && DateTime.now().millisecondsSinceEpoch - when < 24 * 3600 * 1000) return false;
+  final t = Meta.clean(b.title).split(RegExp(r'[:;(\[]')).first.trim();
+  if (t.isEmpty) return false;
+  Ebook? best;
+  try {
+    final want = Meta.words(t);
+    var score = 0.0;
+    for (final h in await AppleBooks.audiobooks(t).timeout(const Duration(seconds: 12))) {
+      if (Covers.notTheBook.hasMatch(h.title) && !Covers.notTheBook.hasMatch(b.title)) continue;
+      final have = Meta.words(editionless(h.title));
+      final hits = want.where(have.contains).length;
+      if (want.isEmpty || hits < (want.length * 0.7).ceil()) continue;
+      final sc = hits / want.length - 0.03 * (have.length - hits);
+      if (sc > score) {
+        best = h;
+        score = sc;
+      }
+    }
+  } catch (_) {}
+  if (best == null) {
+    Store.p.setInt(tk, DateTime.now().millisecondsSinceEpoch);
+    return false;
+  }
+  final hit = best;
+  if (hit.cover.isNotEmpty) Store.p.setString('acover_${b.id}', hit.cover.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x400bb.'));
+  final author = noAuthor ? hit.author : b.author;
+  final nb = Book(b.id, b.title, author);
+  Store.addBook(nb);
+  // Series: look the real title up, then file this audiobook under it and give it the same place in the order.
+  try {
+    final info = await Series.of(editionless(hit.title), author).timeout(const Duration(seconds: 25));
+    final name = info?.name ?? Store.seriesOf(editionless(hit.title), author);
+    if (name != null && name.isNotEmpty) {
+      Store.setSeriesOf(b.title, author, name);
+      final pos = Series.position(editionless(hit.title));
+      if (pos != null) Store.p.setInt('spos_${Series.posKey(b.title)}', pos);
+    }
+  } catch (_) {}
+  return true;
+}
+
 /// Adds a book to the shelf without asking anything: uses Open Library's exact title, author and cover only
 /// when it's clearly the same book (same author, matching title).
 Future<Ebook> _tidy(Ebook e) async {

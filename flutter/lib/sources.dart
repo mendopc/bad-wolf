@@ -514,6 +514,12 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
         Store.addBook(Book('tbx:$kind:$id:f${c.fileId}', c.name, 'In your TorBox'));
       }
       refreshApp();
+      () async {
+        for (final c in chosen) {
+          await fillAudiobook(Book('tbx:$kind:$id:f${c.fileId}', c.name, 'In your TorBox'));
+        }
+        refreshApp();
+      }();
       toast(context, 'Added ${chosen.length} audiobooks to your library');
       openItem(context, Item.a(Book('tbx:$kind:$id:f${chosen.first.fileId}', chosen.first.name, 'In your TorBox')));
       return;

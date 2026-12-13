@@ -760,9 +760,13 @@ async function streamSources(type, id, title, author, base, write) {
   const packs = seriesOf(short, author).then(async (series) => {
     if (!series || !ln) return;
     const onPack = (rels) => {
+      // The series search also turns up this very book when it is filed under the series name first
+      // ("Dungeon Crawler Carl 02 - Carl's Doomsday Scenario"): those are plain copies of it, not packs.
+      const same = rels.filter((r) => sameBook(title, author, r.title));
       const ok = rels.filter((r) => samePack(series, author, r.title) && !sameBook(title, author, r.title));
       for (const r of ok) r.packOf = series;
-      send(rank(ok, type));
+      if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
+      send(rank([...same, ...ok], type));
     };
     const pq = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + ln).trim();
     await searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet);
@@ -839,7 +843,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.5',
+  version: '1.7.6',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

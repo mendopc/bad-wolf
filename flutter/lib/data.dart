@@ -1318,6 +1318,7 @@ class AppleBooks {
 
   static Ebook? _book(String id, String title, String author, String art, String description, [String release = '']) {
     if (id.isEmpty || title.isEmpty || art.isEmpty) return null;
+    title = editionless(title);
     final url = 'apple:$id';
     if (description.isNotEmpty) about[url] = _plain(description);
     final when = DateTime.tryParse(release);
@@ -1821,6 +1822,16 @@ String fmtMs(int ms) {
   return h > 0 ? '$h:${two(m)}:${two(sec)}' : '$m:${two(sec)}';
 }
 
+
+/// A title without its edition note ("(Enhanced Edition)", "- Illustrated Edition"), so every edition of a book is
+/// looked up, matched and listed as the same book.
+String editionless(String t) {
+  var s = t.replaceAll(
+      RegExp(r'\s*[\(\[][^)\]]*\b(edition|illustrated|enhanced|unabridged|annotated|deluxe|anniversary|tie-in|reissue)\b[^)\]]*[\)\]]', caseSensitive: false), '');
+  s = s.replaceAll(RegExp(r"\s*[:\-\u2013]\s*(the\s+)?(enhanced|illustrated|deluxe|anniversary|special|collector.?s|movie tie-in)\s+edition\s*$", caseSensitive: false), '');
+  s = s.trim();
+  return s.isEmpty ? t : s;
+}
 
 /// Rough check that a piece of text is English: enough common English words and almost no accented letters.
 bool looksEnglish(String s) {

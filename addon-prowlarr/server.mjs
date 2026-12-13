@@ -401,6 +401,7 @@ function words(s) {
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/['’]/g, '')
+    .replace(/([a-z])[_.]s\b/g, '$1s') // "Carl_s" and "Carl.s" are how release names spell "Carl's"
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
     .filter((w) => w && !STOP.has(w));
@@ -744,7 +745,13 @@ async function streamSources(type, id, title, author, base, write) {
     }));
   };
   // Each indexer gets its own MAX_SOURCES: a cap shared by all would be used up by whichever indexers answer first.
-  const onBatch = (rels) => send(rank(rels.filter((r) => sameBook(title, author, r.title)), type));
+  const onBatch = (rels) => {
+    const keep = rels.filter((r) => sameBook(title, author, r.title));
+    // So a search that finds nothing can be diagnosed from addon.log: how many came back, and what was turned down.
+    const dropped = rels.filter((r) => !keep.includes(r)).slice(0, 6).map((r) => String(r.title).slice(0, 90));
+    if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'got', rels.length, 'kept', keep.length, dropped.length ? 'turned down: ' + JSON.stringify(dropped) : '');
+    send(rank(keep, type));
+  };
   const quiet = (e) => console.error(new Date().toISOString(), 'stream', JSON.stringify(title), e.message);
   const q = (short + ' ' + ln).trim();
 
@@ -832,7 +839,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.3',
+  version: '1.7.5',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

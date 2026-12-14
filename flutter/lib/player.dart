@@ -21,6 +21,8 @@ class Audio {
   static final error = ValueNotifier<String?>(null);
   static List<Chapter> chapters = [];
   static Timer? _saver;
+  static bool _wasPlaying = false;
+  static DateTime? _pausedAt;
   static Timer? sleepTimer;
   static DateTime? sleepAt;
 
@@ -28,7 +30,21 @@ class Audio {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.speech());
     // The 5-second saver only ticks while something is playing, so a reader with no audio wakes nothing.
+    Stats.onAudioFinished = (id) {
+      if (Store.autoClean) Offline.remove(id);
+    };
     player.playerStateStream.listen((s) {
+      // Pick up a little before where you stopped, the longer you were away.
+      if (s.playing && !_wasPlaying && _pausedAt != null) {
+        final away = DateTime.now().difference(_pausedAt!);
+        final back = away < const Duration(seconds: 30) ? 0 : away < const Duration(minutes: 5) ? 3 : away < const Duration(hours: 1) ? 6 : 10;
+        if (back > 0) {
+          final to = player.position - Duration(seconds: back);
+          player.seek(to < Duration.zero ? Duration.zero : to);
+        }
+      }
+      if (!s.playing && _wasPlaying) _pausedAt = DateTime.now();
+      _wasPlaying = s.playing;
       if (s.playing) {
         _saver ??= Timer.periodic(const Duration(seconds: 5), (_) {
           save();
@@ -42,6 +58,7 @@ class Audio {
     });
     player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
       error.value = _why(e);
+      Problems.add('Playback', '${current.value?.title ?? ''}: $e');
     });
   }
 
@@ -69,6 +86,7 @@ class Audio {
   static Future<void> play(Book b, List<Chapter> chs, int index, int positionMs) async {
     save();
     error.value = null;
+    _pausedAt = null;
     current.value = b;
     chapters = chs;
     Store.addBook(b);
@@ -119,6 +137,7 @@ class Audio {
         await Offline.remove(b.id);
       } catch (e2) {
         error.value = _why(e2);
+        Problems.add('Playback', '${b.title}: $e2');
         return;
       }
     }
@@ -329,6 +348,9 @@ class Offline {
         Store.p.setString(_key(b.id), jsonEncode(saved));
         show(done);
       }
+    } catch (x) {
+      Problems.add('Download', '${b.title}: $x');
+      rethrow;
     } finally {
       progress.value = {...progress.value}..remove(b.id);
       bytes.value = {...bytes.value}..remove(b.id);
@@ -456,6 +478,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
   static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   static const sleeps = [0, 15, 30, 45, 60];
   bool _checking = false;
+
+  void _addBookmark() {
+    final b = Audio.current.value;
+    if (b == null) return;
+    final ch = Audio.player.currentIndex ?? 0;
+    final ms = Audio.player.position.inMilliseconds;
+    final l = Store.audioBookmarks(b.id)..add((ch, ms));
+    l.sort((a, c) => a.$1 != c.$1 ? a.$1.compareTo(c.$1) : a.$2.compareTo(c.$2));
+    Store.setAudioBookmarks(b.id, l.take(200).toList());
+    toast(context, 'Bookmark saved at ${fmtMs(ms)}');
+    setState(() {});
+  }
 
   String _diag(Book b) {
     final p = b.id.split(':');
@@ -601,6 +635,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ]),
         const SizedBox(height: 8),
         OfflineButton(b, Audio.chapters),
+        TextButton.icon(
+          icon: const Icon(Icons.bookmark_add_outlined),
+          label: const Text('Add bookmark'),
+          onPressed: _addBookmark,
+        ),
         if (Sync.bookFor(b) != null)
           TextButton.icon(
             icon: const Icon(Icons.menu_book),
@@ -623,6 +662,31 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ],
           ),
         ),
+        Builder(builder: (_) {
+          final bm = Store.audioBookmarks(b.id);
+          if (bm.isEmpty) return const SizedBox.shrink();
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const SizedBox(height: 16),
+            const Text('Bookmarks', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            for (var i = 0; i < bm.length; i++)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.bookmark, color: C.accent, size: 20),
+                title: Text(bm[i].$1 < Audio.chapters.length ? Audio.chapters[bm[i].$1].title : 'Chapter ${bm[i].$1 + 1}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
+                subtitle: Text(fmtMs(bm[i].$2), style: const TextStyle(color: C.muted)),
+                onTap: () => p.seek(Duration(milliseconds: bm[i].$2), index: bm[i].$1),
+                trailing: IconButton(
+                  icon: const Icon(Icons.close, size: 18, color: C.muted),
+                  onPressed: () {
+                    final l = Store.audioBookmarks(b.id)..removeAt(i);
+                    Store.setAudioBookmarks(b.id, l);
+                    setState(() {});
+                  },
+                ),
+              ),
+          ]);
+        }),
       ]),
     );
   }

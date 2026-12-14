@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
@@ -717,6 +718,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _row(Icons.cloud_outlined, const Color(0xFF2DD4BF), 'TorBox', Store.apiKey.isEmpty ? 'Not connected' : 'Connected', const TorBoxSettings()),
         _row(Icons.folder_outlined, C.muted, 'Library & storage', 'Space used, reading history', const StorageSettings()),
         _row(Icons.save_alt, C.accent, 'Back up & restore', 'Keep your stats and progress safe', const BackupSettings()),
+        _row(Icons.bug_report_outlined, C.amber, 'What went wrong', '${Problems.all().length} recent problems', const ProblemsPage()),
       ]),
       _group('', [
         _row(Icons.info_outline, C.muted, 'About', 'Bad Wolf $appVersion', const AboutPage()),
@@ -932,6 +934,17 @@ class _AudioSettingsState extends State<AudioSettings> {
       _head('Sleep timer', 'Starts on its own whenever you press play'),
       _choices([for (final s in sleeps) s == 0 ? 'Off' : '$s min'], sleeps.indexOf(Store.sleepDefault).clamp(0, sleeps.length - 1).toInt(),
           (i) => setState(() => Store.sleepDefault = sleeps[i])),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Delete saved audio when finished', style: TextStyle(color: Colors.white)),
+        subtitle: const Text('When you finish an audiobook that is saved on this phone, its audio file is deleted to free space. The book stays in your Library.',
+            style: TextStyle(color: C.muted, fontSize: 13)),
+        value: Store.autoClean,
+        onChanged: (v) => setState(() => Store.autoClean = v),
+      ),
+      const SizedBox(height: 8),
+      const Text('When you press play after a break, the audio starts a few seconds before where you stopped, so you never lose the thread.',
+          style: TextStyle(color: C.muted, fontSize: 13)),
     ]);
   }
 }
@@ -1266,6 +1279,24 @@ class StorageSettings extends StatefulWidget {
 
 class _StorageSettingsState extends State<StorageSettings> {
   late Future<int> used = _used();
+  late Future<List<(String, String, int)>> saved = _savedAudio();
+
+  /// Every audiobook with audio saved on the phone: id, title, bytes. Includes audio left behind by books removed from the Library.
+  Future<List<(String, String, int)>> _savedAudio() async {
+    final titles = {for (final b in Store.library()) b.id: b.title};
+    final out = <(String, String, int)>[];
+    for (final k in Store.p.getKeys().where((k) => k.startsWith('off_')).toList()) {
+      final id = k.substring(4);
+      var n = 0;
+      for (final f in Offline.files(id).where((f) => f.isNotEmpty).toSet()) {
+        final x = File(Store.path(f));
+        if (await x.exists()) n += await x.length();
+      }
+      if (n > 0) out.add((id, titles[id] ?? 'Not in your Library any more', n));
+    }
+    out.sort((a, b) => b.$3.compareTo(a.$3));
+    return out;
+  }
 
   Future<int> _used() async {
     final d = Directory(Store.path('imports'));
@@ -1287,6 +1318,33 @@ class _StorageSettingsState extends State<StorageSettings> {
         builder: (_, s) => Text(
             '$onDevice ${onDevice == 1 ? 'book uses' : 'books use'} ${s.hasData ? sizeLabel(s.data!) : '…'}. Delete a book by holding it in Library.',
             style: const TextStyle(color: C.muted)),
+      ),
+      _head('Audiobooks saved on this phone', 'Tap the bin to delete a book\'s saved audio. The book stays in your Library and streams from TorBox.'),
+      FutureBuilder<List<(String, String, int)>>(
+        future: saved,
+        builder: (_, s) {
+          if (!s.hasData) return const Padding(padding: EdgeInsets.all(8), child: Text('Checking…', style: TextStyle(color: C.muted)));
+          final l = s.data!;
+          if (l.isEmpty) return const Text('No audiobooks are saved on this phone.', style: TextStyle(color: C.muted));
+          final total = l.fold<int>(0, (a, x) => a + x.$3);
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${l.length} ${l.length == 1 ? 'audiobook uses' : 'audiobooks use'} ${sizeLabel(total)}.', style: const TextStyle(color: C.muted)),
+            for (final x in l)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(x.$2, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
+                subtitle: Text(sizeLabel(x.$3), style: const TextStyle(color: C.muted)),
+                trailing: IconButton(
+                  icon: const Icon(Icons.delete_outline, color: C.muted),
+                  onPressed: () async {
+                    if (!await confirm(context, 'Delete the saved audio?', '${x.$2}\n\nFrees ${sizeLabel(x.$3)}. You can save it again later.')) return;
+                    await Offline.remove(x.$1);
+                    if (mounted) setState(() => saved = _savedAudio());
+                  },
+                ),
+              ),
+          ]);
+        },
       ),
       _head('Reading history', 'Forgets where you are in every book. Your books, bookmarks and stats stay.'),
       PillButton('Clear reading history', onTap: () async {
@@ -1344,6 +1402,42 @@ class BackupSettings extends StatelessWidget {
         const Text('Book files themselves are not in the backup, and neither is your TorBox key. Re-add books from Library afterwards.',
             style: TextStyle(color: C.muted, fontSize: 13)),
       ]);
+}
+
+// ---------- What went wrong ----------
+
+class ProblemsPage extends StatefulWidget {
+  const ProblemsPage({super.key});
+  @override
+  State<ProblemsPage> createState() => _ProblemsPageState();
+}
+
+class _ProblemsPageState extends State<ProblemsPage> {
+  @override
+  Widget build(BuildContext context) {
+    final l = Problems.all();
+    return _page('What went wrong', [
+      _head('Recent problems', 'Playback, downloads, chapters and splitting. Keys are blanked out, so you can copy this and send it.'),
+      if (l.isEmpty) const Text('Nothing has gone wrong lately.', style: TextStyle(color: C.muted)),
+      for (final x in l)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: SelectableText(x, style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.35)),
+        ),
+      if (l.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        PillButton('Copy all', primary: true, onTap: () async {
+          await Clipboard.setData(ClipboardData(text: l.join('\n')));
+          if (context.mounted) toast(context, 'Copied');
+        }),
+        const SizedBox(height: 8),
+        PillButton('Clear', onTap: () {
+          Problems.clear();
+          setState(() {});
+        }),
+      ],
+    ]);
+  }
 }
 
 // ---------- About ----------

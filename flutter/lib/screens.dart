@@ -274,10 +274,31 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     if (Store.library().any((x) => x.id == b.id)) {
       opts.add(('Edit name', Icons.edit, () => renameDialog(context, b.title, b.author, (t, a) => Store.addBook(Book(b.id, t, a)))));
       opts.add(('Remove from Library', Icons.delete_outline, () async {
-        if (await confirm(context, 'Remove “${b.title}”?', 'Your place in it will be forgotten.')) {
-          Store.removeBook(b.id);
-          refreshApp();
+        final saved = Offline.files(b.id).any((f) => f.isNotEmpty);
+        if (!saved) {
+          if (await confirm(context, 'Remove “${b.title}”?', 'Your place in it will be forgotten.')) {
+            Store.removeBook(b.id);
+            refreshApp();
+          }
+          return;
         }
+        // 0 = cancel, 1 = Library only (the saved audio stays on the phone), 2 = also delete the saved audio.
+        final pick = await showDialog<int>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Remove “${b.title}”?'),
+            content: const Text('Your place in it will be forgotten. This book is also saved on this phone for offline listening.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, 0), child: const Text('Cancel')),
+              TextButton(onPressed: () => Navigator.pop(ctx, 1), child: const Text('Keep the audio')),
+              TextButton(onPressed: () => Navigator.pop(ctx, 2), child: const Text('Delete the audio too')),
+            ],
+          ),
+        );
+        if (pick == null || pick == 0) return;
+        if (pick == 2) await Offline.remove(b.id);
+        Store.removeBook(b.id);
+        refreshApp();
       }));
     }
   }

@@ -188,6 +188,29 @@ class Store {
   /// Battery saver reading: instant page turns, the screen may sleep after 2 idle minutes (5 otherwise), Black theme.
   static bool get batterySaver => p.getBool('battery_saver') ?? false;
   static set batterySaver(bool v) => p.setBool('battery_saver', v);
+  /// Delete an audiobook's saved audio from the phone when it is finished.
+  static bool get autoClean => p.getBool('auto_clean_audio') ?? false;
+  static set autoClean(bool v) => p.setBool('auto_clean_audio', v);
+
+  /// Audiobook bookmarks: (chapter index, position in that chapter in ms).
+  static List<(int, int)> audioBookmarks(String id) {
+    final s = p.getString('abm_$id');
+    if (s == null) return [];
+    try {
+      return [for (final x in jsonDecode(s) as List) ((x[0] as num).toInt(), (x[1] as num).toInt())];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static void setAudioBookmarks(String id, List<(int, int)> l) {
+    if (l.isEmpty) {
+      p.remove('abm_$id');
+    } else {
+      p.setString('abm_$id', jsonEncode([for (final b in l) [b.$1, b.$2]]));
+    }
+  }
+
   static bool get keepAwake => p.getBool('keep_awake') ?? true;
   static set keepAwake(bool v) => p.setBool('keep_awake', v);
   static int get skipSeconds => p.getInt('skip_secs') ?? 30;
@@ -289,6 +312,33 @@ class Store {
 
 // ---------- reading stats (counted on this phone) ----------
 
+/// The last 100 things that went wrong (playback, downloads, chapters, splitting), newest first, shown in Settings.
+/// Keys and tokens are blanked out so a copied log can be shared safely.
+class Problems {
+  static const _k = 'problems_log';
+  static List<String> all() => Store.p.getStringList(_k) ?? [];
+
+  static String _clean(String s) => s
+      .replaceAllMapped(RegExp(r'(api_?key|apikey|token|key|auth)=[^&\s\x27")]+', caseSensitive: false), (m) => '${m.group(1)}=…')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  static void add(String area, String msg) {
+    try {
+      final m = _clean(msg);
+      final l = all();
+      final tail = '  [$area] $m';
+      if (l.isNotEmpty && l.first.endsWith(tail)) return; // the same thing again: keep one
+      final t = DateTime.now();
+      final hh = t.hour.toString().padLeft(2, '0'), mm = t.minute.toString().padLeft(2, '0');
+      l.insert(0, '${t.month}/${t.day} $hh:$mm$tail');
+      Store.p.setStringList(_k, l.take(100).toList());
+    } catch (_) {}
+  }
+
+  static void clear() => Store.p.remove(_k);
+}
+
 class Stats {
   static SharedPreferences get p => Store.p;
 
@@ -362,11 +412,15 @@ class Stats {
     }
   }
 
+  /// Called with the audiobook id the first time an audiobook is finished.
+  static void Function(String id)? onAudioFinished;
+
   static void finish(String key) {
     final d = _done();
     if (d.containsKey(key)) return;
     d[key] = DateTime.now().millisecondsSinceEpoch;
     p.setString('st_done', jsonEncode(d));
+    if (key.startsWith('a')) onAudioFinished?.call(key.substring(1));
   }
 
   static void unfinish(String key) {
@@ -383,12 +437,18 @@ class Stats {
     return d.map((e) => e.key).toList();
   }
 
-  static int get finished => _done().length;
-  static int get finishedEbooks => _done().keys.where((k) => k.startsWith('e')).length;
-  static int get finishedAudio => _done().keys.where((k) => k.startsWith('a')).length;
+  /// Finished books that still exist (a removed book no longer counts).
+  static Map<String, int> _doneNow() {
+    final alive = <String>{for (final e in Store.ebooks()) 'e${e.id}', for (final b in Store.library()) 'a${b.id}'};
+    return {for (final e in _done().entries) if (alive.contains(e.key)) e.key: e.value};
+  }
+
+  static int get finished => _doneNow().length;
+  static int get finishedEbooks => _doneNow().keys.where((k) => k.startsWith('e')).length;
+  static int get finishedAudio => _doneNow().keys.where((k) => k.startsWith('a')).length;
   static int get finishedThisYear {
     final start = DateTime(DateTime.now().year).millisecondsSinceEpoch;
-    return _done().values.where((t) => t >= start).length;
+    return _doneNow().values.where((t) => t >= start).length;
   }
 
   static bool _active(Map<String, int> d, DateTime day) => (d[_day(day)] ?? 0) >= 60;

@@ -54,6 +54,7 @@ class Mp4Chapters {
       s = Mp4Scan(const [], 0, "Couldn't read the file's header (${e.toString().split('\n').first}).", false);
     }
     if (diag != null) Store.p.setString('mp4note_$diag', s.note);
+    if (s.marks.length < 2) Problems.add('Chapters', s.note);
     if (!s.done) return const [];
     if (s.marks.length < 2 || s.totalMs <= 0) {
       Store.p.setString(k, '[]');

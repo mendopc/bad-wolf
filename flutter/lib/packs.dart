@@ -554,7 +554,9 @@ Future<void> addSmartPack(BuildContext context, String kind, int id, List<TbFile
           if (titles.isNotEmpty) got = await splitOmnibus(whole, titles);
         }
       }
-    } catch (_) {}
+    } catch (x) {
+      Problems.add('Split', "Couldn't open ${f.name}: $x");
+    }
     if (got != null && got.length >= 2) {
       firstWhole ??= whole;
       for (final b in got) {
@@ -562,7 +564,10 @@ Future<void> addSmartPack(BuildContext context, String kind, int id, List<TbFile
         parts.add(b);
       }
     } else {
-      if (whole != null) Store.removeEbook(whole); // not split: it stays a single file in the list
+      if (whole != null) {
+        Problems.add('Split', '${f.name} could not be split. ${tocSummary(whole)}');
+        Store.removeEbook(whole); // not split: it stays a single file in the list
+      }
       plain.add(f);
     }
   }
@@ -631,6 +636,7 @@ Future<void> addOmnibus(BuildContext context, String kind, int id, TbFile f) asy
   if (!context.mounted) return;
   Navigator.of(context, rootNavigator: true).pop();
   if (parts == null || parts.length < 2) {
+    if (whole != null) Problems.add('Split', '${whole.title} could not be split. ${tocSummary(whole)}');
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(

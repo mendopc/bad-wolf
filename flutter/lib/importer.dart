@@ -311,6 +311,24 @@ Future<List<Ebook>?> _writeParts(Ebook e, String path, String dir, List<(int, St
   return out;
 }
 
+/// A short description of an EPUB's contents list, for the problems log when a file can't be split.
+String tocSummary(Ebook e) {
+  try {
+    if (!e.url.startsWith('local:') || !e.url.endsWith('/book.html')) return 'not an EPUB the app can read';
+    final path = Store.path(e.url.substring(6));
+    final dir = path.substring(0, path.lastIndexOf('/'));
+    final (refs, total) = Chapters.read(dir);
+    final b = StringBuffer('Contents list: ${refs.length} entries found of $total. ');
+    for (final r in refs.take(40)) {
+      final l = r.label.length > 40 ? r.label.substring(0, 40) : r.label;
+      b.write('"$l" file ${r.section}${r.frag.isEmpty ? '' : ' #${r.frag}'}; ');
+    }
+    return b.toString();
+  } catch (x) {
+    return "couldn't read its contents list: $x";
+  }
+}
+
 /// One entry of a book's own table of contents.
 class ChapterRef {
   final String label;

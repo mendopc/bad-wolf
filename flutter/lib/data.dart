@@ -38,7 +38,12 @@ class Book {
 
   const Book(this.id, this.title, this.author);
 
-  String get cover => id.startsWith('tbx:') ? (Store.p.getString('acover_$id') ?? '') : 'https://archive.org/services/img/$id';
+  /// A cover picked or found for this book wins; otherwise LibriVox books use their Internet Archive picture.
+  String get cover {
+    final c = Store.p.getString('acover_$id');
+    if (c != null && c.isNotEmpty) return c;
+    return id.startsWith('tbx:') ? '' : 'https://archive.org/services/img/$id';
+  }
 
   Map<String, dynamic> toJson() => {'id': id, 'title': title, 'author': author};
 
@@ -1706,17 +1711,20 @@ class Covers {
   }
 
   /// Several cover choices for a book, for "Change cover". Apple first, then Open Library.
-  static Future<List<String>> options(String title, String author) async {
-    final t = Meta.clean(title).split(RegExp(r'[:;(\[]')).first.trim();
+  static Future<List<String>> options(String title, String author, {bool audio = false}) async {
+    final t = Meta.clean(stripAsin(title)).split(RegExp(r'[:;(\[]')).first.trim();
     final out = <String>[];
-    try {
-      final u = Uri.https('itunes.apple.com', '/search', {'term': '$t $author'.trim(), 'media': 'ebook', 'entity': 'ebook', 'limit': '12'});
-      final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 8)));
-      for (final x in ((j is Map ? j['results'] : null) ?? []) as List) {
-        final art = (x is Map ? (x['artworkUrl100'] ?? '') : '').toString();
-        if (art.isNotEmpty) out.add(art.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x600bb.'));
-      }
-    } catch (_) {}
+    // Audiobooks: Apple's square audiobook covers first, then the ebook covers.
+    for (final media in audio ? const ['audiobook', 'ebook'] : const ['ebook']) {
+      try {
+        final u = Uri.https('itunes.apple.com', '/search', {'term': '$t $author'.trim(), 'media': media, 'entity': media, 'limit': '12'});
+        final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 8)));
+        for (final x in ((j is Map ? j['results'] : null) ?? []) as List) {
+          final art = (x is Map ? (x['artworkUrl100'] ?? '') : '').toString();
+          if (art.isNotEmpty) out.add(art.replaceFirst(RegExp(r'/\d+x\d+bb\.'), media == 'audiobook' ? '/600x600bb.' : '/400x600bb.'));
+        }
+      } catch (_) {}
+    }
     try {
       final u = Uri.https('openlibrary.org', '/search.json', {'title': t, if (author.isNotEmpty) 'author': author, 'limit': '8', 'fields': 'cover_i'});
       final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 6)));

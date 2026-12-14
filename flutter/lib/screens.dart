@@ -252,7 +252,15 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     }
   } else if (b != null) {
     final pr = Store.audioProgress(b.id);
+    final inLibrary = Store.library().any((x) => x.id == b.id);
+    // Listening first, then the book's status, then its details, then what you can change, then removing it.
     opts.add((pr != null ? 'Resume' : 'Play', Icons.play_arrow, () => openItem(context, i)));
+    if (pr != null) {
+      opts.add(('Start from the beginning', Icons.restart_alt, () {
+        Store.clearAudioProgress(b.id);
+        refreshApp();
+      }));
+    }
     if (Stats.isFinished('a${b.id}')) {
       opts.add(('Mark as unlistened', Icons.remove_done, () {
         Stats.unfinish('a${b.id}');
@@ -265,13 +273,9 @@ Future<void> bookMenu(BuildContext context, Item i) async {
         refreshApp();
       }));
     }
-    if (pr != null) {
-      opts.add(('Start from the beginning', Icons.restart_alt, () {
-        Store.clearAudioProgress(b.id);
-        refreshApp();
-      }));
-    }
-    if (Store.library().any((x) => x.id == b.id)) {
+    opts.add(('Book details', Icons.info_outline, () => openItem(context, i)));
+    if (inLibrary) {
+      opts.add(('Change cover', Icons.image_outlined, () => changeAudioCover(context, b)));
       opts.add(('Edit name', Icons.edit, () => renameDialog(context, b.title, b.author, (t, a) => Store.addBook(Book(b.id, t, a)))));
       opts.add(('Remove from Library', Icons.delete_outline, () async {
         final saved = Offline.files(b.id).any((f) => f.isNotEmpty);
@@ -888,15 +892,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
 // ---------- pick a different cover ----------
 
-Future<void> changeCover(BuildContext context, Ebook e) async {
+/// Finds cover choices and lets the person pick one; null if none found or nothing picked.
+Future<String?> _pickCover(BuildContext context, String title, String author, {bool audio = false}) async {
   toast(context, 'Finding covers…');
-  final options = await Covers.options(e.title, e.author);
-  if (!context.mounted) return;
+  final options = await Covers.options(title, author, audio: audio);
+  if (!context.mounted) return null;
   if (options.isEmpty) {
     toast(context, 'No other covers found for this book');
-    return;
+    return null;
   }
-  final pick = await showModalBottomSheet<String>(
+  return showModalBottomSheet<String>(
     context: context,
     backgroundColor: C.panel,
     isScrollControlled: true,
@@ -924,9 +929,21 @@ Future<void> changeCover(BuildContext context, Ebook e) async {
       ),
     ),
   );
+}
+
+Future<void> changeCover(BuildContext context, Ebook e) async {
+  final pick = await _pickCover(context, e.title, e.author);
   if (pick == null) return;
   final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
   Store.updateEbook(cur.copyWith(cover: pick));
+  refreshApp();
+  if (context.mounted) toast(context, 'Cover changed');
+}
+
+Future<void> changeAudioCover(BuildContext context, Book b) async {
+  final pick = await _pickCover(context, b.title, b.author, audio: true);
+  if (pick == null) return;
+  Store.p.setString('acover_${b.id}', pick);
   refreshApp();
   if (context.mounted) toast(context, 'Cover changed');
 }

@@ -343,7 +343,7 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: best ? C.accent : C.stroke)),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId),
+        onTap: () => showSourceSheet(context, r, title, author, cover, audioPage),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           child: Row(children: [
@@ -368,10 +368,100 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),
             ),
-            Icon(s.toTorBox || s.usenet ? Icons.cloud_download_outlined : Icons.chevron_right, color: best ? C.accent : C.muted),
+            s.toTorBox || s.usenet
+                ? IconButton(
+                    tooltip: kind.$2.contains('Pack') ? 'Choose books' : 'Download now',
+                    icon: Icon(Icons.cloud_download_outlined, color: best ? C.accent : C.muted),
+                    // One book: straight to the download. A series pack opens the details box first, so you pick the books.
+                    onPressed: () => kind.$2.contains('Pack')
+                        ? showSourceSheet(context, r, title, author, cover, audioPage)
+                        : useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId),
+                  )
+                : Icon(Icons.chevron_right, color: best ? C.accent : C.muted),
           ]),
         ),
       ),
+    ),
+  );
+}
+
+/// The box that opens when a copy is tapped: the full name and every detail, so you can tell if it's the right file
+/// before anything downloads.
+Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage) {
+  final s = r.src;
+  final kind = _kindOf(s, audioPage);
+  final isPack = kind.$2.contains('Pack');
+  final (label, color) = _badge(r);
+  final fmt = kind.$2.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '');
+  final where = s.usenet ? 'Usenet' : (s.toTorBox ? 'Torrent' : s.kind == 'html' ? 'Web page' : 'Direct file');
+
+  Widget row(String k, String v) => v.isEmpty
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 92, child: Text(k, style: const TextStyle(color: C.muted, fontSize: 13))),
+            Expanded(child: Text(v, style: const TextStyle(color: Colors.white, fontSize: 13))),
+          ]),
+        );
+
+  final full = s.name.trim();
+  final detail = s.detail.trim();
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: C.card,
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+    builder: (c) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.62,
+      minChildSize: 0.4,
+      maxChildSize: 0.92,
+      builder: (c, scroll) => ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(18, 14, 18, 24), children: [
+        Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: C.stroke, borderRadius: BorderRadius.circular(2)))),
+        const SizedBox(height: 14),
+        Row(children: [
+          Flexible(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 15))),
+          const SizedBox(width: 10),
+          _formatTag(kind.$1, kind.$2),
+          if (isPack) _packBadge(),
+        ]),
+        const SizedBox(height: 10),
+        const Text('File name', style: TextStyle(color: C.muted, fontSize: 12)),
+        const SizedBox(height: 2),
+        SelectableText(full.isNotEmpty ? full : detail, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, height: 1.3)),
+        if (detail.isNotEmpty && detail != full) ...[
+          const SizedBox(height: 10),
+          const Text('Details', style: TextStyle(color: C.muted, fontSize: 12)),
+          const SizedBox(height: 2),
+          SelectableText(detail, style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.35)),
+        ],
+        const SizedBox(height: 10),
+        const Divider(color: C.stroke),
+        row('Type', kind.$1 ? 'Audiobook' : 'Ebook'),
+        row('Format', fmt.isNotEmpty ? fmt : (s.format.isNotEmpty ? s.format.toUpperCase() : '')),
+        row('Size', (s.size ?? 0) > 0 ? sizeLabel(s.size!) : ''),
+        row(s.usenet ? 'Grabs' : 'Seeders', s.seeders == null ? '' : '${s.seeders}'),
+        row('Comes from', where),
+        row('Addon', s.addon.name),
+        row('Looking for', author.isEmpty ? title : '$title  ·  $author'),
+        const SizedBox(height: 10),
+        Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 13)),
+        if (isPack)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+                "This is a series pack. As soon as TorBox has its files, you'll get a list of the books inside and pick which ones to keep.",
+                style: TextStyle(color: Color(0xFFE8A33D), fontSize: 13, height: 1.35)),
+          ),
+        const SizedBox(height: 16),
+        PillButton(isPack ? 'Choose books' : 'Download', primary: true, onTap: () {
+          Navigator.pop(c);
+          useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId);
+        }),
+        const SizedBox(height: 6),
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel', style: TextStyle(color: C.muted))),
+      ]),
     ),
   );
 }

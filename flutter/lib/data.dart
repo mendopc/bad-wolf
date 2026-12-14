@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'mp4chapters.dart';
+
 // ---------- models ----------
 
 class Ebook {
@@ -46,8 +48,18 @@ class Book {
 class Chapter {
   final String title;
   final String url;
-  const Chapter(this.title, this.url);
+  // For one long file split by its chapter markers: where this chapter starts and ends inside the file.
+  final int? startMs;
+  final int? endMs;
+  const Chapter(this.title, this.url, {this.startMs, this.endMs});
 }
+
+/// Takes the Audible code ("[B0DM67WR2V]") and similar tags off a title or a chapter name.
+String stripAsin(String s) => s
+    .replaceAll(RegExp(r'[\[\(\{]\s*B0[0-9A-Z]{8}\s*[\]\)\}]'), ' ')
+    .replaceAll(RegExp(r'\bB0[0-9A-Z]{8}\b'), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .replaceAll(RegExp(r'^[\s\-.,;]+|[\s\-.,;]+$'), '');
 
 class Progress {
   final int chapter;
@@ -1558,7 +1570,7 @@ class AppleBooks {
     final last = Meta.words(author);
     final l = await _search({'term': author, 'attribute': 'authorTerm', 'limit': '40'});
     // Keep this author's books, not everyone who shares a first name.
-    return l.where((e) => Meta.words(e.author).any(last.contains)).toList();
+    return l.where((e) => Meta.words(e.author).any(last.contains) && englishEdition(e)).toList();
   }
 
   /// Apple Books top charts: paid (what's selling now) or free, optionally for one genre.
@@ -1801,7 +1813,7 @@ class TorBox {
         .map((d) => TbDownload(
               d['_kind'] as String,
               (d['id'] ?? 0) as int,
-              Meta.decode((d['name'] ?? '') as String),
+              stripAsin(Meta.decode((d['name'] ?? '') as String)),
               ((d['progress'] ?? 0) as num).toDouble(),
               ((d['size'] ?? 0) as num).toInt(),
               (d['download_state'] ?? '') as String,
@@ -1823,7 +1835,7 @@ class TorBox {
         final short = (f['short_name'] ?? '') as String;
         final name = short.isNotEmpty ? short : full.split('/').last;
         if (isAudio(name) || RegExp(r'\.(epub|pdf|mobi|azw3?|prc)$', caseSensitive: false).hasMatch(name)) {
-          out.add(TbFile(d['_kind'] as String, d['id'] as int, Meta.decode((d['name'] ?? '') as String), f['id'] as int, name));
+          out.add(TbFile(d['_kind'] as String, d['id'] as int, stripAsin(Meta.decode((d['name'] ?? '') as String)), f['id'] as int, name));
         }
       }
     }
@@ -1866,7 +1878,12 @@ class TorBox {
     }
     fs.sort((a, b) => naturalCompare(a.name, b.name));
     if (fs.isEmpty) throw Exception('No audio files in this TorBox download');
-    return fs.map((f) => Chapter(f.name.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), ''), fileUrl(key, kind, downloadId, f.fileId))).toList();
+    if (fs.length == 1 && RegExp(r'\.(m4b|m4a|mp4)$', caseSensitive: false).hasMatch(fs.first.name)) {
+      final url = fileUrl(key, kind, downloadId, fs.first.fileId);
+      final marks = await Mp4Chapters.cached('$kind:$downloadId:${fs.first.fileId}', url);
+      if (marks.length >= 2) return marks;
+    }
+    return fs.map((f) => Chapter(stripAsin(f.name.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), '')), fileUrl(key, kind, downloadId, f.fileId))).toList();
   }
 
   /// Returns the TorBox torrent id when TorBox gives one.
@@ -2034,6 +2051,21 @@ bool looksEnglish(String s) {
   final hits = w.where(common.contains).length;
   final odd = s.runes.where((r) => r > 127 && r != 0x2019 && r != 0x201C && r != 0x201D && r != 0x2014 && r != 0x2013 && r != 0x2026).length;
   return hits / w.length >= 0.16 && odd / s.length < 0.03;
+}
+
+/// True when a catalog entry reads as English: its title isn't mostly accented or Spanish/French/German/Italian/
+/// Portuguese function words, and its description (when Apple gives one) is English.
+bool englishEdition(Ebook e) {
+  final t = e.title;
+  final letters = t.runes.where((r) => r > 127).length;
+  if (t.isNotEmpty && letters / t.length > 0.06) return false;
+  final w = RegExp(r"[A-Za-z']+").allMatches(t.toLowerCase()).map((m) => m.group(0)!).toList();
+  const foreign = {'el', 'los', 'las', 'del', 'una', 'un', 'y', 'le', 'les', 'des', 'une', 'et', 'der', 'die', 'das', 'und', 'ein', 'il', 'della', 'dei', 'gli', 'uma', 'os', 'dos', 'nas', 'em', 'um', 'por', 'para', 'con', 'sin', 'ou'};
+  const en = {'the', 'of', 'and', 'a', 'to', 'in', 'for', 'on', 'with', 'is', 'my', 'your', 'you', 'we', 'i', 'at'};
+  if (w.length >= 3 && w.where(foreign.contains).length >= 2 && !w.any(en.contains)) return false;
+  final d = AppleBooks.about[e.url];
+  if (d != null && d.length >= 80 && !looksEnglish(d)) return false;
+  return true;
 }
 
 /// A description for a book: English, and about this book. Apple's first, then Open Library, then Google Books.

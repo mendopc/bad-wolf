@@ -382,7 +382,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     return [
       for (final n in names) ...[
-        sectionTitle(n),
+        _seriesHeader(context, n, n),
         for (final e in groups[n]!..sort(order)) listEntry(context, Item.e(e), _ebookLabel(e)),
       ],
       if (groups[''] != null) ...[
@@ -390,6 +390,92 @@ class _LibraryScreenState extends State<LibraryScreen> {
         for (final e in _sorted(groups['']!)) listEntry(context, Item.e(e), _ebookLabel(e)),
       ],
     ];
+  }
+
+  // ---- a series: long-press its heading for Match covers and Delete whole series ----
+
+  /// Every ebook and audiobook in the library that belongs to this series (same name, any capitalisation).
+  (List<Ebook>, List<Book>) _seriesMembers(String name) {
+    final key = name.toLowerCase();
+    final ebooks = [
+      for (final e in Store.ebooks())
+        if ((Store.ownSeries(e.id)?.$1 ?? Store.seriesOf(e.title, e.author) ?? '').toLowerCase() == key) e,
+    ];
+    final audio = [
+      for (final b in Store.library())
+        if ((Store.seriesOf(b.title, b.author) ?? '').toLowerCase() == key) b,
+    ];
+    return (ebooks, audio);
+  }
+
+  Widget _seriesHeader(BuildContext context, String title, String series) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: () => _seriesMenu(context, series),
+        child: Row(children: [
+          Expanded(child: sectionTitle(title)),
+          IconButton(icon: const Icon(Icons.more_horiz, color: C.muted), onPressed: () => _seriesMenu(context, series)),
+        ]),
+      );
+
+  Future<void> _seriesMenu(BuildContext context, String series) async {
+    final (ebooks, audio) = _seriesMembers(series);
+    final n = ebooks.length + audio.length;
+    final pick = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: C.panel,
+      builder: (ctx) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('$series  ·  $n ${n == 1 ? 'book' : 'books'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.collections_bookmark_outlined, color: C.muted),
+            title: const Text('Match covers', style: TextStyle(color: Colors.white)),
+            subtitle: const Text('Give every book in the series the same style of cover', style: TextStyle(color: C.muted)),
+            onTap: () => Navigator.pop(ctx, 0),
+          ),
+          if (hasOriginalCovers(ebooks, audio))
+            ListTile(
+              leading: const Icon(Icons.undo, color: C.muted),
+              title: const Text('Put the original covers back', style: TextStyle(color: Colors.white)),
+              onTap: () => Navigator.pop(ctx, 1),
+            ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: C.red),
+            title: const Text('Delete whole series', style: TextStyle(color: C.red)),
+            onTap: () => Navigator.pop(ctx, 2),
+          ),
+        ]),
+      ),
+    );
+    if (pick == null || !context.mounted) return;
+    if (pick == 0) return matchSeriesCovers(context, series, ebooks, audio);
+    if (pick == 1) {
+      resetSeriesCovers(ebooks, audio);
+      if (context.mounted) toast(context, 'Original covers are back');
+      return;
+    }
+    final parts = [
+      if (ebooks.isNotEmpty) '${ebooks.length} ${ebooks.length == 1 ? 'ebook' : 'ebooks'}',
+      if (audio.isNotEmpty) '${audio.length} ${audio.length == 1 ? 'audiobook' : 'audiobooks'}',
+    ];
+    final ok = await confirm(context, 'Delete the whole “$series” series?',
+        'This removes ${parts.join(' and ')}, their files on this phone, and your place in each. You can\'t undo this.');
+    if (!ok) return;
+    for (final e in ebooks) {
+      Store.removeEbook(e);
+      Store.p.remove('ownser_${e.id}');
+      Store.p.remove('origcover_e${e.id}');
+    }
+    for (final b in audio) {
+      await Offline.remove(b.id);
+      Store.removeBook(b.id);
+      Store.p.remove('acover_${b.id}');
+      Store.p.remove('origcover_a${b.id}');
+    }
+    refreshApp();
+    if (context.mounted) toast(context, 'Deleted $series');
   }
 
   bool _fillingAudio = false;
@@ -410,7 +496,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     return [
       for (final n in names) ...[
-        sectionTitle('$n  ·  audiobooks'),
+        _seriesHeader(context, '$n  ·  audiobooks', n),
         for (final b in groups[n]!..sort(order)) listEntry(context, Item.a(b), _audioLabel(b)),
       ],
       if (groups[''] != null) ...[
@@ -424,11 +510,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final ebooks = Store.ebooks();
     // Audiobooks from TorBox come without a cover or author: find them once in the background.
-    if (!_fillingAudio && Store.library().any((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox'))) {
+    if (!_fillingAudio && Store.library().any((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox' || stripAsin(b.title) != b.title))) {
       _fillingAudio = true;
       () async {
         var changed = false;
-        for (final b in Store.library().where((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox')).take(8)) {
+        for (final b in Store.library().where((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox' || stripAsin(b.title) != b.title)).take(8)) {
           try {
             if (await fillAudiobook(b)) changed = true;
           } catch (_) {}
@@ -1643,12 +1729,22 @@ class _AudioDetailState extends State<AudioDetail> {
   SourceFeed? addonSources;
   List<AudioGroup>? packGroups; // set when this download holds several audiobooks
 
-  Book get b => widget.book;
+  // The library's copy has the cleaned title and author once they're found.
+  Book get b => Store.library().firstWhere((x) => x.id == widget.book.id, orElse: () => widget.book);
 
   @override
   void initState() {
     super.initState();
     chapters = _load();
+    if (b.id.startsWith('tbx:')) {
+      // No cover, author or clean title yet (TorBox sends none): look them up and show them as soon as they arrive.
+      fillAudiobook(b).then((changed) {
+        if (changed) {
+          refreshApp();
+          if (mounted) setState(() {});
+        }
+      }).catchError((_) {});
+    }
     if (!b.id.startsWith('tbx:') && !b.id.startsWith('addon:') && Addons.enabled().any((a) => a.sources)) {
       addonSources = SourceFeed(Addons.sourceJobs('audiobook', (_) => 'lv:${b.id}', b.title, b.author), audio: true);
     }

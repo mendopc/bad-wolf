@@ -541,9 +541,14 @@ final Set<String> deadRows = {};
 List<RowSpec> homeRows() {
   final rows = <RowSpec>[const RowSpec('Continue reading', 'c:'), const RowSpec('Recently added', 'r:')];
   if (Store.apiKey.isNotEmpty) rows.add(const RowSpec('TorBox downloads', 'd:'));
-  final authors = recentItems().map((i) => i.author).where((a) => a.isNotEmpty).toSet().take(2);
+  // Seeds are real authors only: books from TorBox carry the placeholder "In your TorBox" until their real author is found.
+  final authors = recentItems()
+      .map((i) => i.author.trim())
+      .where((a) => a.isNotEmpty && a != 'In your TorBox' && a.toLowerCase() != 'unknown')
+      .toSet()
+      .take(2);
   for (final a in authors) {
-    rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await appleFirst(() => AppleBooks.byAuthor(a), () => OL.byAuthor(a))).map(Item.e).toList()));
+    rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await appleFirst(() => AppleBooks.byAuthor(a), () => OL.byAuthor(a))).where(englishEdition).map(Item.e).toList()));
   }
   // Rows from addons you installed, in the order they are listed in Settings, Addons.
   for (final a in Addons.enabled()) {
@@ -552,8 +557,8 @@ List<RowSpec> homeRows() {
     }
   }
   // Charts and genres come from Apple Books (fast, reliable); Open Library is only a backup.
-  rows.add(RowSpec('Trending today', 'o:trending', () async => (await appleFirst(() => AppleBooks.chart(), () => OL.trending('daily'))).map(Item.e).toList()));
-  rows.add(RowSpec('Top free books', 'o:monthly', () async => (await appleFirst(() => AppleBooks.chart(free: true), () => OL.trending('monthly'))).map(Item.e).toList()));
+  rows.add(RowSpec('Trending today', 'o:trending', () async => (await appleFirst(() => AppleBooks.chart(), () => OL.trending('daily'))).where(englishEdition).map(Item.e).toList()));
+  rows.add(RowSpec('Top free books', 'o:monthly', () async => (await appleFirst(() => AppleBooks.chart(free: true), () => OL.trending('monthly'))).where(englishEdition).map(Item.e).toList()));
   const genres = [
     ('Fantasy', 10044, 'fantasy'),
     ('Science fiction', 10063, 'science_fiction'),
@@ -568,7 +573,7 @@ List<RowSpec> homeRows() {
     ('History', 9015, 'history'),
   ];
   for (final g in genres) {
-    rows.add(RowSpec(g.$1, 'o:subject:${g.$3}', () async => (await appleFirst(() => AppleBooks.chart(genre: g.$2), () => OL.subject(g.$3))).map(Item.e).toList()));
+    rows.add(RowSpec(g.$1, 'o:subject:${g.$3}', () async => (await appleFirst(() => AppleBooks.chart(genre: g.$2), () => OL.subject(g.$3))).where(englishEdition).map(Item.e).toList()));
   }
   rows.add(RowSpec('Free audiobooks (LibriVox)', 'a:', () async => (await IA.search('')).map(Item.a).toList()));
   rows.add(RowSpec('Mystery audiobooks', 'a:subject:mystery', () async => (await IA.search('', subject: 'mystery')).map(Item.a).toList()));

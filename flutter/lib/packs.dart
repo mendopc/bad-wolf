@@ -153,6 +153,76 @@ Future<List<TbFile>?> pickPackBooks(BuildContext context, List<PackBook> items, 
   );
 }
 
+/// Gives every book of a series one consistent cover style: the most-rated English edition of each book from Apple.
+/// A book with no match keeps the cover it has. The covers it had are kept so they can be put back.
+Future<void> matchSeriesCovers(BuildContext context, String series, List<Ebook> ebooks, List<Book> audio) async {
+  toast(context, 'Matching covers…');
+  final skipped = <String>[];
+  var done = 0;
+  for (final e in ebooks) {
+    final c = await _editionCover(e.title, e.author);
+    if (c.isEmpty) {
+      skipped.add(e.title);
+      continue;
+    }
+    final k = 'origcover_e${e.id}';
+    if (!Store.p.containsKey(k)) Store.p.setString(k, e.cover);
+    final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
+    Store.updateEbook(cur.copyWith(cover: c));
+    done++;
+  }
+  for (final b in audio) {
+    final c = await _editionCover(stripAsin(b.title), b.author);
+    if (c.isEmpty) {
+      skipped.add(b.title);
+      continue;
+    }
+    final k = 'origcover_a${b.id}';
+    if (!Store.p.containsKey(k)) Store.p.setString(k, Store.p.getString('acover_${b.id}') ?? '');
+    Store.p.setString('acover_${b.id}', c);
+    done++;
+  }
+  refreshApp();
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('$series covers'),
+      content: Text(done == 0
+          ? "Couldn't find matching covers. Every book kept its own."
+          : 'Matched $done ${done == 1 ? 'cover' : 'covers'}.${skipped.isEmpty ? '' : '\n\nKept the current cover for: ${skipped.join(', ')}.'}'),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+    ),
+  );
+}
+
+/// Puts back the covers a series had before "Match covers".
+bool hasOriginalCovers(List<Ebook> ebooks, List<Book> audio) =>
+    ebooks.any((e) => Store.p.containsKey('origcover_e${e.id}')) || audio.any((b) => Store.p.containsKey('origcover_a${b.id}'));
+
+void resetSeriesCovers(List<Ebook> ebooks, List<Book> audio) {
+  for (final e in ebooks) {
+    final k = 'origcover_e${e.id}';
+    final o = Store.p.getString(k);
+    if (o == null) continue;
+    final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
+    Store.updateEbook(cur.copyWith(cover: o));
+    Store.p.remove(k);
+  }
+  for (final b in audio) {
+    final k = 'origcover_a${b.id}';
+    final o = Store.p.getString(k);
+    if (o == null) continue;
+    if (o.isEmpty) {
+      Store.p.remove('acover_${b.id}');
+    } else {
+      Store.p.setString('acover_${b.id}', o);
+    }
+    Store.p.remove(k);
+  }
+  refreshApp();
+}
+
 /// One cover per book from Apple's most-rated English edition of it (same author, same title, not a study guide),
 /// so every book of a pack gets the same style. '' if nothing fits.
 Future<String> _editionCover(String title, String author) async {
@@ -177,13 +247,15 @@ Future<String> _editionCover(String title, String author) async {
 Future<bool> fillAudiobook(Book b) async {
   if (!b.id.startsWith('tbx:')) return false;
   final noAuthor = b.author.isEmpty || b.author == 'In your TorBox';
-  if (b.cover.isNotEmpty && !noAuthor) return false;
+  final dirty = stripAsin(b.title) != b.title;
+  if (b.cover.isNotEmpty && !noAuthor && !dirty) return false;
   final tk = 'atried_${b.id}';
   final when = Store.p.getInt(tk);
   if (when != null && DateTime.now().millisecondsSinceEpoch - when < 24 * 3600 * 1000) return false;
-  final t = Meta.clean(b.title).split(RegExp(r'[:;(\[]')).first.trim();
+  final t = Meta.clean(stripAsin(b.title)).split(RegExp(r'[:;(\[]')).first.trim();
   if (t.isEmpty) return false;
   Ebook? best;
+  var failed = false;
   try {
     final want = Meta.words(t);
     var score = 0.0;
@@ -198,16 +270,20 @@ Future<bool> fillAudiobook(Book b) async {
         score = sc;
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    failed = true;
+  }
   if (best == null) {
-    Store.p.setInt(tk, DateTime.now().millisecondsSinceEpoch);
-    return false;
+    // Only a real "no match" is remembered; a network hiccup is tried again next time.
+    if (!failed) Store.p.setInt(tk, DateTime.now().millisecondsSinceEpoch);
+    if (dirty && Store.library().any((x) => x.id == b.id)) Store.addBook(Book(b.id, stripAsin(b.title), b.author));
+    return dirty;
   }
   final hit = best;
   if (hit.cover.isNotEmpty) Store.p.setString('acover_${b.id}', hit.cover.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x400bb.'));
   final author = noAuthor ? hit.author : b.author;
-  final nb = Book(b.id, b.title, author);
-  Store.addBook(nb);
+  final nb = Book(b.id, stripAsin(b.title), author);
+  if (Store.library().any((x) => x.id == b.id)) Store.addBook(nb);
   // Series: look the real title up, then file this audiobook under it and give it the same place in the order.
   try {
     final info = await Series.of(editionless(hit.title), author, background: true).timeout(const Duration(seconds: 60));

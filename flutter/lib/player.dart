@@ -16,6 +16,8 @@ import 'ui.dart';
 class Audio {
   static final player = AudioPlayer();
   static final current = ValueNotifier<Book?>(null);
+  /// Why the last play attempt failed (shown on the player screen), or null.
+  static final error = ValueNotifier<String?>(null);
   static List<Chapter> chapters = [];
   static Timer? _saver;
   static Timer? sleepTimer;
@@ -31,6 +33,19 @@ class Audio {
     player.playerStateStream.listen((s) {
       if (!s.playing) save();
     });
+    player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
+      error.value = _why(e);
+    });
+  }
+
+  static String _why(Object e) {
+    final t = e.toString();
+    if (t.contains('403') || t.contains('401')) return "TorBox refused the audio link (HTTP 403). Check your TorBox key in Settings.";
+    if (t.contains('404')) return 'TorBox has no audio at this link any more (HTTP 404). The download may have been removed from your TorBox.';
+    if (t.contains('Source error') || t.contains('Unable to') || t.contains('Failed to') || t.contains('format') || t.contains('Format')) {
+      return "This audio file couldn't be opened. It may be damaged or not audio.";
+    }
+    return "Couldn't play this audio: ${t.replaceFirst('Exception: ', '').split('\n').first}";
   }
 
   static void save() {
@@ -46,26 +61,55 @@ class Audio {
 
   static Future<void> play(Book b, List<Chapter> chs, int index, int positionMs) async {
     save();
+    error.value = null;
     current.value = b;
     chapters = chs;
     Store.addBook(b);
     Store.setChapterCount(b.id, chs.length);
     // Downloaded chapters play from the phone; the rest stream. Each one carries the book's name and cover
     // for the lock screen, notification, headphones and car controls.
-    final local = Offline.files(b.id);
-    final art = b.cover.startsWith('http') ? Uri.tryParse(b.cover) : null;
-    final sources = <AudioSource>[];
-    for (var i = 0; i < chs.length; i++) {
-      final f = i < local.length && local[i].isNotEmpty ? File(Store.path(local[i])) : null;
-      final uri = f != null && f.existsSync() ? Uri.file(f.path) : Uri.parse(chs[i].url);
-      sources.add(AudioSource.uri(uri,
-          tag: MediaItem(id: '${b.id}#$i', title: chs.length > 1 ? chs[i].title : b.title, album: b.title, artist: b.author, artUri: art)));
+    Future<List<AudioSource>> build(bool useLocal) async {
+      final local = useLocal ? await Offline.verified(b.id) : const <String>[];
+      final art = b.cover.startsWith('http') ? Uri.tryParse(b.cover) : null;
+      final out = <AudioSource>[];
+      for (var i = 0; i < chs.length; i++) {
+        final f = i < local.length && local[i].isNotEmpty ? File(Store.path(local[i])) : null;
+        final uri = f != null && f.existsSync() ? Uri.file(f.path) : Uri.parse(chs[i].url);
+        final tag = MediaItem(id: '${b.id}#$i', title: chs.length > 1 ? chs[i].title : b.title, album: b.title, artist: b.author, artUri: art);
+        final c = chs[i];
+        if (c.startMs != null && c.endMs != null) {
+          out.add(ClippingAudioSource(
+              child: AudioSource.uri(uri),
+              start: Duration(milliseconds: c.startMs!),
+              end: Duration(milliseconds: c.endMs!),
+              tag: tag));
+        } else {
+          out.add(AudioSource.uri(uri, tag: tag));
+        }
+      }
+      return out;
     }
-    await player.setAudioSource(
-      ConcatenatingAudioSource(children: sources),
-      initialIndex: index.clamp(0, chs.length - 1).toInt(),
-      initialPosition: Duration(milliseconds: positionMs),
-    );
+
+    Future<void> load(bool useLocal) async {
+      await player.setAudioSource(
+        ConcatenatingAudioSource(children: await build(useLocal)),
+        initialIndex: index.clamp(0, chs.length - 1).toInt(),
+        initialPosition: Duration(milliseconds: positionMs),
+      );
+    }
+
+    try {
+      await load(true);
+    } catch (e) {
+      // The saved copy may be damaged: stream it instead, and say so if that fails too.
+      try {
+        await load(false);
+        await Offline.remove(b.id);
+      } catch (e2) {
+        error.value = _why(e2);
+        return;
+      }
+    }
     await player.setSpeed(Store.speed);
     if (Store.sleepDefault > 0 && sleepAt == null) setSleep(Store.sleepDefault);
     player.play();
@@ -90,6 +134,8 @@ class Audio {
 class Offline {
   /// Books being downloaded right now: book id -> (chapters done, chapters in all).
   static final progress = ValueNotifier<Map<String, (int, int)>>({});
+  /// Bytes of the file being fetched right now: book id -> (received, expected; 0 when the server didn't say).
+  static final bytes = ValueNotifier<Map<String, (int, int)>>({});
   static final Set<String> _stop = {};
 
   static String _key(String id) => 'off_$id';
@@ -109,28 +155,93 @@ class Offline {
 
   static bool busy(String id) => progress.value.containsKey(id);
 
-  static String _ext(String url, String? type) {
-    final m = RegExp(r'\.(mp3|m4b|m4a|aac|ogg|opus|flac|wav)(\?|$)', caseSensitive: false).firstMatch(Uri.parse(url).path);
-    if (m != null) return m.group(1)!.toLowerCase();
-    final t = (type ?? '').toLowerCase();
-    if (t.contains('mp4') || t.contains('m4a') || t.contains('m4b')) return 'm4b';
-    if (t.contains('ogg')) return 'ogg';
-    if (t.contains('flac')) return 'flac';
-    return 'mp3';
+  /// What kind of audio a file really is, by its first bytes: 'm4b', 'm4a', 'mp3', 'aac', 'ogg', 'flac', 'wav',
+  /// '?' for binary it doesn't recognise, or null when it's empty, too small, or text (an error page, say).
+  static String? sniff(File f) {
+    RandomAccessFile? r;
+    try {
+      if (!f.existsSync()) return null;
+      r = f.openSync();
+      if (r.lengthSync() < 2048) return null;
+      final h = r.readSync(12);
+      if (h.length < 12) return null;
+      String t(int a, int b) => String.fromCharCodes(h.sublist(a, b));
+      if (t(4, 8) == 'ftyp') return t(8, 12).toUpperCase().startsWith('M4B') ? 'm4b' : 'm4a';
+      if (t(0, 3) == 'ID3') return 'mp3';
+      if (t(0, 4) == 'OggS') return 'ogg';
+      if (t(0, 4) == 'fLaC') return 'flac';
+      if (t(0, 4) == 'RIFF') return 'wav';
+      if (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0) return (h[1] & 0xF6) == 0xF0 ? 'aac' : 'mp3';
+      // Text (an error page, a JSON message) is not audio. Any other binary is left alone, with its ending as it is.
+      final text = h.every((x) => x == 9 || x == 10 || x == 13 || (x >= 32 && x < 127));
+      return text || h[0] == 0x3C || h[0] == 0x7B ? null : '?';
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        r?.closeSync();
+      } catch (_) {}
+    }
+  }
+
+  /// The saved files, checked: a file that isn't audio is forgotten, and one saved under the wrong ending
+  /// (an .m4b saved as .mp3 plays as nothing on iPhone) is renamed to the right one.
+  static Future<List<String>> verified(String id) async {
+    final saved = List<String>.from(files(id));
+    var changed = false;
+    final fixed = <String, String>{};
+    for (var i = 0; i < saved.length; i++) {
+      final rel = saved[i];
+      if (rel.isEmpty) continue;
+      if (fixed.containsKey(rel)) {
+        saved[i] = fixed[rel]!;
+        continue;
+      }
+      final f = File(Store.path(rel));
+      final kind = sniff(f);
+      if (kind == null) {
+        try {
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+        fixed[rel] = '';
+        saved[i] = '';
+        changed = true;
+        continue;
+      }
+      final dot = rel.lastIndexOf('.');
+      if (kind != '?' && (dot < 0 || rel.substring(dot + 1).toLowerCase() != kind)) {
+        final nr = '${dot < 0 ? rel : rel.substring(0, dot)}.$kind';
+        try {
+          await f.rename(Store.path(nr));
+          fixed[rel] = nr;
+          saved[i] = nr;
+          changed = true;
+        } catch (_) {}
+      } else {
+        fixed[rel] = rel;
+      }
+    }
+    if (changed) {
+      Store.p.setString(_key(id), jsonEncode(saved));
+      refreshApp();
+    }
+    return saved;
   }
 
   /// Saves every chapter to the phone, one after another. Already-saved chapters are skipped, so it can resume.
+  /// Chapters that are slices of one long file share a single download.
   static Future<void> download(Book b, List<Chapter> chs) async {
     if (busy(b.id) || chs.isEmpty) return;
     _stop.remove(b.id);
     Store.setChapterCount(b.id, chs.length);
-    final saved = List<String>.from(files(b.id));
+    final saved = List<String>.from(await verified(b.id));
     while (saved.length < chs.length) {
       saved.add('');
     }
     void show(int done) => progress.value = {...progress.value, b.id: (done, chs.length)};
     var done = saved.where((x) => x.isNotEmpty).length;
     show(done);
+    bytes.value = {...bytes.value, b.id: (0, 0)};
     final dir = Directory(Store.path(_dir(b.id)));
     await dir.create(recursive: true);
     try {
@@ -138,17 +249,62 @@ class Offline {
         if (_stop.contains(b.id)) break;
         if (saved[i].isNotEmpty && File(Store.path(saved[i])).existsSync()) continue;
         final r = await Net.client.send(http.Request('GET', Uri.parse(chs[i].url))..headers.addAll(Net.ua));
-        if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode} on chapter ${i + 1}');
-        final rel = '${_dir(b.id)}/${(i + 1).toString().padLeft(3, '0')}.${_ext(chs[i].url, r.headers['content-type'])}';
-        final tmp = File('${Store.path(rel)}.part');
-        await r.stream.pipe(tmp.openWrite());
+        if (r.statusCode >= 400) {
+          await r.stream.drain<void>();
+          throw Exception(r.statusCode == 403 || r.statusCode == 401
+              ? 'TorBox refused the link (HTTP ${r.statusCode}). Check your TorBox key.'
+              : 'HTTP ${r.statusCode} on chapter ${i + 1}');
+        }
+        final total = r.contentLength ?? 0;
+        final tmp = File('${Store.path(_dir(b.id))}/${(i + 1).toString().padLeft(3, '0')}.part');
+        final sink = tmp.openWrite();
+        var got = 0;
+        var last = DateTime.now();
+        try {
+          await for (final c in r.stream) {
+            if (_stop.contains(b.id)) break;
+            sink.add(c);
+            got += c.length;
+            final now = DateTime.now();
+            if (now.difference(last).inMilliseconds > 250) {
+              last = now;
+              bytes.value = {...bytes.value, b.id: (got, total)};
+            }
+          }
+        } finally {
+          await sink.close();
+        }
+        if (_stop.contains(b.id)) {
+          try {
+            tmp.deleteSync();
+          } catch (_) {}
+          break;
+        }
+        final kind = sniff(tmp);
+        if (kind == null) {
+          final size = tmp.existsSync() ? tmp.lengthSync() : 0;
+          try {
+            tmp.deleteSync();
+          } catch (_) {}
+          throw Exception(size < 2048
+              ? 'TorBox sent an empty file for chapter ${i + 1}. Try again in a minute.'
+              : 'TorBox sent something that is not audio for chapter ${i + 1}.');
+        }
+        final rel = '${_dir(b.id)}/${(i + 1).toString().padLeft(3, '0')}.${kind == '?' ? 'mp3' : kind}';
         await tmp.rename(Store.path(rel));
-        saved[i] = rel;
+        // Every chapter that is a slice of this same file points at it.
+        for (var j = i; j < chs.length; j++) {
+          if (chs[j].url == chs[i].url && (j == i || chs[j].startMs != null)) {
+            if (saved[j].isEmpty) done++;
+            saved[j] = rel;
+          }
+        }
         Store.p.setString(_key(b.id), jsonEncode(saved));
-        show(++done);
+        show(done);
       }
     } finally {
       progress.value = {...progress.value}..remove(b.id);
+      bytes.value = {...bytes.value}..remove(b.id);
       refreshApp();
     }
   }
@@ -176,7 +332,26 @@ class OfflineButton extends StatelessWidget {
         builder: (context, prog, _) {
           final p = prog[book.id];
           if (p != null) {
-            return PillButton('Downloading ${p.$1} of ${p.$2}…  (tap to stop)', onTap: () => Offline.cancel(book.id));
+            return ValueListenableBuilder<Map<String, (int, int)>>(
+              valueListenable: Offline.bytes,
+              builder: (context, by, _) {
+                final bt = by[book.id];
+                final got = bt?.$1 ?? 0;
+                final tot = bt?.$2 ?? 0;
+                final cur = tot > 0 ? got / tot : 0.0;
+                final frac = (((p.$2 > 0 ? p.$1 : 0) + cur) / (p.$2 > 0 ? p.$2 : 1)).clamp(0.0, 1.0);
+                String mb(int n) => n >= 1073741824 ? '${(n / 1073741824).toStringAsFixed(2)} GB' : '${(n / 1048576).toStringAsFixed(0)} MB';
+                final detail = tot > 0 ? '  ·  ${mb(got)} of ${mb(tot)}' : (got > 0 ? '  ·  ${mb(got)}' : '');
+                return Column(children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(value: got == 0 && p.$1 == 0 ? null : frac, minHeight: 8, color: C.accent, backgroundColor: C.card),
+                  ),
+                  const SizedBox(height: 6),
+                  PillButton('Downloading ${(frac * 100).round()}%$detail  (tap to stop)', onTap: () => Offline.cancel(book.id)),
+                ]);
+              },
+            );
           }
           if (Offline.isComplete(book.id)) {
             return PillButton('Saved on this phone  ·  Remove', onTap: () async {
@@ -267,6 +442,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
         Text(b.title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
         Text(b.author, textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
         const SizedBox(height: 8),
+        ValueListenableBuilder<String?>(
+          valueListenable: Audio.error,
+          builder: (_, e, __) => e == null
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(e, textAlign: TextAlign.center, style: const TextStyle(color: C.red, fontSize: 13)),
+                ),
+        ),
         StreamBuilder<int?>(
           stream: p.currentIndexStream,
           builder: (_, s) {

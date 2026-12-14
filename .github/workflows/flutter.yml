@@ -64,7 +64,12 @@ jobs:
           path: BadWolf.apk
 
   ios:
-    runs-on: macos-latest
+    # GitHub's Mac machines are scarce at times: ask for two kinds at once and use whichever starts first.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -102,7 +107,7 @@ jobs:
           zip -qr ../BadWolf.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ipa
+          name: ipa-${{ matrix.os }}
           path: BadWolf.ipa
 
   release:
@@ -117,6 +122,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # No new iPhone build this time (Mac machines busy)? Keep the last one rather than leaving none.
+          if [ ! -f BadWolf.ipa ]; then gh release download flutter -p BadWolf.ipa -R ${{ github.repository }} || true; fi
           gh release delete flutter --yes --cleanup-tag -R ${{ github.repository }} || true
           gh release create flutter -R ${{ github.repository }} --target ${{ github.sha }} \
             --title "Bad Wolf for Android and iPhone" \

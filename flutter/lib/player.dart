@@ -26,12 +26,18 @@ class Audio {
   static Future<void> init() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.speech());
-    _saver = Timer.periodic(const Duration(seconds: 5), (_) {
-      save();
-      if (player.playing) Stats.addListening(const Duration(seconds: 5));
-    });
+    // The 5-second saver only ticks while something is playing, so a reader with no audio wakes nothing.
     player.playerStateStream.listen((s) {
-      if (!s.playing) save();
+      if (s.playing) {
+        _saver ??= Timer.periodic(const Duration(seconds: 5), (_) {
+          save();
+          if (player.playing) Stats.addListening(const Duration(seconds: 5));
+        });
+      } else {
+        save();
+        _saver?.cancel();
+        _saver = null;
+      }
     });
     player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
       error.value = _why(e);

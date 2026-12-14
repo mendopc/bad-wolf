@@ -50,7 +50,10 @@ const readerJs = r'''
     document.body.appendChild(scroller);
     scroller.appendChild(bw);
   }
+  var battery = false;
+  window.bwBattery = function(on) { battery = !!on; };
   function setX(x, anim) {
+    if (battery) anim = false; // battery saver: pages turn instantly
     if (scroller) {
       var to = Math.max(0, Math.round(-x));
       cancelAnimationFrame(raf);

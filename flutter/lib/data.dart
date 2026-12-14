@@ -185,6 +185,9 @@ class Store {
   // 0 = screen pages, 1 = printed page numbers when the book has them, 2 = match the printed book's page count.
   static int get pageMode => p.getInt('page_mode') ?? 1;
   static set pageMode(int v) => p.setInt('page_mode', v);
+  /// Battery saver reading: instant page turns, the screen may sleep after 2 idle minutes (5 otherwise), Black theme.
+  static bool get batterySaver => p.getBool('battery_saver') ?? false;
+  static set batterySaver(bool v) => p.setBool('battery_saver', v);
   static bool get keepAwake => p.getBool('keep_awake') ?? true;
   static set keepAwake(bool v) => p.setBool('keep_awake', v);
   static int get skipSeconds => p.getInt('skip_secs') ?? 30;

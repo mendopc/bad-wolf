@@ -25,12 +25,29 @@ const readerMargins = [('Narrow', 12), ('Normal', 22), ('Wide', 36)];
 const pageModes = ['Screen pages', 'Print pages', 'Match print'];
 bool get darkPages => Store.theme == 0 || Store.theme == 3;
 
+bool _awakeOn = false;
+Timer? _idleT;
+
+/// Keeps the screen on while a book is open, and lets it sleep again after a few minutes with no page turn
+/// (2 in battery saver mode). Call it again on every page turn or tap to restart that wait.
 void stayAwake(bool on) {
+  _idleT?.cancel();
+  _idleT = null;
   try {
     if (on && Store.keepAwake) {
-      WakelockPlus.enable();
+      if (!_awakeOn) {
+        WakelockPlus.enable();
+        _awakeOn = true;
+      }
+      _idleT = Timer(Duration(minutes: Store.batterySaver ? 2 : 5), () {
+        try {
+          WakelockPlus.disable();
+        } catch (_) {}
+        _awakeOn = false;
+      });
     } else {
       WakelockPlus.disable();
+      _awakeOn = false;
     }
   } catch (_) {}
 }
@@ -184,6 +201,12 @@ class _ReaderChromeState extends State<ReaderChrome> {
                   widget.onSeek(v);
                 },
               ),
+              if (bright >= 0.75)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('Brightness is locked at ${(bright * 100).round()}%. Auto follows your phone and uses less battery.',
+                      style: const TextStyle(color: Color(0xFFE8A33D), fontSize: 12)),
+                ),
               Row(children: [
                 const SizedBox(width: 80, child: Text('Brightness', style: TextStyle(color: C.muted, fontSize: 13))),
                 Expanded(
@@ -275,6 +298,7 @@ class _EpubReaderState extends State<EpubReader> {
 
   // The page turns pages itself on a tap (instant); it only asks the app when the menu is open.
   void _setMenu(bool v) {
+    stayAwake(true);
     setState(() => menu = v);
     web.runJavaScript('window.bwMenu = $v;');
   }
@@ -296,6 +320,7 @@ class _EpubReaderState extends State<EpubReader> {
       ..setNavigationDelegate(NavigationDelegate(
         onPageFinished: (_) async {
           await web.runJavaScript(readerJs);
+          await web.runJavaScript('window.bwBattery && window.bwBattery(${Store.batterySaver});');
           if (_toc.isNotEmpty) await web.runJavaScript('window.bwToc && window.bwToc(${jsonEncode([for (final c in _toc) [c.section, c.frag]])})');
           _restyle();
         },
@@ -324,6 +349,7 @@ class _EpubReaderState extends State<EpubReader> {
         printLast = parts.length > 4 ? Uri.decodeComponent(parts[4]) : '';
       });
       Store.setProgress(e.id, frac);
+      stayAwake(true);
       final layoutNow = '${_scr.width.round()}x${_scr.height.round()}:$total:${fontSize}_${fontIdx}_${spacingIdx}_${marginIdx}_$pageMode';
       if (!_ready) {
         if (Store.p.getString('lay_${e.id}') == layoutNow) {
@@ -574,6 +600,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   void step(int d);
 
   void pageChanged(int p) {
+    stayAwake(true);
     setState(() => page = p);
     Store.setProgress(book.id, frac);
     final now = DateTime.now();

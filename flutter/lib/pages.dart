@@ -883,6 +883,24 @@ class _DisplaySettingsState extends State<DisplaySettings> {
         value: Store.keepAwake,
         onChanged: (v) => setState(() => Store.keepAwake = v),
       ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Battery saver reading', style: TextStyle(color: Colors.white)),
+        subtitle: const Text('Instant page turns, the screen sleeps after 2 idle minutes, and the Black theme (pure black pixels use no power on an OLED screen).',
+            style: TextStyle(color: C.muted, fontSize: 13)),
+        value: Store.batterySaver,
+        onChanged: (v) => setState(() {
+          if (v) {
+            Store.p.setInt('bs_prev_theme', Store.theme);
+            Store.theme = 3;
+          } else {
+            final prev = Store.p.getInt('bs_prev_theme');
+            if (prev != null) Store.theme = prev;
+            Store.p.remove('bs_prev_theme');
+          }
+          Store.batterySaver = v;
+        }),
+      ),
     ]);
   }
 }

@@ -1372,9 +1372,9 @@ class EbookDetail extends StatefulWidget {
   State<EbookDetail> createState() => _EbookDetailState();
 }
 
-Widget detailHeader(String cover, String title, String author, String kind) => Column(children: [
+Widget detailHeader(String cover, String title, String author, String kind, {bool audio = false}) => Column(children: [
       const SizedBox(height: 8),
-      Cover(cover, width: 170, height: 245),
+      Cover(cover, width: 170, height: 245, audio: audio),
       const SizedBox(height: 12),
       Text(title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
       if (author.isNotEmpty) Text(author, textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
@@ -1794,7 +1794,7 @@ class _AudioDetailState extends State<AudioDetail> {
         builder: (context, s) {
           final chs = s.data ?? [];
           return ListView(padding: const EdgeInsets.all(16), children: [
-            detailHeader(b.cover, b.title, b.author, b.id.startsWith('tbx:') ? 'Audiobook  ·  in your TorBox' : 'Audiobook  ·  LibriVox / Internet Archive'),
+            detailHeader(b.cover, b.title, b.author, b.id.startsWith('tbx:') ? 'Audiobook  ·  in your TorBox' : 'Audiobook  ·  LibriVox / Internet Archive', audio: true),
             const SizedBox(height: 16),
             if (s.hasError) Text("Couldn't load chapters: ${s.error}", style: const TextStyle(color: C.red)),
             addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover),

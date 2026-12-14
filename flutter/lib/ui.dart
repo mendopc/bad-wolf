@@ -36,7 +36,9 @@ class Cover extends StatelessWidget {
   final String src;
   final double width, height;
   final double radius;
-  const Cover(this.src, {super.key, this.width = 110, this.height = 160, this.radius = 12});
+  /// An audiobook: a small headphones badge sits in the bottom corner.
+  final bool audio;
+  const Cover(this.src, {super.key, this.width = 110, this.height = 160, this.radius = 12, this.audio = false});
 
   @override
   Widget build(BuildContext context) {
@@ -51,13 +53,28 @@ class Cover extends StatelessWidget {
     } else {
       img = blank;
     }
-    return Container(
+    final box = Container(
       width: width,
       height: height,
       decoration: BoxDecoration(borderRadius: BorderRadius.circular(radius), border: Border.all(color: C.stroke)),
       clipBehavior: Clip.antiAlias,
       child: img,
     );
+    if (!audio) return box;
+    final size = width < 80 ? 18.0 : (width < 150 ? 24.0 : 30.0);
+    return Stack(children: [
+      box,
+      Positioned(
+        bottom: 4,
+        left: 4,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(color: const Color(0xCC000000), shape: BoxShape.circle, border: Border.all(color: C.accent, width: 1.5)),
+          child: Icon(Icons.headphones, size: size * 0.62, color: C.accent),
+        ),
+      ),
+    ]);
   }
 }
 

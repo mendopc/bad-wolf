@@ -496,7 +496,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Now playing')),
       body: ListView(padding: const EdgeInsets.all(20), children: [
-        Center(child: Cover(b.cover, width: 220, height: 220)),
+        Center(child: Cover(b.cover, width: 220, height: 220, audio: true)),
         const SizedBox(height: 16),
         Text(b.title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
         Text(b.author, textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),

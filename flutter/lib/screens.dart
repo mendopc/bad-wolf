@@ -80,7 +80,7 @@ bool onDevice(Item i) {
 
 /// A cover with a small green check in the corner when the book is already on the phone.
 Widget coverWithCheck(Item i, {double width = 110, double height = 160, double radius = 12}) {
-  final cover = Cover(i.cover, width: width, height: height, radius: radius);
+  final cover = Cover(i.cover, width: width, height: height, radius: radius, audio: i.audio != null);
   if (!onDevice(i)) return cover;
   final size = width < 80 ? 18.0 : 24.0;
   return Stack(children: [

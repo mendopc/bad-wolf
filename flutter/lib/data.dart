@@ -1883,7 +1883,7 @@ class TorBox {
     if (fs.isEmpty) throw Exception('No audio files in this TorBox download');
     if (fs.length == 1 && RegExp(r'\.(m4b|m4a|mp4)$', caseSensitive: false).hasMatch(fs.first.name)) {
       final url = fileUrl(key, kind, downloadId, fs.first.fileId);
-      final marks = await Mp4Chapters.cached('$kind:$downloadId:${fs.first.fileId}', url);
+      final marks = await Mp4Chapters.cached('$kind:$downloadId:${fs.first.fileId}', url, diag: '$kind:$downloadId');
       if (marks.length >= 2) return marks;
     }
     return fs.map((f) => Chapter(stripAsin(f.name.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), '')), fileUrl(key, kind, downloadId, f.fileId))).toList();

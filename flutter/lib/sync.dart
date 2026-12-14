@@ -114,10 +114,27 @@ class Sync {
       if (chs.isEmpty) return;
       var ch = chapterLabel.isNotEmpty ? _byName(chapterLabel, chs) : -1;
       final exact = ch >= 0;
-      if (!exact) ch = (fraction.clamp(0.0, 1.0) * chs.length).floor().clamp(0, chs.length - 1).toInt();
+      var posMs = 0;
+      final f = fraction.clamp(0.0, 1.0).toDouble();
+      if (!exact) {
+        if (chs.every((c) => c.startMs != null && c.endMs != null)) {
+          // Chapters with real times: go to the matching moment in the whole book, not just the matching chapter number.
+          final target = (f * chs.last.endMs!).round();
+          ch = chs.indexWhere((c) => target >= c.startMs! && target < c.endMs!);
+          if (ch < 0) ch = chs.length - 1;
+          posMs = (target - chs[ch].startMs!).clamp(0, 1 << 40).toInt();
+        } else {
+          ch = (f * chs.length).floor().clamp(0, chs.length - 1).toInt();
+        }
+      }
       if (!context.mounted) return;
-      toast(context, exact ? 'Playing from chapter ${ch + 1}: ${chs[ch].title}' : 'Playing from about ${(fraction * 100).round()}% in (approximate)');
-      await Audio.play(b, chs, ch, 0);
+      toast(context, exact ? 'Playing from chapter ${ch + 1}: ${chs[ch].title}' : 'Playing from about ${(f * 100).round()}% in (approximate)');
+      await Audio.play(b, chs, ch, posMs);
+      if (!exact && chs.length == 1) {
+        // One long file: use its real length to land on the matching spot.
+        final d = Audio.player.duration;
+        if (d != null && f > 0.005) await Audio.player.seek(Duration(milliseconds: (d.inMilliseconds * f).round()));
+      }
       if (context.mounted) Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));
     } catch (x) {
       if (context.mounted) toast(context, "Couldn't open the audiobook: ${x.toString().replaceFirst('Exception: ', '')}");
@@ -128,7 +145,12 @@ class Sync {
   static Future<void> read(BuildContext context, Book b, Ebook e, int chapter, int posMs, int durMs) async {
     final n = Store.chapterCount(b.id);
     final within = durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0).toDouble() : 0.0;
-    final f = n > 0 ? ((chapter + within) / n).clamp(0.0, 1.0).toDouble() : 0.0;
+    final chs = Audio.chapters;
+    final timed = chs.isNotEmpty && chapter >= 0 && chapter < chs.length && chs[chapter].startMs != null && (chs.last.endMs ?? 0) > 0;
+    // With real chapter times, use the moment in the whole book; otherwise count chapters.
+    final f = timed
+        ? ((chs[chapter].startMs! + posMs) / chs.last.endMs!).clamp(0.0, 1.0).toDouble()
+        : n > 0 ? ((chapter + within) / n).clamp(0.0, 1.0).toDouble() : 0.0;
     Store.setProgress(e.id, f);
     toast(context, 'Opening the ebook at about ${(f * 100).round()}% (approximate)');
     await openReader(context, e);

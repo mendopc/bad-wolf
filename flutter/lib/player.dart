@@ -9,6 +9,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'data.dart';
+import 'mp4chapters.dart';
 import 'sync.dart';
 import 'ui.dart';
 
@@ -75,7 +76,12 @@ class Audio {
     // Downloaded chapters play from the phone; the rest stream. Each one carries the book's name and cover
     // for the lock screen, notification, headphones and car controls.
     Future<List<AudioSource>> build(bool useLocal) async {
-      final local = useLocal ? await Offline.verified(b.id) : const <String>[];
+      var local = const <String>[];
+      if (useLocal) {
+        final v = await Offline.verified(b.id);
+        local = Offline.spread(v, chs);
+        if (v.isNotEmpty && local.where((x) => x.isNotEmpty).length != v.where((x) => x.isNotEmpty).length) Offline.save(b.id, local);
+      }
       final art = b.cover.startsWith('http') ? Uri.tryParse(b.cover) : null;
       final out = <AudioSource>[];
       for (var i = 0; i < chs.length; i++) {
@@ -152,6 +158,24 @@ class Offline {
     final s = Store.p.getString(_key(id));
     return s == null ? const [] : (jsonDecode(s) as List).cast<String>();
   }
+
+  /// Pads the saved list to one entry per chapter, and lets chapters that are slices of one saved file share it
+  /// (so a book saved as a single file keeps working when it later gets chapters).
+  static List<String> spread(List<String> saved, List<Chapter> chs) {
+    final out = List<String>.from(saved);
+    while (out.length < chs.length) {
+      out.add('');
+    }
+    for (var i = 0; i < chs.length; i++) {
+      if (out[i].isEmpty || !File(Store.path(out[i])).existsSync()) continue;
+      for (var j = 0; j < chs.length; j++) {
+        if (j != i && out[j].isEmpty && chs[j].url == chs[i].url && chs[j].startMs != null) out[j] = out[i];
+      }
+    }
+    return out;
+  }
+
+  static void save(String id, List<String> list) => Store.p.setString(_key(id), jsonEncode(list));
 
   static bool isComplete(String id) {
     final f = files(id);
@@ -240,10 +264,7 @@ class Offline {
     if (busy(b.id) || chs.isEmpty) return;
     _stop.remove(b.id);
     Store.setChapterCount(b.id, chs.length);
-    final saved = List<String>.from(await verified(b.id));
-    while (saved.length < chs.length) {
-      saved.add('');
-    }
+    final saved = spread(await verified(b.id), chs);
     void show(int done) => progress.value = {...progress.value, b.id: (done, chs.length)};
     var done = saved.where((x) => x.isNotEmpty).length;
     show(done);
@@ -434,6 +455,38 @@ class PlayerScreen extends StatefulWidget {
 class _PlayerScreenState extends State<PlayerScreen> {
   static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   static const sleeps = [0, 15, 30, 45, 60];
+  bool _checking = false;
+
+  String _diag(Book b) {
+    final p = b.id.split(':');
+    return b.id.startsWith('tbx:') && p.length > 2 ? '${p[1]}:${p[2]}' : '';
+  }
+
+  /// Looks inside the audio file again for chapters and, if it finds some, carries on from the same spot.
+  Future<void> _recheck(Book b) async {
+    final d = _diag(b);
+    if (d.isEmpty || _checking) return;
+    setState(() => _checking = true);
+    try {
+      final pos = Audio.player.position.inMilliseconds;
+      final was = Audio.player.playing;
+      Mp4Chapters.forget(d);
+      final chs = await Sync.chaptersOf(b);
+      if (chs.length > 1) {
+        var idx = chs.indexWhere((c) => c.startMs != null && c.endMs != null && pos >= c.startMs! && pos < c.endMs!);
+        if (idx < 0) idx = 0;
+        final within = chs[idx].startMs != null ? (pos - chs[idx].startMs!).clamp(0, 1 << 40).toInt() : 0;
+        await Audio.play(b, chs, idx, within);
+        if (!was) await Audio.player.pause();
+        if (mounted) toast(context, 'Found ${chs.length} chapters');
+      } else if (mounted) {
+        toast(context, 'Still no chapters found in this file.');
+      }
+    } catch (x) {
+      if (mounted) toast(context, "Couldn't check: ${x.toString().replaceFirst('Exception: ', '')}");
+    }
+    if (mounted) setState(() => _checking = false);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -466,6 +519,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 textAlign: TextAlign.center, maxLines: 2, style: const TextStyle(color: C.muted, fontSize: 13));
           },
         ),
+        Builder(builder: (_) {
+          final d = _diag(b);
+          if (d.isEmpty || Audio.chapters.length > 1) return const SizedBox.shrink();
+          final note = Mp4Chapters.note(d);
+          return Column(children: [
+            if (note.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(note, textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 11)),
+              ),
+            TextButton.icon(
+              onPressed: _checking ? null : () => _recheck(b),
+              icon: const Icon(Icons.refresh, size: 18),
+              label: Text(_checking ? 'Checking…' : 'Recheck chapters'),
+            ),
+          ]);
+        }),
         StreamBuilder<Duration>(
           stream: p.positionStream,
           builder: (_, s) {

@@ -1,0 +1,50 @@
+# Codemagic build for the unsigned iPhone app (BadWolf.ipa).
+# Same steps as the "ios" job in .github/workflows/flutter.yml, for when GitHub's Mac machines are busy.
+# Start it by hand in Codemagic (Start new build > workflow "ios-unsigned"), then download BadWolf.ipa
+# from the build page. Install it with SideStore like usual.
+workflows:
+  ios-unsigned:
+    name: Bad Wolf iPhone (unsigned)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Create platform folders
+        script: |
+          cd flutter
+          flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
+      - name: App icon
+        script: |
+          cd flutter
+          dart run flutter_launcher_icons
+      - name: iPhone settings
+        script: |
+          cd flutter
+          P=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Bad Wolf" $P
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" $P || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" $P
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" $P || true
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" $P || true
+          # Allow plain http so addons running on your own computer work (the Prowlarr addon).
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" $P || true
+          # iOS asks before an app can reach devices on your Wi-Fi (like the addon on your PC).
+          plutil -insert NSLocalNetworkUsageDescription -string "Bad Wolf connects to addons running on your own computer, like the Prowlarr addon." $P || true
+      - name: Get packages
+        script: |
+          cd flutter
+          flutter pub get
+      - name: Build unsigned iPhone app
+        script: |
+          cd flutter
+          flutter build ios --release --no-codesign
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr ../BadWolf.ipa Payload
+    artifacts:
+      - BadWolf.ipa

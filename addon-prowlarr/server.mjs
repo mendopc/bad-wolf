@@ -801,6 +801,12 @@ async function streamSources(type, id, title, author, base, write) {
   if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch).catch(quiet);
   await olSeries;
   if (packRun) await packRun;
+  // Still nothing: indexers often only match a series name ("Dungeon Crawler Carl"), not the book's own title.
+  // Search the author's name alone and keep only releases that are this book (sameBook), whatever series they sit in.
+  if (!count && author) {
+    console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'nothing yet, trying the author alone:', JSON.stringify(author));
+    await searchAll(author, type, Date.now() + SEARCH_TIMEOUT_MS, onBatch).catch(quiet);
+  }
   await Promise.all(writes);
 }
 

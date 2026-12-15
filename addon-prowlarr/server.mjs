@@ -476,7 +476,7 @@ function sameBook(title, author, releaseName) {
 const BOOK_NOISE = new Set(['epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 'fb2', 'djvu', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a', 'aac',
   'flac', 'ogg', 'opus', 'kbps', 'kbs', 'vbr', 'retail', 'ebook', 'ebooks', 'audiobook', 'audiobooks', 'audio', 'en', 'eng', 'english',
   'us', 'uk', 'abridged', 'unabridged', 'web', 'scan', 'ocr', 'hq', 'repack', 'proper', 'revised', 'expanded', 'updated', 'reissue',
-  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats', 'fiction', 'nonfiction']);
+  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats', 'fiction', 'nonfiction', 'vo']);
 
 const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
   'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'audiobook', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
@@ -803,8 +803,8 @@ async function streamSources(type, id, title, author, base, write) {
   if (packRun) await packRun;
   // Still nothing: indexers often only match a series name ("Dungeon Crawler Carl"), not the book's own title.
   // Search the author's name alone and keep only releases that are this book (sameBook), whatever series they sit in.
-  if (!count && author) {
-    console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'nothing yet, trying the author alone:', JSON.stringify(author));
+  if ((!count || type === 'audiobook') && author) {
+    console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, (count ? 'also trying' : 'nothing yet, trying') + ' the author alone:', JSON.stringify(author));
     await searchAll(author, type, Date.now() + SEARCH_TIMEOUT_MS, onBatch).catch(quiet);
   }
   await Promise.all(writes);

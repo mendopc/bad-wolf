@@ -237,14 +237,21 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
   ]);
   const jobs = []; // { name, run }
   for (const ix of prowlarrList) {
-    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: () => prowlarrSearch(query, type, ix.id, deadline, !anyCategory, ix.usenet ? 3 : 1) });
+    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: (dl = deadline) => prowlarrSearch(query, type, ix.id, dl, !anyCategory, ix.usenet ? 3 : 1) });
   }
   FEEDS.forEach((f, i) => {
-    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: () => torznabSearch(part, query, type, deadline, !anyCategory) });
+    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: (dl = deadline) => torznabSearch(part, query, type, dl, !anyCategory) });
   });
   if (!jobs.length) return [];
   const sent = new Set();
-  const done = await Promise.allSettled(jobs.map((j) => j.run().then((rels) => {
+  // An indexer that errors (not one that is merely slow) gets one more try: they flake, and a copy that shows up
+  // on one search but not the next is the most confusing thing to look at.
+  const tryOnce = (j) => j.run().catch(async (e) => {
+    if (/abort|timeout/i.test(e?.message ?? String(e))) throw e;
+    await new Promise((r) => setTimeout(r, 1500));
+    return j.run(Date.now() + 12000);
+  });
+  const done = await Promise.allSettled(jobs.map((j) => tryOnce(j).then((rels) => {
     if (onBatch) {
       const fresh = [];
       for (const rel of rels ?? []) {

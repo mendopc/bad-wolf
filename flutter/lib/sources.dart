@@ -200,7 +200,8 @@ class _SourcesSectionState extends State<_SourcesSection> {
         builder: (context, _) {
           final f = widget.feed;
           bool keep(RankedSource r) =>
-              !widget.audioOnly || (_kindOf(r.src, true).$1 && TorBox.matches(widget.title, '${r.src.name} ${r.src.detail}'));
+              // The addon already matched the title, so only drop copies that are plainly an ebook file.
+              !widget.audioOnly || !(r.src.kind == 'epub' || r.src.kind == 'html' || const {'EPUB', 'PDF', 'KINDLE', 'COMIC'}.contains(r.src.format.toUpperCase()));
           final good = f.good.where(keep).toList();
           final slow = f.slow.where(keep).toList();
           final waiting = f.pending > 0;

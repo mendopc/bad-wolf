@@ -115,9 +115,15 @@ jobs:
     if: always() && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      # Each build lands in its own folder. (Merging them wrote two BadWolf.ipa files over each other and corrupted it.)
       - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
+      - name: Pick one good iPhone build
+        run: |
+          cp apk/BadWolf.apk . || true
+          for f in ipa-*/BadWolf.ipa; do
+            if unzip -tq "$f" >/dev/null 2>&1; then cp "$f" BadWolf.ipa; break; fi
+          done
+          ls -l BadWolf.*
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

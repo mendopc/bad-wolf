@@ -199,11 +199,17 @@ class _SourcesSectionState extends State<_SourcesSection> {
         listenable: widget.feed,
         builder: (context, _) {
           final f = widget.feed;
-          bool keep(RankedSource r) =>
-              // The addon already matched the title, so only drop copies that are plainly an ebook file.
-              !widget.audioOnly || !(r.src.kind == 'epub' || r.src.kind == 'html' || const {'EPUB', 'PDF', 'KINDLE', 'COMIC'}.contains(r.src.format.toUpperCase()));
+          // Same search as a book's own page; here only the audiobook copies are kept (series packs too).
+          bool keep(RankedSource r) => !widget.audioOnly || _kindOf(r.src, false).$1;
           final good = f.good.where(keep).toList();
           final slow = f.slow.where(keep).toList();
+          final hidden = f.good.length + f.slow.length - good.length - slow.length;
+          final hiddenNote = widget.audioOnly && hidden > 0
+              ? Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('$hidden ebook cop${hidden == 1 ? 'y' : 'ies'} hidden.', style: const TextStyle(color: C.muted, fontSize: 13)),
+                )
+              : const SizedBox.shrink();
           final waiting = f.pending > 0;
           if (good.isEmpty && slow.isEmpty && waiting) {
             return const Padding(
@@ -231,6 +237,7 @@ class _SourcesSectionState extends State<_SourcesSection> {
                         ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet. Check back after it's released."
                         : "Your addons didn't find this book. Your indexers don't have a copy right now.",
                     style: const TextStyle(color: C.muted)),
+                hiddenNote,
               ]),
             );
           }
@@ -243,6 +250,7 @@ class _SourcesSectionState extends State<_SourcesSection> {
                 Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
               ]),
             ),
+            hiddenNote,
             if (good.isEmpty && !waiting)
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),

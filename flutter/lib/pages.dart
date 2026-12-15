@@ -1420,7 +1420,8 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
   void initState() {
     super.initState();
     final e = widget.book;
-    feed = SourceFeed(Addons.sourceJobs('audiobook', (a) => sourceIdFor(a, e), e.title, e.author), audio: true);
+    // The very same search a book's own page runs (so it finds every copy); the page then keeps only the audiobooks.
+    feed = SourceFeed(Addons.sourceJobs('ebook', (a) => sourceIdFor(a, e), e.title, e.author));
   }
 
   @override
@@ -1440,7 +1441,7 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
           ),
         ]),
         const SizedBox(height: 8),
-        const Text('Audiobook copies from your addons whose name matches this book. Tap one to see its full name before you download.',
+        const Text('Every copy your addons find for this book, with the ebooks left out. Tap one to see its full name before you download.',
             style: TextStyle(color: C.muted, fontSize: 13)),
         addonSourcesSection(context, feed, title: e.title, author: e.author, cover: e.cover, audioOnly: true),
       ]),

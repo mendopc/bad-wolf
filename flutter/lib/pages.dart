@@ -1404,6 +1404,50 @@ class BackupSettings extends StatelessWidget {
       ]);
 }
 
+// ---------- Find the audiobook that matches an ebook ----------
+
+class FindAudiobookPage extends StatefulWidget {
+  final Ebook book;
+  const FindAudiobookPage(this.book, {super.key});
+  @override
+  State<FindAudiobookPage> createState() => _FindAudiobookPageState();
+}
+
+class _FindAudiobookPageState extends State<FindAudiobookPage> {
+  late final SourceFeed feed;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.book;
+    feed = SourceFeed(Addons.sourceJobs('audiobook', (a) => sourceIdFor(a, e), e.title, e.author), audio: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = widget.book;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Find the audiobook')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Row(children: [
+          Cover(e.cover, width: 56, height: 80, radius: 8),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
+              if (e.author.isNotEmpty) Text(e.author, style: const TextStyle(color: C.muted)),
+            ]),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        const Text('Audiobook copies from your addons whose name matches this book. Tap one to see its full name before you download.',
+            style: TextStyle(color: C.muted, fontSize: 13)),
+        addonSourcesSection(context, feed, title: e.title, author: e.author, cover: e.cover, audioOnly: true),
+      ]),
+    );
+  }
+}
+
 // ---------- What went wrong ----------
 
 class ProblemsPage extends StatefulWidget {
@@ -1645,6 +1689,9 @@ class _EbookDetailState extends State<EbookDetail> {
       buttons.add(PillButton('Download to this device', onTap: () {
         addAndOpen(context, () async => Importer.importBytes(await Net.bytes(Gutenberg.epubUrl(e.id)), '${e.title}.epub'), 'Downloading…');
       }));
+    }
+    if (!e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
+      buttons.add(PillButton('Find the audiobook', onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FindAudiobookPage(e)))));
     }
     return Scaffold(
       appBar: AppBar(),

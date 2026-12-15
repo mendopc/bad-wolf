@@ -175,16 +175,18 @@ class SourceFeed extends ChangeNotifier {
 
 /// A section of source cards, quickest first. Hidden when no addon offers sources, or none came back.
 Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
-    {required String title, required String author, required String cover, DateTime? notOutUntil}) {
+    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false}) {
   if (feed == null) return const SizedBox.shrink();
-  return _SourcesSection(feed, title, author, cover, notOutUntil);
+  return _SourcesSection(feed, title, author, cover, notOutUntil, audioOnly);
 }
 
 class _SourcesSection extends StatefulWidget {
   final SourceFeed feed;
   final String title, author, cover;
   final DateTime? notOutUntil;
-  const _SourcesSection(this.feed, this.title, this.author, this.cover, this.notOutUntil);
+  /// Only audiobook copies whose name matches the title (for "Find the audiobook" on an ebook's page).
+  final bool audioOnly;
+  const _SourcesSection(this.feed, this.title, this.author, this.cover, this.notOutUntil, [this.audioOnly = false]);
   @override
   State<_SourcesSection> createState() => _SourcesSectionState();
 }
@@ -197,8 +199,10 @@ class _SourcesSectionState extends State<_SourcesSection> {
         listenable: widget.feed,
         builder: (context, _) {
           final f = widget.feed;
-          final good = f.good;
-          final slow = f.slow;
+          bool keep(RankedSource r) =>
+              !widget.audioOnly || (_kindOf(r.src, true).$1 && TorBox.matches(widget.title, '${r.src.name} ${r.src.detail}'));
+          final good = f.good.where(keep).toList();
+          final slow = f.slow.where(keep).toList();
           final waiting = f.pending > 0;
           if (good.isEmpty && slow.isEmpty && waiting) {
             return const Padding(

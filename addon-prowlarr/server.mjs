@@ -476,7 +476,7 @@ function sameBook(title, author, releaseName) {
 const BOOK_NOISE = new Set(['epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 'fb2', 'djvu', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a', 'aac',
   'flac', 'ogg', 'opus', 'kbps', 'kbs', 'vbr', 'retail', 'ebook', 'ebooks', 'audiobook', 'audiobooks', 'audio', 'en', 'eng', 'english',
   'us', 'uk', 'abridged', 'unabridged', 'web', 'scan', 'ocr', 'hq', 'repack', 'proper', 'revised', 'expanded', 'updated', 'reissue',
-  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats']);
+  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats', 'fiction', 'nonfiction']);
 
 const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
   'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'audiobook', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);

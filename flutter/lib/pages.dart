@@ -1421,7 +1421,12 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
     super.initState();
     final e = widget.book;
     // The very same search a book's own page runs (so it finds every copy); the page then keeps only the audiobooks.
-    feed = SourceFeed(Addons.sourceJobs('ebook', (a) => sourceIdFor(a, e), e.title, e.author));
+    // Both searches: the book page's own (finds what it finds) and the audiobook category search (finds the names
+    // that only an audiobook search turns up). Copies that show up in both are listed once.
+    feed = SourceFeed([
+      ...Addons.sourceJobs('ebook', (a) => sourceIdFor(a, e), e.title, e.author),
+      ...Addons.sourceJobs('audiobook', (a) => sourceIdFor(a, e), e.title, e.author),
+    ]);
   }
 
   @override

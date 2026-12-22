@@ -168,6 +168,14 @@ void main() {
     await done(t);
   });
 
+  testWidgets('an addon that cannot be reached is not reported as no copies', (t) async {
+    await prefs();
+    final feed = SourceFeed([Stream<List<AddonSource>>.error(Exception('off'))]);
+    await phone(t, Scaffold(body: ListView(children: [CopiesPanel(feed, title: 'Dune', author: 'Frank Herbert', cover: '')])));
+    expect(find.textContaining("Couldn't reach your addon"), findsOneWidget);
+    await done(t);
+  });
+
   testWidgets('book rows open in place, and book pages draw', (t) async {
     await prefs(full: true);
     final b = CatBook(const Ebook(77, 'Dune Messiah, with a Very Long Title to Wrap Over Several Lines', 'Frank Herbert', '', 'ol:/works/OL1W'), year: 1969, pages: 279, series: 'Dune Chronicles', number: 2);

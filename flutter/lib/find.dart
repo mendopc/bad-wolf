@@ -79,18 +79,28 @@ class BookRow extends StatelessWidget {
   }
 }
 
-class _Opened extends StatelessWidget {
+class _Opened extends StatefulWidget {
   final CatBook b;
   final int mode;
   const _Opened(this.b, this.mode);
+  @override
+  State<_Opened> createState() => _OpenedState();
+}
+
+class _OpenedState extends State<_Opened> {
+  CatBook get b => widget.b;
+  int get mode => widget.mode;
+
+  // Asked for once per opening, never again just because the list around it redraws.
+  late final SourceFeed? feed = _hasSources ? SourceFeed.cachedFor(b.key, b.e, audioToo: mode != 1) : null;
 
   @override
   Widget build(BuildContext context) => Container(
         decoration: const BoxDecoration(border: Border(top: BorderSide(color: C.stroke))),
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (_hasSources)
-            CopiesPanel(SourceFeed.cachedFor(b.key, b.e, audioToo: mode != 1), key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, startAudio: mode == 2 || !b.text, pages: b.pages)
+          if (feed != null)
+            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, startAudio: mode == 2 || !b.text, pages: b.pages)
           else
             const Text('No addon is turned on, so there is nowhere to look for copies. Add one from the menu, under Addons.', style: TextStyle(color: C.muted, height: 1.4)),
           const SizedBox(height: 12),

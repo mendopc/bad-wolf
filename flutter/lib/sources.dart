@@ -125,6 +125,21 @@ class SourceFeed extends ChangeNotifier {
   final _checked = <String>{};
   var _owned = <String, int>{};
   int pending = 0;
+  int _asked = 0, _errors = 0;
+
+  /// No addon answered at all (the PC it runs on is off, or the phone is on another network).
+  bool get unreachable => pending == 0 && _asked > 0 && _errors == _asked && _all.isEmpty;
+  List<Stream<List<AddonSource>>> Function()? _again;
+
+  /// Asks every addon once more.
+  void retry() {
+    final a = _again;
+    if (a == null || pending > 0) return;
+    _asked = _errors = 0;
+    a().forEach(_listen);
+    notifyListeners();
+  }
+
   List<RankedSource> good = const [], slow = const [];
 
   /// True on an audiobook's page: copies that give no other clue are taken to be audiobooks.
@@ -153,13 +168,16 @@ class SourceFeed extends ChangeNotifier {
   factory SourceFeed.book(Ebook e, {bool audioToo = false}) {
     final health = SourceHealth();
     List<Stream<List<AddonSource>>> jobs(String type) => Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author, health: health);
-    return SourceFeed([...jobs('ebook'), if (audioToo) ...jobs('audiobook')], health: health, audioJobs: audioToo ? null : () => jobs('audiobook'));
+    return SourceFeed([...jobs('ebook'), if (audioToo) ...jobs('audiobook')], health: health, audioJobs: audioToo ? null : () => jobs('audiobook'))
+      .._again = () => [...jobs('ebook'), ...jobs('audiobook')];
   }
 
   // Results of the last few books opened from Search, so closing and reopening one doesn't search again.
   static final _recent = <String, SourceFeed>{};
   static SourceFeed cachedFor(String key, Ebook e, {bool audioToo = false}) {
-    final f = _recent.remove(key) ?? SourceFeed.book(e, audioToo: audioToo);
+    var f = _recent.remove(key);
+    // One that came back with nothing is worth asking again (the PC may have been off).
+    if (f == null || (f.pending == 0 && f._all.isEmpty)) f = SourceFeed.book(e, audioToo: audioToo);
     _recent[key] = f;
     if (_recent.length > 12) _recent.remove(_recent.keys.first);
     if (audioToo) f.askAudio();
@@ -177,6 +195,7 @@ class SourceFeed extends ChangeNotifier {
 
   void _listen(Stream<List<AddonSource>> j) {
     pending++;
+    _asked++;
     var done = false;
     late final StreamSubscription<List<AddonSource>> sub;
     Timer? limit;
@@ -193,7 +212,10 @@ class SourceFeed extends ChangeNotifier {
       _all.addAll(l);
       _rerank();
       _checkCached(l);
-    }, onError: (_) => finish(), onDone: finish, cancelOnError: true);
+    }, onError: (_) {
+      _errors++;
+      finish();
+    }, onDone: finish, cancelOnError: true);
     // Slow indexers get most of two minutes; whatever was sent by then stays.
     limit = Timer(const Duration(seconds: 110), () {
       sub.cancel();
@@ -415,7 +437,9 @@ class _CopiesPanelState extends State<CopiesPanel> {
                         ? 'No copies match these filters.'
                         : soon != null
                             ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet."
-                            : 'No $kind copies found. Your sources don\'t have one right now.',
+                            : f.unreachable
+                                ? "Couldn't reach your addon. Check that your PC is on, the addon is running, and this phone is on the same Wi-Fi."
+                                : 'No $kind copies found. Your sources don\'t have one right now.',
                     style: const TextStyle(color: C.muted, height: 1.4)),
                 if (filtered && mine.isNotEmpty)
                   TextButton(
@@ -426,6 +450,8 @@ class _CopiesPanelState extends State<CopiesPanel> {
                             source = format = '';
                           }),
                       child: const Text('Clear filters'))
+                else if (f.unreachable && f._again != null)
+                  Padding(padding: const EdgeInsets.only(top: 12), child: PillButton('Try again', icon: Icons.refresh, onTap: f.retry))
                 else if (other.isNotEmpty && !widget.audioOnly)
                   TextButton(
                       style: TextButton.styleFrom(padding: EdgeInsets.zero),

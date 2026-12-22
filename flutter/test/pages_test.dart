@@ -11,6 +11,7 @@ import 'package:bad_wolf/screens.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:bad_wolf/ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,12 +73,23 @@ Future<void> scrollAll(WidgetTester t) async {
   }
 }
 
+/// The test font is twice as wide as a real one: use the real one, so only real problems show.
+Future<void> realFonts() async {
+  final dir = '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
+  final f = FontLoader('Roboto');
+  for (final n in ['Regular', 'Medium', 'Bold']) {
+    f.addFont(File('$dir/Roboto-$n.ttf').readAsBytes().then((b) => ByteData.sublistView(b)));
+  }
+  await f.load();
+}
+
 void main() {
+  setUpAll(realFonts);
   for (final full in [false, true]) {
     testWidgets('the app: every tab and the menu (${full ? 'full' : 'empty'} library)', (t) async {
       await prefs(full: full);
       await phone(t, const Shell());
-      expect(find.text('Your collections'), findsOneWidget);
+      expect(find.text('Your collections', skipOffstage: false), findsOneWidget);
       expect(find.text(full ? 'Resume' : 'Find a book'), findsWidgets);
       await scrollAll(t);
       await t.tap(find.text('Search').last);

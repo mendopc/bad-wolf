@@ -1,0 +1,182 @@
+import 'dart:io';
+
+import 'package:bad_wolf/catalog.dart';
+import 'package:bad_wolf/data.dart';
+import 'package:bad_wolf/find.dart';
+import 'package:bad_wolf/main.dart';
+import 'package:bad_wolf/menu.dart';
+import 'package:bad_wolf/pages.dart';
+import 'package:bad_wolf/player.dart';
+import 'package:bad_wolf/screens.dart';
+import 'package:bad_wolf/sources.dart';
+import 'package:bad_wolf/ui.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// Draws the pages at iPhone sizes. A row that doesn't fit its space, or a page that fails to build, fails the test.
+
+const addon = Addon('http://x/manifest.json', 'x', 'X', '', '', [], true, true, sources: true);
+AddonSource copy(int i, String detail, {String kind = 'magnet', int? seeders, int? size}) => AddonSource(
+    addon, 'Prowlarr · A Rather Long Indexer Name $i', kind, 'http://x/$i', detail, const [],
+    infoHash: kind == 'magnet' ? '$i'.padLeft(40, '0') : '', seeders: seeders, size: size);
+
+Future<void> prefs({bool full = false}) async {
+  SharedPreferences.setMockInitialValues({});
+  Store.p = await SharedPreferences.getInstance();
+  Store.docs = Directory.systemTemp.path;
+  Stats.init();
+  shellTab.value = 0;
+  libraryKind.value = 0;
+  // Nothing here should depend on the network: rows from the web are off.
+  for (final r in homeRows()) {
+    if (r.load != null) Store.setRowHidden(r.key, true);
+  }
+  if (!full) return;
+  for (var i = 1; i <= 9; i++) {
+    Store.addEbook(Ebook(i, 'A Book With Quite a Long Title Indeed, Volume $i', 'An Author With a Long Name', '', i.isEven ? 'local:imports/book$i/book.html' : 'apple:$i'));
+    Store.setProgress(i, i / 10);
+  }
+  for (var i = 1; i <= 4; i++) {
+    Store.addBook(Book('addon:x:$i', 'An Audiobook With Quite a Long Title, Part $i', 'A Narrated Author'));
+    Store.setChapterCount('addon:x:$i', 20);
+    Store.saveAudioProgress('addon:x:$i', i, 5000);
+  }
+}
+
+Future<void> phone(WidgetTester t, Widget w, {Size size = const Size(375, 667)}) async {
+  t.view.physicalSize = size * 3;
+  t.view.devicePixelRatio = 3;
+  addTearDown(t.view.reset);
+  await t.pumpWidget(MaterialApp(
+      theme: appTheme(), builder: (c, child) => MediaQuery.withClampedTextScaling(minScaleFactor: 1.25, maxScaleFactor: 1.25, child: child!), home: w));
+  for (var i = 0; i < 4; i++) {
+    await t.pump(const Duration(milliseconds: 300));
+  }
+}
+
+/// Lets every wait and retry run out, so nothing is left ticking.
+Future<void> done(WidgetTester t) async {
+  await t.pumpWidget(const SizedBox());
+  for (var i = 0; i < 14; i++) {
+    await t.pump(const Duration(seconds: 10));
+  }
+}
+
+Future<void> scrollAll(WidgetTester t) async {
+  final v = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down);
+  if (v.evaluate().isEmpty) return;
+  for (var i = 0; i < 8; i++) {
+    await t.drag(v.first, const Offset(0, -500), warnIfMissed: false);
+    await t.pump(const Duration(milliseconds: 200));
+  }
+}
+
+void main() {
+  for (final full in [false, true]) {
+    testWidgets('the app: every tab and the menu (${full ? 'full' : 'empty'} library)', (t) async {
+      await prefs(full: full);
+      await phone(t, const Shell());
+      expect(find.text('Your collections'), findsOneWidget);
+      expect(find.text(full ? 'Resume' : 'Find a book'), findsWidgets);
+      await scrollAll(t);
+      await t.tap(find.text('Search').last);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.text('Find your next book'), findsOneWidget);
+      await t.tap(find.text('Library').last);
+      await t.pump(const Duration(milliseconds: 400));
+      if (full) {
+        expect(find.text('Saved, not downloaded'), findsOneWidget);
+        for (final grid in [false, true]) {
+          Store.libraryGrid = grid;
+          refreshApp();
+          await t.pump(const Duration(milliseconds: 300));
+          await scrollAll(t);
+        }
+      } else {
+        expect(find.text('Your library is empty'), findsOneWidget);
+      }
+      await t.tap(find.byIcon(Icons.menu));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.byType(SideMenu), findsOneWidget);
+      expect(find.text('COLLECTIONS'), findsOneWidget);
+      await t.tap(find.descendant(of: find.byType(SideMenu), matching: find.text('Audiobooks')));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(milliseconds: 500));
+      expect((shellTab.value, libraryKind.value), (2, 2));
+      await done(t);
+    });
+  }
+
+  testWidgets('settings pages, stats and downloads', (t) async {
+    await prefs(full: true);
+    for (final w in const [ReadingSettings(), DisplaySettings(), AudioSettings(), StatsScreen(), HomeRowSettings(), AddonSettings(), TorBoxSettings(), StorageSettings(), BackupSettings(), ProblemsPage(), AboutPage(), DownloadsPage(), AddBooksScreen(), FilesPage('')]) {
+      await phone(t, w);
+      await scrollAll(t);
+      expect(t.takeException(), isNull, reason: '${w.runtimeType}');
+    }
+    await done(t);
+  });
+
+  testWidgets('copies: tabs, filters and details', (t) async {
+    await prefs();
+    final health = SourceHealth()
+      ..update('x', {
+        'answered': ['Prowlarr Knaben', 'Prowlarr 1337x'],
+        'waiting': ['Jackett · audiobookbay'],
+        'failed': ['Prowlarr kickasstorrents.to']
+      });
+    final feed = SourceFeed([
+      Stream.value([
+        for (var i = 0; i < 12; i++) copy(i, 'EPUB  ·  900 KB  ·  $i seeders  ·  Dune by Frank Herbert, a long release name number $i (Retail) EPUB', seeders: i * 3, size: 900000 + i),
+        copy(20, 'PDF  ·  Dune by Frank Herbert PDF', kind: 'nzb', seeders: 5, size: 9000000),
+        copy(21, 'M4B  ·  Dune (Unabridged) read by Scott Brick M4B', seeders: 30, size: 700000000),
+      ])
+    ], health: health);
+    await phone(t, Scaffold(body: ListView(padding: const EdgeInsets.all(12), children: [CopiesPanel(feed, title: 'Dune', author: 'Frank Herbert', cover: '', pages: 604)])));
+    expect(find.text('Ebook  13'), findsOneWidget);
+    expect(find.text('Audiobook  1'), findsOneWidget);
+    expect(find.textContaining('1 unavailable'), findsOneWidget);
+    await t.tap(find.textContaining('1 unavailable'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('kickasstorrents'), findsOneWidget);
+    await scrollAll(t);
+    expect(find.text('Show more (5 remaining)'), findsOneWidget);
+    await t.drag(find.byType(Scrollable).first, const Offset(0, 9000), warnIfMissed: false);
+    await t.pump(const Duration(milliseconds: 900));
+    await t.tap(find.text('Audiobook  1'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Scott Brick'), findsOneWidget);
+    expect(find.text('Unabridged'), findsOneWidget);
+    await t.tap(find.textContaining('Dune (Unabridged)'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Get this copy'), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('book rows open in place, and book pages draw', (t) async {
+    await prefs(full: true);
+    final b = CatBook(const Ebook(77, 'Dune Messiah, with a Very Long Title to Wrap Over Several Lines', 'Frank Herbert', '', 'ol:/works/OL1W'), year: 1969, pages: 279, series: 'Dune Chronicles', number: 2);
+    await phone(t, Scaffold(body: ListView(children: [BookRows([b])])));
+    expect(find.textContaining('about 279 pages'), findsOneWidget);
+    await t.tap(find.textContaining('Dune Messiah'));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('About this book'), findsOneWidget);
+    await phone(t, EbookDetail(Store.ebooks().firstWhere((e) => e.isLocal)));
+    await scrollAll(t);
+    await phone(t, EbookDetail(b.e));
+    await scrollAll(t);
+    await phone(t, AuthorPage('Frank Herbert'));
+    await phone(t, SeriesPage(CatSeries('Dune Chronicles', 'Frank Herbert', [b])));
+    await done(t);
+  });
+
+  testWidgets('mini player hides when nothing is playing', (t) async {
+    await prefs();
+    await phone(t, const Scaffold(body: MiniPlayer()));
+    expect(find.byIcon(Icons.play_arrow), findsNothing);
+    await done(t);
+  });
+}

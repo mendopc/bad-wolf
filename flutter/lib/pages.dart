@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -7,7 +6,9 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
+import 'catalog.dart';
 import 'data.dart';
+import 'find.dart';
 import 'importer.dart';
 import 'packs.dart';
 import 'player.dart';
@@ -16,259 +17,6 @@ import 'screens.dart';
 import 'sources.dart';
 import 'sync.dart';
 import 'ui.dart';
-
-// ---------- Search ----------
-
-class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
-  @override
-  State<SearchScreen> createState() => _SearchScreenState();
-}
-
-class _SearchScreenState extends State<SearchScreen> {
-  static String lastQuery = '';
-  static List<(String, List<Item>)>? lastResults;
-  static int _gen = 0;
-  final input = TextEditingController(text: lastQuery);
-  String status = 'Searches Apple Books, your TorBox, your addons and the free libraries.';
-  bool busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // Start fetching your TorBox list as soon as Search opens, so it's ready by the time you hit Go.
-    if (Store.apiKey.isNotEmpty) TorBox.files(Store.apiKey).catchError((_) => <TbFile>[]);
-  }
-
-  Future<void> _go() async {
-    final q = input.text.trim();
-    FocusScope.of(context).unfocus();
-    if (q.isEmpty) return;
-    lastQuery = q;
-    _expanded.clear();
-    setState(() {
-      busy = true;
-      status = 'Searching…';
-    });
-    final failed = <String>[];
-    Future<List<Item>> torbox() async {
-      if (Store.apiKey.isEmpty) return [];
-      final files = await TorBox.files(Store.apiKey);
-      final seen = <String>{};
-      final out = <Item>[];
-      for (final f in files) {
-        if (!(TorBox.matches(q, f.name) || TorBox.matches(q, f.downloadName))) continue;
-        if (isAudio(f.name)) {
-          final id = 'tbx:${f.kind}:${f.downloadId}';
-          if (seen.add(id)) out.add(Item.a(Book(id, f.downloadName, 'In your TorBox')));
-        } else {
-          out.add(Item.e(Ebook(f.fileId + 1500000000, f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), 'In your TorBox', '',
-              'tbx:${f.kind}:${f.downloadId}:${f.fileId}')));
-        }
-      }
-      for (final i in out) {
-        _pop[i] = 25; // already yours
-      }
-      return out;
-    }
-
-    final addons = Addons.enabled().where((a) => a.search).toList();
-    // Every source runs at once and its section appears as soon as it answers; nothing waits for the slowest one.
-    final sources = <(String, String, Future<List<Item>> Function(), Duration)>[
-      ('In your TorBox', 'TorBox', torbox, const Duration(seconds: 10)),
-      ('Books', 'Apple Books', () async => _rated((await appleFirst(() => AppleBooks.search(q), () => OL.search(q))).map(Item.e).toList(), 30),
-          const Duration(seconds: 22)),
-      ('Audiobooks', 'Apple Books audiobooks', () async => _rated((await AppleBooks.audiobooks(q)).map(Item.e).toList(), 30),
-          const Duration(seconds: 22)),
-      for (final a in addons)
-        ('From ${a.name}', a.name, () async => _rated((await Addons.search(a, q)).map((x) => Item.e(x.$2)).toList(), 0),
-            const Duration(seconds: 40)),
-      ('Free audiobooks', 'LibriVox', () async => _rated((await IA.search(q)).map(Item.a).toList(), 15), const Duration(seconds: 12)),
-      ('Free ebooks', 'Project Gutenberg', () async => _rated((await Gutenberg.search(q)).map(Item.e).toList(), 15), const Duration(seconds: 12)),
-    ];
-    final gen = ++_gen;
-    final results = <(String, List<Item>)>[for (final s in sources) (s.$1, const <Item>[])];
-    var pending = sources.length;
-    lastResults = results;
-    void update() {
-      if (!mounted || gen != _gen) return;
-      setState(() {
-        busy = pending > 0;
-        final n = results.fold<int>(0, (n, r) => n + r.$2.length);
-        status = pending > 0
-            ? '$n results so far  ·  still searching…'
-            : '$n results' + (failed.isEmpty ? '' : '  ·  ${failed.join(', ')} didn\'t answer');
-      });
-    }
-
-    for (var k = 0; k < sources.length; k++) {
-      final src = sources[k];
-      src.$3().timeout(src.$4).then((l) {
-        if (gen == _gen) results[k] = (src.$1, l);
-      }).catchError((_) {
-        if (gen == _gen) failed.add(src.$2);
-      }).whenComplete(() {
-        pending--;
-        update();
-      });
-    }
-    update();
-  }
-
-  // ---------- top 10 ebooks / audiobooks: best match to the search, then most popular ----------
-
-  /// How popular each result is (0 to about 40), set when its source answers.
-  static final _pop = Expando<double>();
-
-  /// Popularity from where a result came: its place in the source's own list (each source lists its most
-  /// popular or most relevant first, worth up to `byOrder`), Apple's rating counts, and seeders for torrents.
-  static List<Item> _rated(List<Item> l, double byOrder) {
-    for (var k = 0; k < l.length; k++) {
-      final i = l[k];
-      var p = byOrder * (1 - k / math.max(l.length, 10));
-      final e = i.ebook;
-      if (e != null) {
-        final n = AppleBooks.ratings[e.url];
-        if (n != null) p += math.min(20, math.log(n + 1) / math.ln2 * 2); // 1k ratings ≈ +20
-        final seeds = RegExp(r'(\d+)\s*seeders?').firstMatch(e.author);
-        if (seeds != null) p += math.min(30, math.log(int.parse(seeds.group(1)!) + 1) / math.ln2 * 5); // 63+ seeders ≈ +30
-      }
-      _pop[i] = p;
-    }
-    return l;
-  }
-
-  /// How well a result matches what was typed: 0 (not at all) to 1 (every word, title starts with it).
-  static double _match(Item i, String q) {
-    final want = Meta.words(q);
-    if (want.isEmpty) return 0;
-    final t = Meta.words(i.title);
-    final all = {...t, ...Meta.words(i.author)};
-    final hits = want.where(all.contains).length / want.length;
-    final inTitle = want.where(t.contains).length / want.length;
-    final starts = i.title.toLowerCase().trim().startsWith(q.toLowerCase().trim()) ? 0.15 : 0.0;
-    return math.min(1, hits * 0.6 + inTitle * 0.25 + starts);
-  }
-
-  static final _derivRe = RegExp(r'\b(unofficial|quiz|quizbook|trivia|study guide|summary|companion|workbook|analysis|movie|illustrated|journal|notebook|coloring|colouring|cookbook|sparknotes|cliffsnotes)\b');
-  static final _collRe = RegExp(r"\b(collection|collector's|box(ed)? set|omnibus|complete series|trilogy|saga|\d+[- ]books?|four-book|three-book|bundle)\b");
-
-  /// The 10 best of one kind across every source: a good match first, then the most popular. One per title and author.
-  static List<Item> _top(List<(String, List<Item>)> res, String q, bool audio) {
-    final scored = <(double, Item)>[];
-    // The same book turning up in several sources is a good sign it is the real one (a quiz book or fan guide
-    // with the same title usually turns up once).
-    String vkey(Item i) => '${Meta.words(i.title).join(' ')}|${Meta.words(i.author).isEmpty ? '' : Meta.words(i.author).last}';
-    final votes = <String, int>{};
-    for (final (_, items) in res) {
-      for (final i in items) {
-        final e = i.ebook;
-        if (e != null && RegExp(r'seeders?|torbox').hasMatch(e.author.toLowerCase())) continue;
-        votes[vkey(i)] = (votes[vkey(i)] ?? 0) + 1;
-      }
-    }
-    for (final (_, items) in res) {
-      for (final i in items) {
-        if (isAudiobook(i) != audio) continue;
-        final m = _match(i, q);
-        if (m < 0.5) continue; // not really what was searched for
-        final e = i.ebook;
-        if (e != null && RegExp(r'seeders?').hasMatch(e.author)) continue; // torrent results have their own section below
-        var s = m * 100 + (_pop[i] ?? 0) + math.min(40, 10.0 * ((votes[vkey(i)] ?? 1) - 1));
-        final ql = q.toLowerCase(), tl = i.title.toLowerCase();
-        // Books about the book, and boxed sets, come after the book itself unless that's what was searched for.
-        if (!_derivRe.hasMatch(ql) && _derivRe.hasMatch(tl)) s -= 60;
-        if (!_collRe.hasMatch(ql) && _collRe.hasMatch(tl)) s -= 35;
-        if (Meta.words(i.title).join(' ') == Meta.words(q).join(' ')) s += 40;
-        if (e != null && e.url.startsWith('apple:') && !AppleBooks.isEnglish(e.url)) s -= 50;
-        scored.add((s, i));
-      }
-    }
-    scored.sort((a, b) => b.$1.compareTo(a.$1));
-    final seen = <String>{};
-    final out = <Item>[];
-    for (final (_, i) in scored) {
-      final k = '${Meta.words(i.title).join(' ')}|${Meta.words(i.author).take(2).join(' ')}';
-      if (!seen.add(k)) continue;
-      out.add(i);
-      if (out.length == 10) break;
-    }
-    return out;
-  }
-
-  // Each section shows its top few results; "Show all" opens up the rest of that section.
-  static const _preview = 4;
-  static final Set<String> _expanded = {};
-
-  @override
-  Widget build(BuildContext context) {
-    final res = lastResults;
-    // Only the rows on screen get built (ListView.builder), so long result lists don't slow anything down.
-    final topE = res == null ? const <Item>[] : _top(res, lastQuery, false);
-    final topA = res == null ? const <Item>[] : _top(res, lastQuery, true);
-    String sub(Item i) => i.author.isEmpty ? (isAudiobook(i) ? 'Audiobook' : 'Ebook') : i.author;
-    final rows = <Widget Function()>[
-      () => _header(),
-      if (topE.isNotEmpty) ...[
-        () => sectionTitle('Top ebooks'),
-        for (final i in topE) () => listEntry(context, i, sub(i), showKind: true),
-      ],
-      if (topA.isNotEmpty) ...[
-        () => sectionTitle('Top audiobooks'),
-        for (final i in topA) () => listEntry(context, i, sub(i), showKind: true),
-      ],
-      if (res != null && (topE.isNotEmpty || topA.isNotEmpty)) () => sectionTitle('Everything found, by where it came from'),
-      if (res != null)
-        for (final (title, items) in res)
-          if (items.isNotEmpty) ...[
-            () => _sectionHead(title, items.length),
-            for (final i in items.take(_expanded.contains(title) ? items.length : _preview))
-              () => listEntry(context, i, i.author.isEmpty ? (isAudiobook(i) ? 'Audiobook' : 'Ebook') : i.author, showKind: true),
-          ],
-    ];
-    return ListView.builder(itemCount: rows.length, itemBuilder: (_, k) => rows[k]());
-  }
-
-  Widget _sectionHead(String title, int count) {
-    final open = _expanded.contains(title);
-    return Padding(
-      padding: const EdgeInsets.only(right: 12),
-      child: Row(children: [
-        Expanded(child: sectionTitle(title)),
-        if (count > _preview)
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: TextButton(
-              onPressed: () => setState(() => open ? _expanded.remove(title) : _expanded.add(title)),
-              child: Text(open ? 'Show less' : 'Show all $count', style: const TextStyle(color: C.accent)),
-            ),
-          ),
-      ]),
-    );
-  }
-
-  Widget _header() {
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-        child: Row(children: [
-          Expanded(
-            child: TextField(
-              controller: input,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _go(),
-              decoration: const InputDecoration(hintText: 'Search audiobooks and ebooks'),
-            ),
-          ),
-          const SizedBox(width: 8),
-          PillButton('Go', primary: true, onTap: _go),
-        ]),
-      ),
-      Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text(status, style: const TextStyle(color: C.muted, fontSize: 13))),
-      if (busy) const LinearProgressIndicator(),
-    ]);
-  }
-}
 
 // ---------- Library ----------
 
@@ -279,6 +27,9 @@ class LibraryScreen extends StatefulWidget {
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
+  final _find = TextEditingController();
+  String find = '';
+
   // Redraw whenever anything in the app changes (a download finishes, a series is found, a sort is picked).
   void _changed() {
     if (mounted) setState(() {});
@@ -288,11 +39,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     appChanged.addListener(_changed);
+    libraryKind.addListener(_changed);
   }
 
   @override
   void dispose() {
     appChanged.removeListener(_changed);
+    libraryKind.removeListener(_changed);
+    _find.dispose();
     super.dispose();
   }
 
@@ -428,18 +182,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
         child: ListView(shrinkWrap: true, children: [
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Text('$series  ·  $n ${n == 1 ? 'book' : 'books'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            child: Text('$series  ·  $n ${n == 1 ? 'book' : 'books'}', style: const TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.bold)),
           ),
           ListTile(
             leading: const Icon(Icons.collections_bookmark_outlined, color: C.muted),
-            title: const Text('Match covers', style: TextStyle(color: Colors.white)),
+            title: const Text('Match covers', style: TextStyle(color: C.text)),
             subtitle: const Text('Give every book in the series the same style of cover', style: TextStyle(color: C.muted)),
             onTap: () => Navigator.pop(ctx, 0),
           ),
           if (hasOriginalCovers(ebooks, audio))
             ListTile(
               leading: const Icon(Icons.undo, color: C.muted),
-              title: const Text('Put the original covers back', style: TextStyle(color: Colors.white)),
+              title: const Text('Put the original covers back', style: TextStyle(color: C.text)),
               onTap: () => Navigator.pop(ctx, 1),
             ),
           ListTile(
@@ -524,59 +278,137 @@ class _LibraryScreenState extends State<LibraryScreen> {
         if (changed) refreshApp();
       }();
     }
-    final local = _sorted(ebooks.where((e) => e.isLocal).toList());
-    final online = _sorted(ebooks.where((e) => !e.isLocal).toList());
-    final audio = Store.library().toList();
+    final kind = libraryKind.value;
+    bool hit(String title, String author) => find.trim().isEmpty || '$title $author'.toLowerCase().contains(find.trim().toLowerCase());
+    final books = kind == 2 ? <Ebook>[] : ebooks.where((e) => hit(e.title, e.author)).toList();
+    final audio = kind == 1 ? <Book>[] : Store.library().where((b) => hit(b.title, b.author)).toList();
+    final local = _sorted(books.where((e) => e.isLocal).toList());
+    final online = _sorted(books.where((e) => !e.isLocal).toList());
     if (Store.librarySort == 1) audio.sort((a, b) => _sortTitle(a.title).compareTo(_sortTitle(b.title)));
     if (Store.librarySort == 2) audio.sort((a, b) => _lastName(a.author).compareTo(_lastName(b.author)));
     if (Store.librarySort == 0) audio.sort((a, b) => Store.lastPlayed(b.id).compareTo(Store.lastPlayed(a.id)));
-    final recent = recentItems().take(15).toList();
+    if (Store.librarySort == 4) audio.sort((a, b) => _heard(b).compareTo(_heard(a)));
     final seriesView = Store.librarySort == 5;
-    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
-        child: Row(children: [
-          const Expanded(child: Text('Your Library', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold))),
-          PillButton('+ Add books', onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()))),
-        ]),
+    final grid = Store.libraryGrid && !seriesView;
+    final empty = books.isEmpty && audio.isEmpty;
+    void list(ListKind k) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => BookListPage(k)));
+
+    List<Widget> section(String title, List<(Item, String)> l) => l.isEmpty
+        ? const []
+        : [
+            SliverToBoxAdapter(child: sectionTitle(title)),
+            if (grid)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverLayoutBuilder(builder: (context, box) {
+                  final n = (box.crossAxisExtent / 125).floor().clamp(2, 6).toInt();
+                  final w = (box.crossAxisExtent - 12 * (n - 1)) / n;
+                  return SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 12, mainAxisSpacing: 16, mainAxisExtent: w * 1.5 + 56),
+                    itemCount: l.length,
+                    itemBuilder: (context, i) => gridCover(context, l[i].$1, w),
+                  );
+                }),
+              )
+            else
+              SliverList.builder(itemCount: l.length, itemBuilder: (context, i) => listEntry(context, l[i].$1, l[i].$2)),
+          ];
+
+    return CustomScrollView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, slivers: [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: Segments(const ['All', 'Books', 'Audiobooks'], kind, (i) => libraryKind.value = i, icons: const [Icons.auto_stories, Icons.menu_book, Icons.headphones]),
+        ),
       ),
-      if (recent.isNotEmpty) ...[sectionTitle('Recently read'), coverRow(context, recent, note: readLabel)],
-      SizedBox(
-        height: 44,
-        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), children: [
-          for (var i = 0; i < sorts.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: ChoiceChip(
-                label: Text(sorts[i]),
-                selected: Store.librarySort == i,
-                showCheckmark: false,
-                selectedColor: C.accent,
-                backgroundColor: C.card,
-                labelStyle: TextStyle(color: Store.librarySort == i ? Colors.black : Colors.white, fontWeight: FontWeight.w600),
-                onSelected: (_) => setState(() => Store.librarySort = i),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Row(children: [
+            Expanded(
+              child: SizedBox(
+                height: 44,
+                child: TextField(
+                  controller: _find,
+                  autocorrect: false,
+                  onChanged: (v) => setState(() => find = v),
+                  style: const TextStyle(fontSize: 15),
+                  decoration: InputDecoration(
+                    hintText: 'Find in your library',
+                    contentPadding: EdgeInsets.zero,
+                    prefixIcon: const Icon(Icons.search, size: 20, color: C.muted),
+                    suffixIcon: find.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear',
+                            icon: const Icon(Icons.close, size: 18, color: C.muted),
+                            onPressed: () => setState(() {
+                                  find = '';
+                                  _find.clear();
+                                })),
+                  ),
+                ),
               ),
             ),
-        ]),
+            const SizedBox(width: 8),
+            PopupMenuButton<int>(
+              tooltip: 'Sort',
+              onSelected: (i) => setState(() => Store.librarySort = i),
+              itemBuilder: (_) => [
+                for (var i = 0; i < sorts.length; i++)
+                  PopupMenuItem(
+                    value: i,
+                    child: Row(children: [
+                      Expanded(child: Text(sorts[i], style: TextStyle(color: i == Store.librarySort ? C.accent : C.text))),
+                      if (i == Store.librarySort) const Icon(Icons.check, size: 18, color: C.accent),
+                    ]),
+                  ),
+              ],
+              child: const IgnorePointer(child: IconBox(Icons.sort, tip: 'Sort')),
+            ),
+            const SizedBox(width: 8),
+            IconBox(Store.libraryGrid ? Icons.view_list_outlined : Icons.grid_view, tip: Store.libraryGrid ? 'Show as a list' : 'Show as covers', onTap: () => setState(() => Store.libraryGrid = !Store.libraryGrid)),
+          ]),
+        ),
       ),
-      if (seriesView) ..._bySeries(context, ebooks) else ...[
-        sectionTitle('On this device'),
-        if (local.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: Text('No books on this phone yet. Tap + Add books to import your own files.', style: TextStyle(color: C.muted)),
+      if (find.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: chipRow([
+              pickChip('In progress', false, () => list(ListKind.reading), icon: Icons.timelapse),
+              pickChip('On this phone', false, () => list(ListKind.device), icon: Icons.phone_iphone),
+              pickChip('Finished', false, () => list(ListKind.finished), icon: Icons.check_circle_outline),
+              pickChip('Bookmarks', false, () => list(ListKind.bookmarks), icon: Icons.bookmark_border),
+            ]),
           ),
-        for (final e in local) listEntry(context, Item.e(e), _ebookLabel(e)),
-        if (online.isNotEmpty) ...[
-          sectionTitle('Saved, not downloaded'),
-          for (final e in online) listEntry(context, Item.e(e), _ebookLabel(e)),
-        ],
+        ),
+      if (empty)
+        SliverToBoxAdapter(
+          child: find.isNotEmpty
+              ? EmptyNote(Icons.search_off, 'No match', 'Nothing in your library is called \u201c$find\u201d.', action: PillButton('Search for it instead', primary: true, onTap: () => shellTab.value = 1))
+              : EmptyNote(kind == 2 ? Icons.headphones_outlined : Icons.menu_book_outlined, kind == 2 ? 'No audiobooks yet' : 'Your library is empty', 'Find a book in Search, or add your own files.',
+                  action: Row(mainAxisSize: MainAxisSize.min, children: [
+                    PillButton('Search', primary: true, icon: Icons.search, onTap: () => shellTab.value = 1),
+                    const SizedBox(width: 10),
+                    PillButton('Add files', icon: Icons.add, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()))),
+                  ])),
+        ),
+      if (seriesView) ...[
+        if (books.isNotEmpty) SliverList.list(children: _bySeries(context, books)),
+        if (audio.isNotEmpty) SliverList.list(children: _audioBySeries(context, audio)),
+      ] else ...[
+        ...section('On this phone', [for (final e in local) (Item.e(e), _ebookLabel(e))]),
+        ...section('Saved, not downloaded', [for (final e in online) (Item.e(e), _ebookLabel(e))]),
+        ...section('Audiobooks', [for (final b in audio) (Item.a(b), _audioLabel(b))]),
       ],
-      if (audio.isNotEmpty && seriesView) ..._audioBySeries(context, audio) else if (audio.isNotEmpty) ...[
-        sectionTitle('Audiobooks'),
-        for (final b in audio) listEntry(context, Item.a(b), _audioLabel(b)),
-      ],
+      const SliverToBoxAdapter(child: SizedBox(height: 28)),
     ]);
+  }
+
+  static double _heard(Book b) {
+    final p = Store.audioProgress(b.id), n = Store.chapterCount(b.id);
+    return p == null ? 0 : (n > 0 ? (p.chapter + 1) / n : 0.01);
   }
 }
 
@@ -620,7 +452,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
   Future<void> _sendToTorBox() async {
     final link = torLink.text.trim();
     if (Store.apiKey.isEmpty) {
-      toast(context, 'Save your TorBox key in Settings first');
+      toast(context, 'Add your TorBox key first: open the menu, then TorBox');
       return;
     }
     if (link.isEmpty) return;
@@ -632,7 +464,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
         final name = link.split('/').last.split('?').first.replaceAll('.torrent', '');
         await TorBox.addTorrentFile(Store.apiKey, await Net.bytes(link), name.isEmpty ? 'link' : name);
       }
-      if (mounted) toast(context, 'Sent. It will show under Downloading now on Home.');
+      if (mounted) toast(context, 'Sent. You can watch it in Downloads.');
       torLink.clear();
       refreshApp();
     } catch (x) {
@@ -642,7 +474,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
   @override
   Widget build(BuildContext context) {
-    const h = TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold);
+    const h = TextStyle(color: C.text, fontSize: 20, fontWeight: FontWeight.bold);
     const m = TextStyle(color: C.muted, fontSize: 14);
     return Scaffold(
       appBar: AppBar(title: const Text('Add books')),
@@ -659,7 +491,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
         PillButton('Download and import', primary: true, onTap: _download),
         const SizedBox(height: 28),
         const Text('Send a link to TorBox', style: h),
-        const Text('Paste a magnet or .torrent link you have. It downloads in your TorBox account and shows up on Home.', style: m),
+        const Text('Paste a magnet or .torrent link you have. It downloads in your TorBox account and shows up in Downloads.', style: m),
         TextField(controller: torLink, decoration: const InputDecoration(hintText: 'magnet:?xt=... or https://...torrent')),
         const SizedBox(height: 8),
         PillButton('Send to TorBox', primary: true, onTap: _sendToTorBox),
@@ -668,103 +500,45 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
   }
 }
 
-// ---------- Settings ----------
+// ---------- settings pages (opened from the side menu) ----------
 
-class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
-  @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
-}
-
-class _SettingsScreenState extends State<SettingsScreen> {
-  void _open(Widget page) => Navigator.of(context)
-      .push(MaterialPageRoute(builder: (_) => page))
-      .then((_) {
-        if (mounted) setState(() {});
-      });
-
-  Widget _row(IconData icon, Color color, String title, String sub, Widget page) => ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-        leading: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(color: color.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(10)),
-          child: Icon(icon, color: color, size: 21),
-        ),
-        title: Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-        subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
-        trailing: const Icon(Icons.chevron_right, color: C.muted),
-        onTap: () => _open(page),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    final t = readerThemes[Store.theme % readerThemes.length].$1;
-    return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
-      GestureDetector(onTap: () => _open(const StatsScreen()), child: statsSummary()),
-      const SizedBox(height: 14),
-      _group('Reading', [
-        _row(Icons.text_fields, C.accent, 'Reading', 'Text size ${Store.fontSize}  ·  ${readerFonts[Store.font % readerFonts.length].$1}  ·  ${pageModes[Store.pageMode % pageModes.length]}',
-            const ReadingSettings()),
-        _row(Icons.brightness_6, C.amber, 'Display', '$t theme  ·  brightness ${Store.brightness < 0 ? 'auto' : '${(Store.brightness * 100).round()}%'}',
-            const DisplaySettings()),
-        _row(Icons.headphones, C.purple, 'Audio', 'Speed ${Store.speed}x  ·  skip ${Store.skipSeconds}s', const AudioSettings()),
-      ]),
-      _group('Your stuff', [
-        _row(Icons.bar_chart, C.pink, 'Stats', 'Time read, pages, streaks', const StatsScreen()),
-        _row(Icons.extension_outlined, C.purple, 'Addons',
-            Addons.all().isEmpty ? 'Add catalogs by link, like Nuvio' : '${Addons.enabled().length} on  ·  ${Addons.all().length} installed', const AddonSettings()),
-        _row(Icons.view_agenda_outlined, C.blue, 'Home screen', 'Choose which rows show on Home', const HomeRowSettings()),
-        _row(Icons.cloud_outlined, const Color(0xFF2DD4BF), 'TorBox', Store.apiKey.isEmpty ? 'Not connected' : 'Connected', const TorBoxSettings()),
-        _row(Icons.folder_outlined, C.muted, 'Library & storage', 'Space used, reading history', const StorageSettings()),
-        _row(Icons.save_alt, C.accent, 'Back up & restore', 'Keep your stats and progress safe', const BackupSettings()),
-        _row(Icons.bug_report_outlined, C.amber, 'What went wrong', '${Problems.all().length} recent problems', const ProblemsPage()),
-      ]),
-      _group('', [
-        _row(Icons.info_outline, C.muted, 'About', 'Bad Wolf $appVersion', const AboutPage()),
-      ]),
-    ]);
-  }
-}
-
-const appVersion = '0.3.0';
-
-Widget _group(String title, List<Widget> rows) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (title.isNotEmpty)
-        Padding(padding: const EdgeInsets.fromLTRB(4, 10, 4, 6), child: Text(title.toUpperCase(), style: const TextStyle(color: C.muted, fontSize: 12, letterSpacing: 1))),
-      Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
-        child: Column(children: rows),
-      ),
-    ]);
+const appVersion = '0.4.0';
 
 Widget _head(String t, [String sub = '']) => Padding(
-      padding: const EdgeInsets.fromLTRB(4, 18, 4, 6),
+      padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(t, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-        if (sub.isNotEmpty) Text(sub, style: const TextStyle(color: C.muted, fontSize: 13)),
+        Text(t, style: const TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
+        if (sub.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 3), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13.5, height: 1.4))),
       ]),
     );
 
-// A row of choices where one is picked.
-Widget _choices(List<String> names, int picked, ValueChanged<int> onPick) => Wrap(spacing: 8, runSpacing: 8, children: [
-      for (var i = 0; i < names.length; i++)
-        ChoiceChip(
-          label: Text(names[i]),
-          selected: i == picked,
-          selectedColor: C.accent,
-          backgroundColor: C.card,
-          labelStyle: TextStyle(color: i == picked ? Colors.black : Colors.white),
-          showCheckmark: false,
-          onSelected: (_) => onPick(i),
+/// A setting that's on or off, in its own card.
+Widget _toggle(String title, String sub, bool value, ValueChanged<bool> onChanged) => Container(
+      margin: const EdgeInsets.only(top: 12),
+      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        type: MaterialType.transparency,
+        child: SwitchListTile(
+          contentPadding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+          title: Text(title, style: const TextStyle(color: C.text, fontWeight: FontWeight.w600)),
+          subtitle: sub.isEmpty ? null : Padding(padding: const EdgeInsets.only(top: 3), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13, height: 1.35))),
+          value: value,
+          onChanged: onChanged,
         ),
-    ]);
+      ),
+    );
+
+// A row of choices where one is picked.
+Widget _choices(List<String> names, int picked, ValueChanged<int> onPick) =>
+    Wrap(spacing: 8, runSpacing: 8, children: [for (var i = 0; i < names.length; i++) pickChip(names[i], i == picked, () => onPick(i))]);
 
 Scaffold _page(String title, List<Widget> children) => Scaffold(
-      appBar: AppBar(title: Text(title)),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 32), children: children),
+      appBar: AppBar(),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 40), children: [
+        Text(title, style: const TextStyle(color: C.text, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
+        ...children,
+      ]),
     );
 
 // ---------- Reading ----------
@@ -875,23 +649,11 @@ class _DisplaySettingsState extends State<DisplaySettings> {
         ),
         TextButton(
           onPressed: () => setState(() => Store.brightness = -1),
-          child: Text(b < 0 ? 'Auto ✓' : 'Auto', style: const TextStyle(color: Colors.white)),
+          child: Text(b < 0 ? 'Auto ✓' : 'Auto', style: const TextStyle(color: C.text)),
         ),
       ]),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Keep the screen on while reading', style: TextStyle(color: Colors.white)),
-        subtitle: const Text("Your phone won't lock while a book is open.", style: TextStyle(color: C.muted, fontSize: 13)),
-        value: Store.keepAwake,
-        onChanged: (v) => setState(() => Store.keepAwake = v),
-      ),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Battery saver reading', style: TextStyle(color: Colors.white)),
-        subtitle: const Text('Instant page turns, the screen sleeps after 2 idle minutes, and the Black theme (pure black pixels use no power on an OLED screen).',
-            style: TextStyle(color: C.muted, fontSize: 13)),
-        value: Store.batterySaver,
-        onChanged: (v) => setState(() {
+      _toggle('Keep the screen on while reading', "Your phone won't lock while a book is open.", Store.keepAwake, (v) => setState(() => Store.keepAwake = v)),
+      _toggle('Battery saver reading', 'Instant page turns, the screen sleeps after 2 idle minutes, and the Black theme (pure black pixels use no power on an OLED screen).', Store.batterySaver, (v) => setState(() {
           if (v) {
             Store.p.setInt('bs_prev_theme', Store.theme);
             Store.theme = 3;
@@ -901,8 +663,7 @@ class _DisplaySettingsState extends State<DisplaySettings> {
             Store.p.remove('bs_prev_theme');
           }
           Store.batterySaver = v;
-        }),
-      ),
+        })),
     ]);
   }
 }
@@ -934,14 +695,7 @@ class _AudioSettingsState extends State<AudioSettings> {
       _head('Sleep timer', 'Starts on its own whenever you press play'),
       _choices([for (final s in sleeps) s == 0 ? 'Off' : '$s min'], sleeps.indexOf(Store.sleepDefault).clamp(0, sleeps.length - 1).toInt(),
           (i) => setState(() => Store.sleepDefault = sleeps[i])),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Delete saved audio when finished', style: TextStyle(color: Colors.white)),
-        subtitle: const Text('When you finish an audiobook that is saved on this phone, its audio file is deleted to free space. The book stays in your Library.',
-            style: TextStyle(color: C.muted, fontSize: 13)),
-        value: Store.autoClean,
-        onChanged: (v) => setState(() => Store.autoClean = v),
-      ),
+      _toggle('Delete saved audio when finished', 'When you finish an audiobook that is saved on this phone, its audio file is deleted to free space. The book stays in your Library.', Store.autoClean, (v) => setState(() => Store.autoClean = v)),
       const SizedBox(height: 8),
       const Text('When you press play after a break, the audio starts a few seconds before where you stopped, so you never lose the thread.',
           style: TextStyle(color: C.muted, fontSize: 13)),
@@ -962,7 +716,7 @@ Widget statsSummary() {
     ),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
-        const Text('Your reading', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('Your reading', style: TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.bold)),
         const Spacer(),
         Text(streak > 0 ? '$streak-day streak' : 'No streak yet', style: const TextStyle(color: C.amber, fontWeight: FontWeight.bold)),
       ]),
@@ -974,15 +728,37 @@ Widget statsSummary() {
       ]),
       const SizedBox(height: 12),
       weekBars(),
-      const SizedBox(height: 6),
-      const Text('Tap for all your stats', style: TextStyle(color: C.muted, fontSize: 12)),
+    ]),
+  );
+}
+
+/// Home's small version: this week at a glance.
+Widget homeStats() {
+  final week = Stats.lastDays(7).fold<int>(0, (n, d) => n + d.$2);
+  final streak = Stats.streak;
+  return Panel(
+    margin: EdgeInsets.zero,
+    padding: const EdgeInsets.fromLTRB(18, 14, 12, 12),
+    child: Row(children: [
+      Expanded(
+        flex: 4,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('This week', style: TextStyle(color: C.muted, fontSize: 13, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 2),
+          Text(fmtDuration(week * 1000), style: const TextStyle(color: C.text, fontSize: 25, fontWeight: FontWeight.w800, letterSpacing: -0.6)),
+          const SizedBox(height: 2),
+          Text(streak > 0 ? '$streak-day streak' : 'Read today to start a streak', style: const TextStyle(color: C.amber, fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ]),
+      ),
+      const SizedBox(width: 10),
+      Expanded(flex: 6, child: weekBars()),
     ]),
   );
 }
 
 Widget _mini(String big, String small) => Expanded(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(big, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+        Text(big, style: const TextStyle(color: C.text, fontSize: 22, fontWeight: FontWeight.bold)),
         Text(small, style: const TextStyle(color: C.muted, fontSize: 12)),
       ]),
     );
@@ -996,11 +772,11 @@ Widget weekBars() {
     child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
       for (var i = 0; i < days.length; i++)
         Expanded(
-          child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+          child: Column(mainAxisAlignment: MainAxisAlignment.end, mainAxisSize: MainAxisSize.max, children: [
             if (days[i].$2 >= 60) Text('${days[i].$2 ~/ 60}', style: const TextStyle(color: C.muted, fontSize: 10)),
             Container(
-              height: 4 + 42 * days[i].$2 / most,
-              margin: const EdgeInsets.symmetric(horizontal: 5),
+              height: 4 + 36 * days[i].$2 / most,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
               decoration: BoxDecoration(color: i == days.length - 1 ? C.accent : C.blue.withValues(alpha: 0.7), borderRadius: BorderRadius.circular(4)),
             ),
             const SizedBox(height: 4),
@@ -1024,7 +800,7 @@ class _StatsScreenState extends State<StatsScreen> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
           Text(label, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text(big, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+          Text(big, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 22, fontWeight: FontWeight.bold)),
           Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
         ]),
       );
@@ -1094,15 +870,10 @@ class _HomeRowSettingsState extends State<HomeRowSettings> {
       _head('Rows', 'Choose which rows show on Home.'),
       for (final r in homeRows())
         if (seen.add(r.key))
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(r.key == 'e:author:' ? 'Because you read…' : r.title, style: const TextStyle(color: Colors.white)),
-            value: !hidden.contains(r.key),
-            onChanged: (v) {
-              setState(() => Store.setRowHidden(r.key, !v));
-              refreshApp();
-            },
-          ),
+          _toggle(r.key == 'e:author:' ? 'Because you read…' : r.title, '', !hidden.contains(r.key), (v) {
+            setState(() => Store.setRowHidden(r.key, !v));
+            refreshApp();
+          }),
     ]);
   }
 }
@@ -1151,7 +922,7 @@ class _AddonSettingsState extends State<AddonSettings> {
             const SizedBox(width: 8),
             Expanded(
               child: Text('${a.name}${a.version.isEmpty ? '' : '  v${a.version}'}',
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontWeight: FontWeight.bold, fontSize: 16)),
             ),
             Switch(
               value: a.on,
@@ -1168,19 +939,19 @@ class _AddonSettingsState extends State<AddonSettings> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
-                child: Text('${c.name}  ·  ${c.type == 'audiobook' ? 'audio' : 'books'}', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                child: Text('${c.name}  ·  ${c.type == 'audiobook' ? 'audio' : 'books'}', style: const TextStyle(color: C.text, fontSize: 12)),
               ),
             if (a.search)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
-                child: const Text('Search', style: TextStyle(color: Colors.white, fontSize: 12)),
+                child: const Text('Search', style: TextStyle(color: C.text, fontSize: 12)),
               ),
             if (a.sources)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(8)),
-                child: const Text('Sources', style: TextStyle(color: Colors.white, fontSize: 12)),
+                child: const Text('Sources', style: TextStyle(color: C.text, fontSize: 12)),
               ),
           ]),
           Row(children: [
@@ -1332,7 +1103,7 @@ class _StorageSettingsState extends State<StorageSettings> {
             for (final x in l)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(x.$2, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
+                title: Text(x.$2, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text)),
                 subtitle: Text(sizeLabel(x.$3), style: const TextStyle(color: C.muted)),
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline, color: C.muted),
@@ -1420,13 +1191,9 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
   void initState() {
     super.initState();
     final e = widget.book;
-    // The very same search a book's own page runs (so it finds every copy); the page then keeps only the audiobooks.
-    // Both searches: the book page's own (finds what it finds) and the audiobook category search (finds the names
-    // that only an audiobook search turns up). Copies that show up in both are listed once.
-    feed = SourceFeed([
-      ...Addons.sourceJobs('ebook', (a) => sourceIdFor(a, e), e.title, e.author),
-      ...Addons.sourceJobs('audiobook', (a) => sourceIdFor(a, e), e.title, e.author),
-    ]);
+    // The book page's own search and the audiobook search together (each finds names the other misses); the page keeps
+    // only the audiobooks. Copies that show up in both are listed once.
+    feed = SourceFeed.book(e, audioToo: true);
   }
 
   @override
@@ -1440,7 +1207,7 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
+              Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.bold)),
               if (e.author.isNotEmpty) Text(e.author, style: const TextStyle(color: C.muted)),
             ]),
           ),
@@ -1472,7 +1239,7 @@ class _ProblemsPageState extends State<ProblemsPage> {
       for (final x in l)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
-          child: SelectableText(x, style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.35)),
+          child: SelectableText(x, style: const TextStyle(color: C.text, fontSize: 12.5, height: 1.35)),
         ),
       if (l.isNotEmpty) ...[
         const SizedBox(height: 14),
@@ -1498,7 +1265,7 @@ class AboutPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _page('About', [
         const SizedBox(height: 16),
-        const Text('Bad Wolf', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+        const Text('Bad Wolf', style: TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.bold)),
         const Text('Version $appVersion', style: TextStyle(color: C.muted)),
         _head('Where books come from'),
         const Text(
@@ -1516,13 +1283,41 @@ class EbookDetail extends StatefulWidget {
   State<EbookDetail> createState() => _EbookDetailState();
 }
 
-Widget detailHeader(String cover, String title, String author, String kind, {bool audio = false}) => Column(children: [
-      const SizedBox(height: 8),
-      Cover(cover, width: 170, height: 245, audio: audio),
-      const SizedBox(height: 12),
-      Text(title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-      if (author.isNotEmpty) Text(author, textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
-      Text(kind, textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 12)),
+Widget _heading(String t) => Padding(
+    padding: const EdgeInsets.only(top: 24, bottom: 12), child: Text(t, style: const TextStyle(color: C.text, fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.3)));
+
+Widget _listCard(List<Widget> rows) => Container(
+      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke)),
+      clipBehavior: Clip.antiAlias,
+      child: Material(type: MaterialType.transparency, child: Column(children: rows)),
+    );
+
+/// The top of a book's page: its cover over a soft blur of itself, then its title, author and a few facts.
+Widget detailTop(BuildContext context, String cover, String title, String author, List<Widget> facts, {bool audio = false}) => Stack(children: [
+      Positioned.fill(child: Backdrop(cover)),
+      Padding(
+        padding: EdgeInsets.fromLTRB(20, MediaQuery.paddingOf(context).top + kToolbarHeight, 20, 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Center(
+            child: DecoratedBox(
+              decoration: const BoxDecoration(borderRadius: BorderRadius.all(Radius.circular(16)), boxShadow: [BoxShadow(color: Color(0x99000000), blurRadius: 34, offset: Offset(0, 16))]),
+              child: Cover(cover, width: 164, height: audio && cover.contains('archive.org') ? 164 : 244, radius: 16, audio: audio),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text(title, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 24, height: 1.2, fontWeight: FontWeight.w800, letterSpacing: -0.5)),
+          if (author.isNotEmpty)
+            Center(
+              child: TextButton(
+                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4), minimumSize: const Size(0, 36)),
+                onPressed: author == 'In your TorBox' ? null : () => openAuthor(context, author),
+                child: Text(author, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Wrap(alignment: WrapAlignment.center, spacing: 6, runSpacing: 6, children: facts),
+        ]),
+      ),
     ]);
 
 class _EbookDetailState extends State<EbookDetail> {
@@ -1539,6 +1334,7 @@ class _EbookDetailState extends State<EbookDetail> {
   List<TbFile>? _mine;
   List<Book>? _mineAudio;
   DateTime? notOutUntil; // a pre-order: the book isn't released yet
+  int pages = 0; // of the printed book, 0 when Open Library doesn't say
   String released = ''; // "Released Mar 9, 2021" or "First published 1965", shown under the title
 
   Ebook get e => widget.book;
@@ -1552,11 +1348,12 @@ class _EbookDetailState extends State<EbookDetail> {
           if (info == null) return const SizedBox.shrink();
           final next = info.next;
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 16, bottom: 4),
-              child: Text(next != null ? 'Next in ${info.name}: ${next.book.title}' : 'More in ${info.name}',
-                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            ),
+            sectionTitle(info.name, action: 'See all', onAction: () {
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => SeriesPage(CatSeries(info.name, e.author, [for (final b in info.books) CatBook(b.book, year: b.year < 9999 ? b.year : 0, series: info.name)]))));
+            }),
+            if (next != null)
+              Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: Text('Next: ${next.book.title}', style: const TextStyle(color: C.muted))),
             coverRow(context, [for (final b in info.books) Item.e(b.book)], note: (i) {
               final sb = info.books.firstWhere((b) => identical(b.book, i.ebook));
               return sb.current ? 'This book' : identical(sb, next) ? 'Next' : (sb.year < 9999 ? '${sb.year}' : '');
@@ -1568,7 +1365,12 @@ class _EbookDetailState extends State<EbookDetail> {
   @override
   void initState() {
     super.initState();
-    if (!e.url.startsWith('tbx:')) series = Series.of(e.title, e.author);
+    if (!e.url.startsWith('tbx:')) {
+      series = Series.of(e.title, e.author);
+      OL.printedPages(e.title.split(RegExp(r'[:;(]')).first.trim(), e.author).then((n) {
+        if (n > 0 && mounted) setState(() => pages = n);
+      }).catchError((_) {});
+    }
     about = Blurb.find(e.title, e.author, apple: AppleBooks.about[e.url] ?? '', olWork: e.url.startsWith('ol:') ? e.url.substring(3) : null);
     if (e.url.startsWith('apple:')) {
       AppleBooks.releaseDate(e.url).then((d) {
@@ -1589,7 +1391,7 @@ class _EbookDetailState extends State<EbookDetail> {
     }
     if (!e.isLocal && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
       final type = Addons.typeOf(e); // 'ebook' unless the book is known to be an audiobook
-      addonSources = SourceFeed(Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author), audio: type == 'audiobook');
+      addonSources = SourceFeed.cachedFor(CatBook(e).key, e, audioToo: type == 'audiobook');
     }
     if (Store.apiKey.isNotEmpty && !e.isLocal && !e.url.startsWith('tbx:')) {
       matches = TorBox.files(Store.apiKey).then((fs) =>
@@ -1660,104 +1462,97 @@ class _EbookDetailState extends State<EbookDetail> {
 
   @override
   Widget build(BuildContext context) {
-    final kind = e.isLocal
-        ? 'Ebook  ·  on this device'
-        : e.url.startsWith('ia:')
-            ? 'Scanned book  ·  Internet Archive'
-            : e.url.startsWith('tbx:')
-                ? 'Ebook  ·  in your TorBox'
-                : e.url.startsWith('ol:')
-                    ? 'Book  ·  Open Library'
-                    : e.url.startsWith('apple:')
-                    ? (Addons.typeOf(e) == 'audiobook' ? 'Audiobook  ·  Apple Books' : 'Book  ·  Apple Books')
-                    : e.url.startsWith('addon:')
-                    ? 'Book  ·  ${Addons.find(e.url.split(':')[1])?.name ?? 'Addon'}'
-                    : 'Ebook  ·  Project Gutenberg';
     final pct = (Store.progress(e.id) * 100).round();
     final buttons = <Widget>[];
     if (e.isLocal) {
-      buttons.add(PillButton(pct > 0 ? 'Resume ($pct%)' : 'Read', primary: true, onTap: () => openReader(context, e)));
+      buttons.add(PillButton(pct > 0 && pct < 99 ? 'Resume ($pct%)' : 'Read', icon: Icons.menu_book, primary: true, onTap: () => openReader(context, e)));
       final pair = Sync.audioFor(e);
-      if (pair != null) buttons.add(PillButton('Listen: ${pair.title}', onTap: () => openItem(context, Item.a(pair))));
+      if (pair != null) buttons.add(PillButton('Listen: ${pair.title}', icon: Icons.headphones, onTap: () => openItem(context, Item.a(pair))));
     } else if (e.url.startsWith('ia:')) {
-      buttons.add(PillButton('Download from Internet Archive', primary: true, onTap: () {
+      buttons.add(PillButton('Download from Internet Archive', icon: Icons.download, primary: true, onTap: () {
         addAndOpen(context, () async => Importer.importBytes(await IA.epubBytes(e.url.substring(3)), '${e.title}.epub'), 'Downloading…');
       }));
     } else if (e.url.startsWith('tbx:')) {
       final parts = e.url.split(':');
-      buttons.add(PillButton('Download from your TorBox', primary: true, onTap: () {
+      buttons.add(PillButton('Download from your TorBox', icon: Icons.download, primary: true, onTap: () {
         addAndOpen(context, () => _fromTorBox(parts[1], int.parse(parts[2]), int.parse(parts[3]), e.title), 'Downloading from TorBox…');
       }));
     } else if (catalog) {
       // Copies are listed below as they are found.
     } else {
-      buttons.add(PillButton('Read online (Project Gutenberg)', primary: true, onTap: () => openReader(context, e)));
-      buttons.add(PillButton('Download to this device', onTap: () {
+      buttons.add(PillButton('Read online (Project Gutenberg)', icon: Icons.menu_book, primary: true, onTap: () => openReader(context, e)));
+      buttons.add(PillButton('Download to this phone', icon: Icons.download, onTap: () {
         addAndOpen(context, () async => Importer.importBytes(await Net.bytes(Gutenberg.epubUrl(e.id)), '${e.title}.epub'), 'Downloading…');
       }));
     }
-    if (!e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
-      buttons.add(PillButton('Find the audiobook', onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FindAudiobookPage(e)))));
+    if (addonSources == null && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
+      buttons.add(PillButton('Find the audiobook', icon: Icons.headphones, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FindAudiobookPage(e)))));
     }
+    final onIt = e.isLocal;
+    final audioBook = Addons.typeOf(e) == 'audiobook';
+    final year = AppleBooks.released[e.url]?.year;
+    final facts = <Widget>[
+      tag(audioBook ? 'Audiobook' : 'Ebook', icon: audioBook ? Icons.headphones : Icons.menu_book, fg: audioBook ? C.purple : C.blue),
+      if (onIt) tag('On this phone', icon: Icons.check_circle, bg: C.accentDim, fg: C.accent),
+      if (e.url.startsWith('tbx:')) tag('In your TorBox', icon: Icons.cloud_done_outlined, bg: C.accentDim, fg: C.accent),
+      if (released.isNotEmpty) tag(released) else if (year != null && notOutUntil == null) tag('$year'),
+      if (pages > 0 && !audioBook) tag('About $pages pages'),
+      if (notOutUntil != null) tag('Not out until ${AppleBooks.niceDate(notOutUntil!)}', icon: Icons.event, bg: const Color(0xFF3B2F14), fg: C.amber),
+    ];
+    final free = _ebookOptions(_free ?? const [], _mine ?? const []);
+    final freeAudioOpts = _audioOptions(_freeAudio ?? const [], _mineAudio ?? const []);
     return Scaffold(
-      appBar: AppBar(),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        detailHeader(e.cover, e.title, e.author, released.isEmpty ? kind : '$kind  ·  $released'),
-        if (notOutUntil != null)
-          Center(
-            child: Container(
-              margin: const EdgeInsets.only(top: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(color: const Color(0x33FFB020), borderRadius: BorderRadius.circular(20)),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.event, color: Color(0xFFFFB020), size: 16),
-                const SizedBox(width: 6),
-                Text('Not out yet  ·  ${AppleBooks.niceDate(notOutUntil!)}',
-                    style: const TextStyle(color: Color(0xFFFFB020), fontWeight: FontWeight.w600)),
-              ]),
-            ),
-          ),
-        if (pct > 0) Text('$pct% read', textAlign: TextAlign.center, style: const TextStyle(color: C.accent)),
-        const SizedBox(height: 16),
-        for (final b in buttons) Padding(padding: const EdgeInsets.only(bottom: 8), child: b),
-        if (about != null)
-          FutureBuilder<String>(
-            future: about,
-            builder: (_, s) => (s.data ?? '').isEmpty
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _ExpandText(s.data!),
-                  ),
-          ),
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(backgroundColor: Colors.transparent, actions: [
+        IconButton(tooltip: 'More', icon: const Icon(Icons.more_horiz), onPressed: () => bookMenu(context, Item.e(e))),
+      ]),
+      body: ListView(padding: const EdgeInsets.only(bottom: 40), children: [
+        detailTop(context, e.cover, e.title, e.author, facts, audio: audioBook),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (pct > 0) ...[
+              bar(pct / 100, C.accent),
+              Padding(padding: const EdgeInsets.only(top: 6, bottom: 14), child: Text(pct >= 99 ? 'Finished' : '$pct% read', style: const TextStyle(color: C.muted, fontSize: 13))),
+            ],
+            for (final b in buttons) Padding(padding: const EdgeInsets.only(bottom: 10), child: b),
+            if (about != null)
+              FutureBuilder<String>(
+                future: about,
+                builder: (_, s) => (s.data ?? '').isEmpty ? const SizedBox.shrink() : Padding(padding: const EdgeInsets.only(top: 6, bottom: 6), child: _ExpandText(s.data!)),
+              ),
+            if (addonSources != null) ...[
+              _heading('Copies'),
+              addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil, startAudio: audioBook, pages: pages),
+            ],
+            if (catalog) ...[
+              // Each kind of copy shows the moment it's found: your own TorBox copies don't wait for the free libraries.
+              if (free.isNotEmpty || addonSources == null)
+                _optionSection(_mine?.isNotEmpty ?? false ? 'Yours and free ebooks' : 'Free ebooks', free, 'No free ebook found. You can add your own copy from Library.', pending: _free == null || _mine == null),
+              if (freeAudioOpts.isNotEmpty || addonSources == null)
+                _optionSection(_mineAudio?.isNotEmpty ?? false ? 'Yours and free audiobooks' : 'Free audiobooks', freeAudioOpts, 'No free audiobook found.', pending: _freeAudio == null || _mineAudio == null),
+            ],
+            if (matches != null && !catalog)
+              FutureBuilder<List<TbFile>>(
+                future: matches,
+                builder: (_, s) {
+                  final list = s.data ?? [];
+                  if (list.isEmpty) return const SizedBox.shrink();
+                  return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    _heading('Also in your TorBox'),
+                    for (final f in list.take(5))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: PillButton(f.name, icon: Icons.cloud_download_outlined, onTap: () {
+                          addAndOpen(context, () => _fromTorBox(f.kind, f.downloadId, f.fileId, f.name), 'Downloading from TorBox…');
+                        }),
+                      ),
+                  ]);
+                },
+              ),
+          ]),
+        ),
         _seriesRow(),
-        if (catalog) ...[
-          // Each kind of copy shows the moment it's found: your own TorBox copies don't wait for the free libraries.
-          _optionSection('Ebook', Icons.menu_book, _ebookOptions(_free ?? const [], _mine ?? const []),
-              'No free ebook found. You can import your own copy from Library, + Add books.',
-              pending: _free == null || _mine == null),
-          _optionSection('Audiobook', Icons.headphones, _audioOptions(_freeAudio ?? const [], _mineAudio ?? const []), 'No free audiobook found.',
-              pending: _freeAudio == null || _mineAudio == null),
-        ],
-        addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil),
-        if (matches != null && !catalog)
-          FutureBuilder<List<TbFile>>(
-            future: matches,
-            builder: (_, s) {
-              final list = s.data ?? [];
-              if (list.isEmpty) return const SizedBox.shrink();
-              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                const Padding(padding: EdgeInsets.only(top: 12, bottom: 6), child: Text('Also in your TorBox', style: TextStyle(color: C.muted))),
-                for (final f in list.take(5))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: PillButton(f.name, onTap: () {
-                      addAndOpen(context, () => _fromTorBox(f.kind, f.downloadId, f.fileId, f.name), 'Downloading from TorBox…');
-                    }),
-                  ),
-              ]);
-            },
-          ),
       ]),
     );
   }
@@ -1819,61 +1614,22 @@ class _EbookDetailState extends State<EbookDetail> {
     return out.map((x) => x.$2).toList();
   }
 
-  Widget _optionSection(String title, IconData icon, List<_Opt> opts, String none, {bool pending = false}) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Padding(
-        padding: const EdgeInsets.only(top: 14, bottom: 8),
-        child: Row(children: [
-          Icon(icon, color: Colors.white, size: 20),
-          const SizedBox(width: 8),
-          Text(title, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-        ]),
-      ),
-      if (opts.isEmpty) Text(pending ? 'Looking for copies…' : none, style: const TextStyle(color: C.muted)),
-      if (opts.isNotEmpty) _optionCard(opts.first, best: true),
-      if (opts.length > 1)
-        const Padding(padding: EdgeInsets.only(top: 10, bottom: 6), child: Text('Other versions', style: TextStyle(color: C.muted, fontSize: 13))),
-      for (final o in opts.skip(1).take(5)) _optionCard(o),
-      if (pending && opts.isNotEmpty)
-        const Padding(padding: EdgeInsets.only(top: 2), child: Text('Still looking for more…', style: TextStyle(color: C.muted, fontSize: 12))),
-    ]);
-  }
-
-  Widget _optionCard(_Opt o, {bool best = false}) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Material(
-          color: best ? const Color(0xFF12352B) : C.card,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: best ? C.accent : C.stroke)),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: o.onTap,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-              child: Row(children: [
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
-                      Text(o.source, style: TextStyle(color: best ? C.accent : Colors.white, fontWeight: FontWeight.bold)),
-                      if (best) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(color: C.accent, borderRadius: BorderRadius.circular(8)),
-                          child: const Text('Best pick', style: TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
-                        ),
-                      ],
-                    ]),
-                    const SizedBox(height: 3),
-                    Text(o.detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                    Text(o.note, style: const TextStyle(color: C.muted, fontSize: 12)),
-                  ]),
-                ),
-                Icon(Icons.chevron_right, color: best ? C.accent : C.muted),
-              ]),
-            ),
-          ),
-        ),
-      );
+  Widget _optionSection(String title, List<_Opt> opts, String none, {bool pending = false}) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _heading(title),
+        if (opts.isEmpty) Text(pending ? 'Looking for copies…' : none, style: const TextStyle(color: C.muted)),
+        if (opts.isNotEmpty)
+          _listCard([
+            for (final o in opts.take(6))
+              ListTile(
+                contentPadding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+                title: Text(o.detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                subtitle: Text('${o.source}  ·  ${o.note}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 13)),
+                trailing: const Icon(Icons.chevron_right, color: C.muted),
+                onTap: o.onTap,
+              ),
+          ]),
+        if (pending && opts.isNotEmpty) const Padding(padding: EdgeInsets.only(top: 6), child: Text('Still looking for more…', style: TextStyle(color: C.muted, fontSize: 12.5))),
+      ]);
 }
 
 class _Opt {
@@ -1935,62 +1691,82 @@ class _AudioDetailState extends State<AudioDetail> {
   Widget build(BuildContext context) {
     final pr = Store.audioProgress(b.id);
     return Scaffold(
-      appBar: AppBar(),
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(backgroundColor: Colors.transparent, actions: [
+        IconButton(tooltip: 'More', icon: const Icon(Icons.more_horiz), onPressed: () => bookMenu(context, Item.a(b))),
+      ]),
       body: FutureBuilder<List<Chapter>>(
         future: chapters,
         builder: (context, s) {
           final chs = s.data ?? [];
-          return ListView(padding: const EdgeInsets.all(16), children: [
-            detailHeader(b.cover, b.title, b.author, b.id.startsWith('tbx:') ? 'Audiobook  ·  in your TorBox' : 'Audiobook  ·  LibriVox / Internet Archive', audio: true),
-            const SizedBox(height: 16),
-            if (s.hasError) Text("Couldn't load chapters: ${s.error}", style: const TextStyle(color: C.red)),
-            addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover),
-            if (!s.hasData && !s.hasError) const Center(child: CircularProgressIndicator()),
-            if (packGroups != null) ...[
-              sectionTitle('This download holds ${packGroups!.length} audiobooks'),
-              PillButton('Add all ${packGroups!.length} to my library', primary: true, onTap: () {
-                final parts = b.id.split(':');
-                for (var i = 0; i < packGroups!.length; i++) {
-                  Store.addBook(Book('tbx:${parts[1]}:${parts[2]}:f$i', packGroups![i].name, 'In your TorBox'));
-                }
-                refreshApp();
-                toast(context, 'Added ${packGroups!.length} audiobooks');
-              }),
-              for (var i = 0; i < packGroups!.length; i++)
-                ListTile(
-                  title: Text(packGroups![i].name, style: const TextStyle(color: Colors.white)),
-                  subtitle: Text('${packGroups![i].files.length} ${packGroups![i].files.length == 1 ? 'file' : 'chapters'}', style: const TextStyle(color: C.muted)),
-                  trailing: const Icon(Icons.chevron_right, color: C.muted),
-                  onTap: () {
-                    final parts = b.id.split(':');
-                    openItem(context, Item.a(Book('tbx:${parts[1]}:${parts[2]}:f$i', packGroups![i].name, 'In your TorBox')));
-                  },
-                ),
-            ],
-            if (chs.isNotEmpty) ...[
-              if (Sync.bookFor(b) != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: PillButton('Read the ebook instead', onTap: () => openReader(context, Sync.bookFor(b)!)),
-                ),
-              PillButton(pr != null ? 'Resume chapter ${pr.chapter + 1}' : 'Play', primary: true, onTap: () {
-                Audio.play(b, chs, pr?.chapter ?? 0, pr?.positionMs ?? 0);
-                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));
-              }),
-              const SizedBox(height: 8),
-              OfflineButton(b, chs),
-              sectionTitle('Chapters'),
-              for (var i = 0; i < chs.length; i++)
-                ListTile(
-                  dense: true,
-                  title: Text(chs[i].title, style: const TextStyle(color: Colors.white)),
-                  leading: Text('${i + 1}', style: const TextStyle(color: C.muted)),
-                  onTap: () {
-                    Audio.play(b, chs, i, 0);
+          final parts = b.id.split(':');
+          return ListView(padding: const EdgeInsets.only(bottom: 40), children: [
+            detailTop(context, b.cover, b.title, b.author == 'In your TorBox' ? '' : b.author, [
+              tag('Audiobook', icon: Icons.headphones, fg: C.purple),
+              if (b.id.startsWith('tbx:')) tag('In your TorBox', icon: Icons.cloud_done_outlined, bg: C.accentDim, fg: C.accent) else if (!b.id.startsWith('addon:')) tag('LibriVox'),
+              if (Offline.isComplete(b.id)) tag('On this phone', icon: Icons.check_circle, bg: C.accentDim, fg: C.accent),
+              if (chs.length > 1) tag('${chs.length} chapters'),
+            ], audio: true),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (s.hasError)
+                  Panel(margin: EdgeInsets.zero, child: Text("Couldn't load chapters: ${s.error.toString().replaceFirst('Exception: ', '')}", style: const TextStyle(color: C.red))),
+                if (!s.hasData && !s.hasError) const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator())),
+                if (packGroups != null) ...[
+                  _heading('This download holds ${packGroups!.length} audiobooks'),
+                  PillButton('Add all ${packGroups!.length} to my library', primary: true, onTap: () {
+                    for (var i = 0; i < packGroups!.length; i++) {
+                      Store.addBook(Book('tbx:${parts[1]}:${parts[2]}:f$i', packGroups![i].name, 'In your TorBox'));
+                    }
+                    refreshApp();
+                    toast(context, 'Added ${packGroups!.length} audiobooks');
+                  }),
+                  const SizedBox(height: 10),
+                  _listCard([
+                    for (var i = 0; i < packGroups!.length; i++)
+                      ListTile(
+                        title: Text(packGroups![i].name, style: const TextStyle(color: C.text)),
+                        subtitle: Text('${packGroups![i].files.length} ${packGroups![i].files.length == 1 ? 'file' : 'chapters'}', style: const TextStyle(color: C.muted)),
+                        trailing: const Icon(Icons.chevron_right, color: C.muted),
+                        onTap: () => openItem(context, Item.a(Book('tbx:${parts[1]}:${parts[2]}:f$i', packGroups![i].name, 'In your TorBox'))),
+                      ),
+                  ]),
+                ],
+                if (chs.isNotEmpty) ...[
+                  PillButton(pr != null ? 'Resume chapter ${pr.chapter + 1}' : 'Play', icon: Icons.play_arrow, primary: true, onTap: () {
+                    Audio.play(b, chs, pr?.chapter ?? 0, pr?.positionMs ?? 0);
                     Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));
-                  },
-                ),
-            ],
+                  }),
+                  const SizedBox(height: 10),
+                  OfflineButton(b, chs),
+                  if (Sync.bookFor(b) != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: PillButton('Read the ebook instead', icon: Icons.menu_book, onTap: () => openReader(context, Sync.bookFor(b)!)),
+                    ),
+                  _heading('Chapters'),
+                  _listCard([
+                    for (var i = 0; i < chs.length; i++)
+                      ListTile(
+                        dense: true,
+                        minLeadingWidth: 26,
+                        leading: Text('${i + 1}', style: TextStyle(color: pr?.chapter == i ? C.accent : C.muted, fontWeight: FontWeight.w600)),
+                        title: Text(chs[i].title, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: pr?.chapter == i ? C.accent : C.text, fontSize: 14.5)),
+                        trailing: pr?.chapter == i ? const Icon(Icons.equalizer, color: C.accent, size: 18) : null,
+                        onTap: () {
+                          Audio.play(b, chs, i, 0);
+                          Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen()));
+                        },
+                      ),
+                  ]),
+                ],
+                if (addonSources != null) ...[
+                  _heading('Other copies'),
+                  addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover, startAudio: true),
+                ],
+              ]),
+            ),
           ]);
         },
       ),

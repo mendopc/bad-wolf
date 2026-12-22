@@ -31,6 +31,12 @@ const MAX_SOURCES = Number(env('MAX_SOURCES', '15'));
 // The app gives up on an addon after 30 seconds, so every search has to be done well before that.
 // Each indexer is asked on its own; whichever ones answer within this time are used, slow ones are skipped.
 const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '20000'));
+// When the app reads results as they come (stream=1), slow indexers (AudioBookBay, EbookBay...) aren't cut off at
+// SEARCH_TIMEOUT_MS: everything else moves on, and they get this long to answer. Their copies are added late.
+const LATE_TIMEOUT_MS = Number(env('LATE_TIMEOUT_MS', '75000'));
+// Nothing runs longer than this after the app asked (the app itself stops listening a little later).
+const STREAM_MAX_MS = Number(env('STREAM_MAX_MS', '100000'));
+const knownSlow = new Set(); // indexers that missed SEARCH_TIMEOUT_MS lately: not asked several things at once
 
 // Newznab categories: 7000 Books (7020 EBook), 3030 Audio/Audiobook.
 const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030] };
@@ -229,20 +235,27 @@ const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map(
 // Only when every one of them fails does the error reach the app (as "nothing found").
 // onBatch (optional) gets each indexer's new releases the moment that indexer answers, so they can be sent on right away.
 // anyCategory: ask without the book categories too, for indexers that file books under "Other" (LimeTorrents does).
-async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS, onBatch = null, anyCategory = false) {
+// opts.late (an array, streaming only): return at the deadline, but let slow indexers finish; what's still running is
+// pushed there so the caller can wait for it. opts.lateBy: when those have to be done. opts.skip(name): leave one out.
+// opts.note(name, state): told as each indexer is 'waiting', 'answered', 'failed' or 'slow' (never answered).
+async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS, onBatch = null, anyCategory = false, opts = {}) {
+  const hard = opts.late ? Math.max(deadline, Math.min(Date.now() + LATE_TIMEOUT_MS, opts.lateBy ?? Infinity)) : deadline;
+  const note = opts.note ?? (() => {});
   // Work out every indexer to ask first, then start them all together, so each error is caught.
   const [prowlarrList, feedLists] = await Promise.all([
     PROWLARR_API_KEY ? prowlarrIndexers() : Promise.resolve([]),
     Promise.all(FEEDS.map(feedsOf)),
   ]);
-  const jobs = []; // { name, run }
+  let jobs = []; // { name, run }
   for (const ix of prowlarrList) {
-    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: (dl = deadline) => prowlarrSearch(query, type, ix.id, dl, !anyCategory, ix.usenet ? 3 : 1) });
+    jobs.push({ name: ix.id ? 'Prowlarr ' + ix.name : 'Prowlarr', run: (dl = hard) => prowlarrSearch(query, type, ix.id, dl, !anyCategory, ix.usenet ? 3 : 1) });
   }
   FEEDS.forEach((f, i) => {
-    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: (dl = deadline) => torznabSearch(part, query, type, dl, !anyCategory) });
+    for (const part of feedLists[i]) jobs.push({ name: part.part ? f.name + ' ' + part.part : f.name, run: (dl = hard) => torznabSearch(part, query, type, dl, !anyCategory) });
   });
+  if (opts.skip) jobs = jobs.filter((j) => !opts.skip(j.name));
   if (!jobs.length) return [];
+  for (const j of jobs) note(j.name, 'waiting');
   const sent = new Set();
   // An indexer that errors (not one that is merely slow) gets one more try: they flake, and a copy that shows up
   // on one search but not the next is the most confusing thing to look at.
@@ -251,7 +264,9 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
     await new Promise((r) => setTimeout(r, 1500));
     return j.run(Date.now() + 12000);
   });
-  const done = await Promise.allSettled(jobs.map((j) => tryOnce(j).then((rels) => {
+  const began = Date.now();
+  const settled = new Array(jobs.length).fill(null); // filled in as each one finishes
+  const run = Promise.all(jobs.map((j, i) => tryOnce(j).then((rels) => {
     if (onBatch) {
       const fresh = [];
       for (const rel of rels ?? []) {
@@ -267,19 +282,34 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
         console.error(new Date().toISOString(), 'batch', e.message);
       }
     }
-    return rels;
+    note(j.name, 'answered');
+    const took = Date.now() - began;
+    if (took > SEARCH_TIMEOUT_MS) {
+      console.error(new Date().toISOString(), 'late', JSON.stringify(query), j.name, 'answered after', Math.round(took / 1000) + 's with', rels?.length ?? 0);
+    } else knownSlow.delete(j.name);
+    settled[i] = { status: 'fulfilled', value: rels };
+  }).catch((reason) => {
+    note(j.name, /abort|timeout/i.test(reason?.message ?? String(reason)) ? 'slow' : 'failed');
+    settled[i] = { status: 'rejected', reason };
   })));
+  if (opts.late) {
+    let timer;
+    await Promise.race([run, new Promise((ok) => { timer = setTimeout(ok, Math.max(0, deadline - Date.now())); })]);
+    clearTimeout(timer);
+    if (settled.includes(null)) opts.late.push(run);
+  } else await run;
+  const done = settled.map((d) => d ?? { status: 'rejected', reason: new Error('timeout') });
   const failed = [], slow = [];
   done.forEach((d, i) => {
     if (d.status !== 'rejected') return;
     const why = d.reason?.message ?? String(d.reason);
-    if (/abort|timeout/i.test(why)) slow.push(jobs[i].name);
+    if (/abort|timeout/i.test(why)) { slow.push(jobs[i].name); knownSlow.add(jobs[i].name); }
     else failed.push(why.startsWith(jobs[i].name) ? why : jobs[i].name + ': ' + why);
   });
   const answered = done.length - failed.length - slow.length;
   if (slow.length || failed.length) {
     console.error(new Date().toISOString(), 'search', JSON.stringify(query), answered + '/' + done.length + ' answered' +
-      (slow.length ? '; too slow: ' + slow.join(', ') : '') + (failed.length ? '; failed: ' + failed.join('; ') : ''));
+      (slow.length ? (opts.late ? '; still waiting for: ' : '; too slow: ') + slow.join(', ') : '') + (failed.length ? '; failed: ' + failed.join('; ') : ''));
   }
   if (!answered) throw done.find((d) => d.status === 'rejected').reason;
   // The same release from two backends (Jackett and Prowlarr often share indexers): keep the one with more seeders.
@@ -695,6 +725,8 @@ async function toSource(rel, type, base) {
     seeders: rel.seeders ?? null,
     size: rel.size ?? null,
     format: f,
+    title: decodeEntities(rel.title ?? ''),
+    indexer: rel.indexer || (rel.usenet ? 'Usenet' : rel.source || 'Prowlarr'),
     score: Math.round(speedScore(rel, f, type)),
   };
   if (got.kind === 'magnet') out.url = got.url;
@@ -730,7 +762,8 @@ async function sourcesFor(type, id, title, author, base) {
 
 // Like sourcesFor, but hands each indexer's copies to write() as soon as that indexer answers,
 // instead of waiting for the slowest one. Used when the app asks with ?stream=1.
-async function streamSources(type, id, title, author, base, write) {
+// writeStatus gets { answered, waiting, failed, slow } (indexer names) as that changes; alive() is false once the app hung up.
+async function streamSources(type, id, title, author, base, write, writeStatus = () => {}, alive = () => true) {
   if (id.startsWith('r_') || !title) {
     const s = await sourcesFor(type, id, title, author, base);
     if (s.length) write(s);
@@ -739,6 +772,27 @@ async function streamSources(type, id, title, author, base, write) {
   const short = shortTitle(title);
   const ln = lastName(author);
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
+  const late = []; // searches still waiting for a slow indexer
+  const states = new Map();
+  let statusTimer = null;
+  const sendStatus = () => {
+    clearTimeout(statusTimer);
+    statusTimer = null;
+    const by = (x) => [...states].filter(([, v]) => v === x).map(([k]) => k);
+    writeStatus({ answered: by('answered'), waiting: by('waiting'), failed: by('failed'), slow: by('slow') });
+  };
+  // One indexer is asked several times (title, series, author): an answer to any of them counts as answered.
+  const note = (name, state) => {
+    const had = states.get(name);
+    if (had === state || had === 'answered') return;
+    states.set(name, state);
+    statusTimer ??= setTimeout(sendStatus, 250);
+  };
+  const mainBusy = new Set(); // indexers still working on the main search
+  const opts = { late, lateBy: Date.now() + STREAM_MAX_MS, note, skip: null };
+  const mainOpts = { ...opts, note: (n, st) => { st === 'waiting' ? mainBusy.add(n) : mainBusy.delete(n); note(n, st); } };
+  // Extra searches leave out an indexer that is known to be slow and still busy: asking it more only slows it down.
+  const extraOpts = { ...opts, skip: (n) => knownSlow.has(n) && mainBusy.has(n) };
   let count = 0;
   const sentKeys = new Set(); // across every round, so a copy is never sent twice
   const writes = [];
@@ -795,26 +849,33 @@ async function streamSources(type, id, title, author, base, write) {
       // Scenario"), so one book's copies aren't crowded out by the newest books of a long series.
       const pq2 = (shortTitle(series).replace(/^the\s+/i, '') + ' ' + short).trim();
       await Promise.all([
-        searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet),
-        pq2.toLowerCase() === pq.toLowerCase() ? null : searchAll(pq2, type, Date.now() + SEARCH_TIMEOUT_MS, onPack).catch(quiet),
+        searchAll(pq, type, Date.now() + SEARCH_TIMEOUT_MS, onPack, false, extraOpts).catch(quiet),
+        pq2.toLowerCase() === pq.toLowerCase() ? null : searchAll(pq2, type, Date.now() + SEARCH_TIMEOUT_MS, onPack, false, extraOpts).catch(quiet),
       ]);
     })();
   };
   const olSeries = seriesOf(short, author).then((s) => startPacks(s)).catch(quiet);
 
-  await searchAll(q, type, deadline, onBatch).catch(quiet);
+  await searchAll(q, type, deadline, onBatch, false, mainOpts).catch(quiet);
   // Nothing matched: ask again in any category (some indexers file books under "Other"), then the title alone.
-  if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true).catch(quiet);
-  if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch).catch(quiet);
+  if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true, extraOpts).catch(quiet);
+  if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch, false, extraOpts).catch(quiet);
   await olSeries;
   if (packRun) await packRun;
   // Still nothing: indexers often only match a series name ("Dungeon Crawler Carl"), not the book's own title.
   // Search the author's name alone and keep only releases that are this book (sameBook), whatever series they sit in.
-  if ((!count || type === 'audiobook') && author) {
+  if ((!count || type === 'audiobook') && author && alive()) {
     console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, (count ? 'also trying' : 'nothing yet, trying') + ' the author alone:', JSON.stringify(author));
-    await searchAll(author, type, Date.now() + SEARCH_TIMEOUT_MS, onBatch).catch(quiet);
+    await searchAll(author, type, Date.now() + SEARCH_TIMEOUT_MS, onBatch, false, extraOpts).catch(quiet);
   }
-  await Promise.all(writes);
+  // Slow indexers: their copies are written the moment they answer; keep the line open until they're done.
+  for (let n = -1; n !== late.length + writes.length;) {
+    n = late.length + writes.length;
+    await Promise.all(late);
+    if (packRun) await packRun; // a late answer can name the series
+    await Promise.all(writes);
+  }
+  sendStatus();
 }
 
 // ---------- series packs ----------
@@ -932,7 +993,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.7.9',
+  version: '1.8.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -977,11 +1038,14 @@ const server = http.createServer(async (req, res) => {
       if (u.searchParams.get('stream') === '1') {
         // One line of JSON per indexer as it answers ({"sources":[...]}), so the app can show them right away.
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+        res.flushHeaders(); // the app gives up if it hears nothing for 30 seconds
         const write = (s) => {
           if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ sources: s }) + '\n');
         };
         try {
-          await streamSources(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base, write);
+          await streamSources(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base, write,
+            (status) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ sources: [], status }) + '\n'); },
+            () => !res.destroyed);
         } catch (e) {
           console.error(new Date().toISOString(), u.pathname, e.message);
         }

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'data.dart';
+import 'find.dart';
 import 'pages.dart';
 import 'player.dart';
 import 'reader.dart';
@@ -103,40 +104,72 @@ void openItem(BuildContext context, Item i) {
   Navigator.of(context).push(MaterialPageRoute(builder: (_) => e != null ? EbookDetail(e) : AudioDetail(i.audio!)));
 }
 
+/// How far along a book is, 0 to 1, or null when it hasn't been started.
+double? _along(Item i) {
+  final e = i.ebook;
+  if (e != null) {
+    final p = Store.progress(e.id);
+    return p > 0 ? p : null;
+  }
+  final p = Store.audioProgress(i.audio!.id), n = Store.chapterCount(i.audio!.id);
+  return p == null || n == 0 ? null : p.chapter / n;
+}
+
 Widget coverCard(BuildContext context, Item i, {String? note}) {
-  final tag = note ?? (i.audio != null ? 'Audiobook' : 'Ebook');
-  return GestureDetector(
-    onTap: () => openItem(context, i),
-    onLongPress: () => bookMenu(context, i),
-    child: Container(
-      width: 122,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        coverWithCheck(i),
-        const SizedBox(height: 6),
-        Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-        Text(tag, maxLines: 1, style: TextStyle(color: note != null ? C.accent : C.muted, fontSize: 11)),
-      ]),
+  final along = note == null ? null : _along(i);
+  return Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    child: Pressable(
+      onTap: () => openItem(context, i),
+      onLongPress: () => bookMenu(context, i),
+      child: SizedBox(
+        width: 112,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          coverWithCheck(i, width: 112, height: 166),
+          const SizedBox(height: 8),
+          Text(i.title, maxLines: along == null ? 2 : 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.25, fontWeight: FontWeight.w600)),
+          if (along != null) Padding(padding: const EdgeInsets.only(top: 6, bottom: 4), child: bar(along, C.accent, height: 3.5)),
+          Text(note ?? (i.author.isEmpty ? (isAudiobook(i) ? 'Audiobook' : 'Ebook') : i.author),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
+        ]),
+      ),
     ),
   );
 }
 
+/// A cover in the Library grid, as wide as its column.
+Widget gridCover(BuildContext context, Item i, double w) {
+  final along = _along(i);
+  return Pressable(
+    onTap: () => openItem(context, i),
+    onLongPress: () => bookMenu(context, i),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      coverWithCheck(i, width: w, height: w * 1.5),
+      const SizedBox(height: 7),
+      if (along != null) Padding(padding: const EdgeInsets.only(bottom: 5), child: bar(along, C.accent, height: 3.5)),
+      Text(i.title, maxLines: along != null ? 1 : 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13, height: 1.25, fontWeight: FontWeight.w600)),
+      if (along != null) Text(readLabel(i), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 11.5)),
+    ]),
+  );
+}
+
+const _rowHeight = 242.0;
+
 // Grey cover-shaped boxes, the same size as a loaded row.
 Widget placeholderRow() => SizedBox(
-      height: 222,
+      height: _rowHeight,
       child: ListView(
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         children: [
           for (var k = 0; k < 6; k++)
-            Container(
-              width: 122,
+            Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Cover(''),
-                const SizedBox(height: 8),
-                Container(height: 10, width: 90, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(4))),
+                Container(width: 112, height: 166, decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(12))),
+                const SizedBox(height: 10),
+                Container(height: 10, width: 84, decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(4))),
               ]),
             ),
         ],
@@ -144,50 +177,42 @@ Widget placeholderRow() => SizedBox(
     );
 
 Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? note}) => SizedBox(
-      height: 222,
-      child: ListView(
+      height: _rowHeight,
+      child: ListView.builder(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 10),
-        children: [for (final i in items) coverCard(context, i, note: note?.call(i))],
+        itemCount: items.length,
+        itemBuilder: (context, k) => coverCard(context, items[k], note: note?.call(items[k])),
       ),
     );
 
 /// Whether an item is an audiobook (addon items say which in their own listing).
 bool isAudiobook(Item i) => i.audio != null || Addons.typeOf(i.ebook!) == 'audiobook';
 
-/// A small "Audiobook" / "Ebook" tag, so it's obvious at a glance which one a result is.
-Widget kindTag(bool audio) => Container(
-      margin: const EdgeInsets.only(bottom: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(audio ? Icons.headphones : Icons.menu_book, size: 12, color: Colors.white),
+Widget listEntry(BuildContext context, Item i, String subtitle) {
+  final along = _along(i);
+  return InkWell(
+    onTap: () => openItem(context, i),
+    onLongPress: () => bookMenu(context, i),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(children: [
+        coverWithCheck(i, width: 54, height: 80, radius: 9),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15.5, height: 1.25, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 3),
+            Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 13)),
+            if (along != null) Padding(padding: const EdgeInsets.only(top: 7), child: bar(along, C.accent, height: 3.5)),
+          ]),
+        ),
         const SizedBox(width: 4),
-        Text(audio ? 'Audiobook' : 'Ebook', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+        IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert, color: C.muted, size: 20), onPressed: () => bookMenu(context, i)),
       ]),
-    );
-
-Widget listEntry(BuildContext context, Item i, String subtitle, {bool showKind = false}) => InkWell(
-      onTap: () => openItem(context, i),
-      onLongPress: () => bookMenu(context, i),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Row(children: [
-          coverWithCheck(i, width: 56, height: 80, radius: 8),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              if (showKind) kindTag(isAudiobook(i)),
-              Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-              Text(subtitle, maxLines: 2, style: const TextStyle(color: C.muted, fontSize: 13)),
-            ]),
-          ),
-        ]),
-      ),
-    );
+    ),
+  );
+}
 
 // ---------- long-press menu ----------
 
@@ -308,17 +333,30 @@ Future<void> bookMenu(BuildContext context, Item i) async {
   }
   final pick = await showModalBottomSheet<int>(
     context: context,
-    backgroundColor: C.panel,
+    isScrollControlled: true,
     builder: (ctx) => SafeArea(
       child: ListView(shrinkWrap: true, children: [
+        sheetHead(''),
         Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(i.title, maxLines: 2, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+          child: Row(children: [
+            Cover(i.cover, width: 44, height: 64, radius: 8, audio: i.audio != null),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 17, height: 1.2, fontWeight: FontWeight.w700)),
+                if (i.author.isNotEmpty) Text(i.author, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 13.5)),
+              ]),
+            ),
+          ]),
         ),
+        const Divider(),
         for (var k = 0; k < opts.length; k++)
           ListTile(
-            leading: Icon(opts[k].$2, color: C.accent),
-            title: Text(opts[k].$1, style: const TextStyle(color: Colors.white)),
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+            leading: Icon(opts[k].$2, color: opts[k].$2 == Icons.delete_outline ? C.red : C.muted),
+            title: Text(opts[k].$1, style: TextStyle(color: opts[k].$2 == Icons.delete_outline ? C.red : C.text, fontSize: 15.5)),
             onTap: () => Navigator.pop(ctx, k),
           ),
       ]),
@@ -564,8 +602,9 @@ class RowStore {
 final Set<String> deadRows = {};
 
 List<RowSpec> homeRows() {
-  final rows = <RowSpec>[const RowSpec('Continue reading', 'c:'), const RowSpec('Recently added', 'r:')];
+  final rows = <RowSpec>[const RowSpec('Continue reading', 'c:')];
   if (Store.apiKey.isNotEmpty) rows.add(const RowSpec('TorBox downloads', 'd:'));
+  rows.addAll(const [RowSpec('Your collections', 'k:'), RowSpec('Your week', 's:'), RowSpec('Recently added', 'r:')]);
   // Seeds are real authors only: books from TorBox carry the placeholder "In your TorBox" until their real author is found.
   final authors = recentItems()
       .map((i) => i.author.trim())
@@ -575,7 +614,7 @@ List<RowSpec> homeRows() {
   for (final a in authors) {
     rows.add(RowSpec('Because you read $a', 'e:author:', () async => (await appleFirst(() => AppleBooks.byAuthor(a), () => OL.byAuthor(a))).where(englishEdition).map(Item.e).toList()));
   }
-  // Rows from addons you installed, in the order they are listed in Settings, Addons.
+  // Rows from addons you installed, in the order they are listed under Addons.
   for (final a in Addons.enabled()) {
     for (final c in a.catalogs) {
       rows.add(RowSpec(c.name, 'x:${a.id}:${c.type}:${c.id}', () async => (await Addons.catalog(a, c)).map((x) => Item.e(x.$2)).toList()));
@@ -639,17 +678,42 @@ Future<List<Item>> torboxItems() async {
 class _HomeScreenState extends State<HomeScreen> {
   Future<List<TbDownload>>? tb;
   Set<String> hide = {};
+  DateTime _asked = DateTime.now();
 
   @override
   void initState() {
     super.initState();
     hide = {...deadRows};
     if (Store.apiKey.isNotEmpty) tb = TorBox.downloads(Store.apiKey, refresh: true);
+    appChanged.addListener(_changed);
+    shellTab.addListener(_back);
+  }
+
+  @override
+  void dispose() {
+    appChanged.removeListener(_changed);
+    shellTab.removeListener(_back);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    setState(() {
+      if (tb == null && Store.apiKey.isNotEmpty) tb = TorBox.downloads(Store.apiKey, refresh: true);
+    });
+  }
+
+  // Back on Home after a while: look at TorBox again.
+  void _back() {
+    if (!mounted || shellTab.value != 0 || Store.apiKey.isEmpty || DateTime.now().difference(_asked).inSeconds < 45) return;
+    _asked = DateTime.now();
+    setState(() => tb = TorBox.downloads(Store.apiKey, refresh: true));
   }
 
   Future<void> _reload() async {
     rowCache.clear();
     deadRows.clear();
+    _asked = DateTime.now();
     setState(() {
       hide = {};
       if (Store.apiKey.isNotEmpty) tb = TorBox.downloads(Store.apiKey, refresh: true);
@@ -659,25 +723,158 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final hidden = Store.hiddenRows();
-    final children = <Widget>[_header(), _tiles()];
+    final going = recentItems().where((i) => i.ebook == null ? !Stats.isFinished('a${i.audio!.id}') : Store.progress(i.ebook!.id) < 0.99).toList();
+    final children = <Widget>[];
+    if (!hidden.contains('c:')) children.add(going.isEmpty ? _welcome() : _hero(going.first));
     for (final r in homeRows()) {
       if (hidden.contains(r.key) || hide.contains(r.title)) continue;
       if (r.key == 'c:') {
-        final items = recentItems().where((i) => i.ebook == null || Store.progress(i.ebook!.id) < 0.99).take(15).toList();
-        if (items.isNotEmpty) children.addAll([sectionTitle(r.title), coverRow(context, items, note: readLabel)]);
+        if (going.length > 1) children.addAll([sectionTitle('Continue reading'), coverRow(context, going.skip(1).take(15).toList(), note: readLabel)]);
+      } else if (r.key == 'k:') {
+        children.add(_collections());
+      } else if (r.key == 's:') {
+        children.add(Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Pressable(onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatsScreen())), child: homeStats())));
       } else if (r.key == 'r:') {
         final list = Store.ebooks()..sort((a, b) => Store.added(b.id).compareTo(Store.added(a.id)));
-        if (list.isNotEmpty) children.addAll([sectionTitle(r.title), coverRow(context, list.take(15).map(Item.e).toList())]);
+        if (list.isNotEmpty) children.addAll([sectionTitle(r.title, action: 'Library', onAction: () => goTab(context, 2, library: 0)), coverRow(context, list.take(15).map(Item.e).toList())]);
       } else if (r.key == 'd:') {
-        children.add(_torboxCards());
+        children.add(_downloading());
       } else {
         children.add(KeyedSubtree(key: ValueKey('row:${r.title}'), child: _asyncRow(r)));
       }
     }
     // A big cache keeps rows that were built around, so scrolling back up doesn't rebuild and re-measure them.
     return RefreshIndicator(
-        onRefresh: _reload, child: ListView(padding: const EdgeInsets.only(bottom: 24), cacheExtent: 4000, children: children));
+        color: C.accent,
+        backgroundColor: C.card,
+        onRefresh: _reload,
+        child: ListView(padding: const EdgeInsets.only(bottom: 28), cacheExtent: 4000, physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), children: children));
   }
+
+  /// The book you're in the middle of, one tap from where you stopped.
+  Widget _hero(Item i) {
+    final e = i.ebook, b = i.audio;
+    double frac;
+    if (e != null) {
+      frac = Store.progress(e.id);
+    } else {
+      final p = Store.audioProgress(b!.id), n = Store.chapterCount(b.id);
+      frac = p == null || n == 0 ? 0 : (p.chapter / n);
+    }
+    final canRead = e != null && (e.isLocal || e.url.startsWith('http'));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: Pressable(
+        onTap: () => openItem(context, i),
+        onLongPress: () => bookMenu(context, i),
+        child: Container(
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(24), border: Border.all(color: C.stroke), color: C.panel),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(children: [
+            Positioned.fill(child: Opacity(opacity: 0.55, child: Backdrop(i.cover))),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(children: [
+                Cover(i.cover, width: 104, height: 154, radius: 13, audio: b != null),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(b != null ? 'KEEP LISTENING' : 'KEEP READING', style: const TextStyle(color: C.accent, fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 1.4)),
+                    const SizedBox(height: 6),
+                    Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 19, height: 1.2, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+                    if (i.author.isNotEmpty && i.author != 'In your TorBox')
+                      Padding(padding: const EdgeInsets.only(top: 3), child: Text(i.author, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 13.5))),
+                    const SizedBox(height: 10),
+                    bar(frac, C.accent),
+                    const SizedBox(height: 5),
+                    Text(readLabel(i), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5)),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 38,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: C.accent, foregroundColor: Colors.black, padding: const EdgeInsets.symmetric(horizontal: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                        icon: Icon(b != null ? Icons.play_arrow : Icons.menu_book, size: 18),
+                        label: const Text('Resume', style: TextStyle(fontWeight: FontWeight.w700)),
+                        onPressed: () => canRead ? openReader(context, e) : openItem(context, i),
+                      ),
+                    ),
+                  ]),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _welcome() => Panel(
+        margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('What will you read next?', style: TextStyle(color: C.text, fontSize: 21, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+          const SizedBox(height: 6),
+          const Text('Find a book or audiobook, and the one you start will wait for you here.', style: TextStyle(color: C.muted, fontSize: 14, height: 1.4)),
+          const SizedBox(height: 16),
+          PillButton('Find a book', primary: true, icon: Icons.search, onTap: () => goTab(context, 1)),
+        ]),
+      );
+
+  Widget _collections() {
+    final books = Store.ebooks(), audio = Store.library();
+    Widget tile(String name, int n, List<String> covers, int kind) => Expanded(
+          child: Pressable(
+            onTap: () => goTab(context, 2, library: kind),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(8, 14, 8, 14),
+              decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(20), border: Border.all(color: C.stroke)),
+              child: Column(children: [
+                coverFan(covers, height: 92),
+                const SizedBox(height: 10),
+                Text(name, style: const TextStyle(color: C.text, fontSize: 16, fontWeight: FontWeight.w700)),
+                Text('$n ${n == 1 ? 'title' : 'titles'}', style: const TextStyle(color: C.muted, fontSize: 13)),
+              ]),
+            ),
+          ),
+        );
+    List<String> withCovers(Iterable<String> l) => l.where((c) => c.isNotEmpty).take(3).toList();
+    return Column(children: [
+      sectionTitle('Your collections'),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(children: [
+          tile('Books', books.length, withCovers(books.map((e) => e.cover)), 1),
+          const SizedBox(width: 12),
+          tile('Audiobooks', audio.length, withCovers(audio.map((b) => b.cover)), 2),
+        ]),
+      ),
+    ]);
+  }
+
+  /// Only there while TorBox is fetching something; Downloads has the whole list.
+  Widget _downloading() => FutureBuilder<List<TbDownload>>(
+        future: tb,
+        builder: (context, s) {
+          final l = (s.data ?? const <TbDownload>[]).where((x) => !x.finished && !x.failed).toList();
+          if (l.isEmpty) return const SizedBox.shrink();
+          return Pressable(
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DownloadsPage())),
+            child: Panel(
+              margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text('Downloading ${l.length} ${l.length == 1 ? 'thing' : 'things'}', style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w700))),
+                  const Icon(Icons.chevron_right, color: C.muted),
+                ]),
+                for (final x in l.take(2)) downloadLine(x),
+              ]),
+            ),
+          );
+        },
+      );
 
   Widget _asyncRow(RowSpec r) {
     final memo = '${r.key}|${r.title}'; // both author rows share a key, so include the title
@@ -701,7 +898,7 @@ class _HomeScreenState extends State<HomeScreen> {
           sectionTitle(r.title),
           done
               ? SizedBox(
-                  height: 222,
+                  height: _rowHeight,
                   child: Center(
                     child: GestureDetector(
                       onTap: () => setState(() {
@@ -717,178 +914,117 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
   }
+}
 
-  Widget _header() {
-    final h = DateTime.now().hour;
-    final greet = h < 5 ? 'Up late?' : (h < 12 ? 'Good morning' : (h < 17 ? 'Good afternoon' : 'Good evening'));
-    final reading = recentItems().where((i) => i.ebook == null || Store.progress(i.ebook!.id) < 0.99).length;
-    final base = reading == 0 ? 'Nothing in progress yet. Pick something below.' : '$reading ${reading == 1 ? 'book' : 'books'} in progress.';
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: C.stroke),
-        gradient: const LinearGradient(colors: [Color(0xFF17324A), C.panel, Color(0xFF1A1F33)], begin: Alignment.topLeft, end: Alignment.bottomRight),
-      ),
+Widget downloadLine(TbDownload x) => Padding(
+      padding: const EdgeInsets.only(top: 12),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('$greet,', style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
-        const Text('ready to read?', style: TextStyle(color: C.accent, fontSize: 24, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        FutureBuilder<List<TbDownload>>(
-          future: tb,
-          builder: (_, s) {
-            final active = s.data?.where((d) => !d.finished && !d.failed).length ?? 0;
-            return Text(active > 0 ? '$base $active downloading in TorBox.' : base, style: const TextStyle(color: C.muted, fontSize: 14));
-          },
-        ),
+        Row(children: [
+          Expanded(
+              child: Text(x.name.isEmpty ? 'Untitled download' : x.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600))),
+          const SizedBox(width: 10),
+          Text(x.failed ? 'Failed' : '${(x.progress * 100).round()}%', style: TextStyle(color: x.failed ? C.red : C.blue, fontSize: 13, fontWeight: FontWeight.w700)),
+        ]),
+        const SizedBox(height: 7),
+        if (!x.failed) bar(x.progress, C.blue),
+        const SizedBox(height: 5),
+        Text([if (!x.failed) x.state.isEmpty ? 'downloading' : x.state.split(' ').first, if (x.size > 0) sizeLabel(x.size)].join('  \u00b7  '), style: const TextStyle(color: C.muted, fontSize: 12.5)),
       ]),
     );
+
+// ---------- Downloads ----------
+
+/// What TorBox is fetching, what it has finished, and a way to send it a link.
+class DownloadsPage extends StatefulWidget {
+  const DownloadsPage({super.key});
+  @override
+  State<DownloadsPage> createState() => _DownloadsPageState();
+}
+
+class _DownloadsPageState extends State<DownloadsPage> {
+  List<TbDownload>? all;
+  String? error;
+  Timer? timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    // Progress keeps moving while the page is open.
+    timer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (all?.any((x) => !x.finished && !x.failed) ?? false) _load();
+    });
   }
 
-  void _list(ListKind k) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => BookListPage(k)));
-
-  Widget _tile(String label, String big, String small, Color color, {VoidCallback? open}) => GestureDetector(
-        onTap: open,
-        child: Container(
-          width: 150,
-          margin: const EdgeInsets.symmetric(horizontal: 4),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold))),
-              if (open != null) Icon(Icons.chevron_right, color: color, size: 16),
-            ]),
-            const SizedBox(height: 6),
-            Text(big, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-            Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
-          ]),
-        ),
-      );
-
-  Widget _tiles() {
-    final ebooks = Store.ebooks();
-    final started = ebooks.where((e) => Store.progress(e.id) > 0).toList();
-    final finished = Stats.finished;
-    final reading = started.where((e) => Store.progress(e.id) < 0.99).length;
-    final audio = Store.library();
-    final marks = ebooks.fold<int>(0, (n, e) => n + Store.bookmarks(e.id).length);
-    return SizedBox(
-      height: 110,
-      child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(8, 12, 8, 0), children: [
-        _tile('On this device', '${ebooks.where((e) => e.isLocal).length}', 'ebooks', C.accent, open: () => _list(ListKind.device)),
-        _tile('Reading', '$reading', 'in progress', C.blue, open: () => _list(ListKind.reading)),
-        _tile('Time reading', fmtDuration(Stats.readMs + Stats.listenMs), Stats.streak > 0 ? '${Stats.streak}-day streak' : 'read today to start a streak', C.pink,
-            open: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatsScreen()))),
-        _tile('Books finished', '$finished', finished == 1 ? 'book read' : 'books read', const Color(0xFF2DD4BF), open: () => _list(ListKind.finished)),
-        _tile('Audiobooks', '${audio.length}', '${audio.where((b) => Store.audioProgress(b.id) != null).length} started', C.amber, open: () => _list(ListKind.audio)),
-        _tile('Bookmarks', '$marks', 'saved pages', C.purple, open: () => _list(ListKind.bookmarks)),
-        if (tb != null)
-          FutureBuilder<List<TbDownload>>(
-            future: tb,
-            builder: (_, s) {
-              if (s.hasError) return _tile('TorBox', '–', "couldn't reach TorBox", C.pink);
-              final d = s.data;
-              if (d == null) return _tile('TorBox', '…', 'checking', C.pink);
-              final ready = d.where((x) => x.finished).length;
-              final going = d.where((x) => !x.finished && !x.failed).length;
-              return _tile('TorBox', '${d.length}', '$ready ready · $going downloading', C.pink, open: () => _list(ListKind.torbox));
-            },
-          ),
-      ]),
-    );
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
   }
 
-  Widget _torboxCards() {
-    return FutureBuilder<List<TbDownload>>(
-      future: tb,
-      builder: (context, s) {
-        final head = Row(children: [
-          const Expanded(child: Text('Downloading now', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold))),
-          GestureDetector(
-            onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen())),
-            child: const Text('Add a link  ›', style: TextStyle(color: C.blue, fontSize: 13)),
-          ),
-        ]);
-        if (s.hasError) {
-          return Panel(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            head,
-            const SizedBox(height: 10),
-            const Text("Couldn't reach TorBox. Check your key in Settings.", style: TextStyle(color: C.muted)),
-          ]));
-        }
-        final d = s.data;
-        if (d == null) {
-          return Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [head, const SizedBox(height: 10), const Text('Loading…', style: TextStyle(color: C.muted))]));
-        }
-        final active = d.where((x) => !x.finished).take(8).toList();
-        final ready = d.where((x) => x.finished).take(6).toList();
-        return Column(children: [
-          Panel(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              head,
-              if (active.isEmpty) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Nothing downloading right now.', style: TextStyle(color: C.muted))),
-              for (final x in active)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
-                      Expanded(
-                          child: Text(x.name.isEmpty ? 'Untitled download' : x.name,
-                              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(color: x.failed ? const Color(0xFF3A1E24) : const Color(0xFF1E2B45), borderRadius: BorderRadius.circular(8)),
-                        child: Text(x.failed ? 'Failed' : (x.state.isEmpty ? 'downloading' : x.state.split(' ').first),
-                            style: TextStyle(color: x.failed ? C.red : C.blue, fontSize: 11)),
-                      ),
-                    ]),
-                    const SizedBox(height: 6),
-                    if (!x.failed)
-                      Row(children: [
-                        Expanded(child: bar(x.progress, C.blue)),
-                        const SizedBox(width: 10),
-                        Text('${(x.progress * 100).round()}%  ·  ${sizeLabel(x.size)}', style: const TextStyle(color: C.muted, fontSize: 12)),
-                      ]),
-                  ]),
-                ),
-            ]),
-          ),
-          if (ready.isNotEmpty)
+  Future<void> _load() async {
+    if (Store.apiKey.isEmpty) return;
+    try {
+      final l = await TorBox.downloads(Store.apiKey, refresh: true);
+      if (mounted) {
+        setState(() {
+          all = l;
+          error = null;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => error = "Couldn't reach TorBox. Check your connection, or your key in the menu under TorBox.");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = all?.where((x) => !x.finished).toList() ?? const <TbDownload>[];
+    final done = all?.where((x) => x.finished).toList() ?? const <TbDownload>[];
+    void add() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()));
+    return Scaffold(
+      appBar: AppBar(actions: [IconButton(tooltip: 'Add a link', icon: const Icon(Icons.add_link), onPressed: add)]),
+      body: RefreshIndicator(
+        color: C.accent,
+        backgroundColor: C.card,
+        onRefresh: _load,
+        child: ListView(padding: const EdgeInsets.only(bottom: 40), physics: const AlwaysScrollableScrollPhysics(), children: [
+          const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16), child: Text('Downloads', style: TextStyle(color: C.text, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.8))),
+          if (Store.apiKey.isEmpty)
+            EmptyNote(Icons.cloud_off_outlined, 'TorBox isn\'t connected', 'Add your TorBox key to download books and audiobooks.',
+                action: PillButton('Connect TorBox', primary: true, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TorBoxSettings())).then((_) => _load())))
+          else if (error != null && all == null)
+            EmptyNote(Icons.cloud_off_outlined, 'No answer from TorBox', error!, action: PillButton('Try again', onTap: _load))
+          else if (all == null)
+            const Padding(padding: EdgeInsets.all(48), child: Center(child: CircularProgressIndicator()))
+          else ...[
+            sectionTitle('Downloading now'),
             Panel(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Recently downloaded', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
-                for (final x in ready)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Row(children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(color: const Color(0xFF163A2E), borderRadius: BorderRadius.circular(10)),
-                        child: const Icon(Icons.check, color: C.accent, size: 18),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(x.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                          Text(sizeLabel(x.size), style: const TextStyle(color: C.muted, fontSize: 12)),
-                        ]),
-                      ),
-                    ]),
-                  ),
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (active.isEmpty) const Padding(padding: EdgeInsets.only(top: 12), child: Text('Nothing downloading right now.', style: TextStyle(color: C.muted))),
+                for (final x in active) downloadLine(x),
               ]),
             ),
-        ]);
-      },
+            if (done.isNotEmpty) ...[
+              sectionTitle('Ready in TorBox', action: 'Open', onAction: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BookListPage(ListKind.torbox)))),
+              for (final x in done.take(40))
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                  leading: Container(
+                      width: 36, height: 36, decoration: BoxDecoration(color: C.accentDim, borderRadius: BorderRadius.circular(11)), child: const Icon(Icons.check, color: C.accent, size: 19)),
+                  title: Text(x.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                  subtitle: Text(sizeLabel(x.size), style: const TextStyle(color: C.muted, fontSize: 12.5)),
+                ),
+            ],
+          ],
+        ]),
+      ),
     );
   }
 }
-
-
 
 // ---------- pick a different cover ----------
 
@@ -911,7 +1047,7 @@ Future<String?> _pickCover(BuildContext context, String title, String author, {b
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Padding(
             padding: EdgeInsets.all(16),
-            child: Text('Pick a cover', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            child: Text('Pick a cover', style: TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.bold)),
           ),
           Expanded(
             child: GridView.count(
@@ -1024,7 +1160,7 @@ class BookListPage extends StatelessWidget {
               if (s.hasError) return Center(child: Text("Couldn't load this list: ${s.error}", style: const TextStyle(color: C.muted)));
               final l = s.data;
               if (l == null) return const Center(child: CircularProgressIndicator());
-              if (l.isEmpty) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(empty, textAlign: TextAlign.center, style: const TextStyle(color: C.muted))));
+              if (l.isEmpty) return Center(child: EmptyNote(Icons.auto_stories_outlined, 'Nothing here yet', empty));
               return ListView(children: [
                 for (final (i, sub) in l)
                   kind == ListKind.bookmarks && i.ebook != null

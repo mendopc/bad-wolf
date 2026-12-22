@@ -54,3 +54,5 @@ Return { "sources": [] } when you have nothing. Bad Wolf shows every source as a
 ### Optional: send sources as you find them
 
 Bad Wolf adds `stream=1` to every sources request. An addon that searches several places can answer with `Content-Type: application/x-ndjson` and write one `{ "sources": [...] }` per line as each place answers; Bad Wolf shows each line's sources right away. Addons that ignore `stream=1` and answer with one JSON object work exactly as before (static files on GitHub Pages included).
+
+A streaming addon can also say how its places are doing: `{ "sources": [], "status": { "answered": ["A"], "waiting": ["B"], "failed": [], "slow": [] } }` (names, sent whenever that changes; the last one counts). Bad Wolf shows it as "Sources (4) · 1 unavailable". Each source may carry `title` (the full release name) and `indexer` (where it was found). Bad Wolf listens for up to 110 seconds.

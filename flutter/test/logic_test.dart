@@ -1,0 +1,94 @@
+import 'dart:io';
+
+import 'package:bad_wolf/catalog.dart';
+import 'package:bad_wolf/data.dart';
+import 'package:bad_wolf/pdftoc.dart';
+import 'package:bad_wolf/sources.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+var _n = 0;
+CatBook book(String title, String author, {int year = 0, int ratings = 0, int editions = 0, String series = '', int pages = 0, bool apple = false}) =>
+    CatBook(Ebook(++_n, title, author, '', '${apple ? 'apple' : 'ol'}:$_n'), year: year, ratings: ratings, editions: editions, series: series, pages: pages);
+
+const addon = Addon('http://x/manifest.json', 'x', 'X', '', '', [], true, true, sources: true);
+AddonSource copy(String name, {String kind = 'magnet', String hash = '', int? seeders, int? size, String indexer = 'Knaben'}) =>
+    AddonSource(addon, 'Prowlarr · $indexer', kind, 'magnet:?xt=urn:btih:$hash', 'EPUB  ·  $name', const [], infoHash: hash, seeders: seeders, size: size);
+
+void main() {
+  group('PDF chapters', () {
+    List<(String, int, int)> read(String f) => PdfToc.read(File('test/fixtures/$f.pdf').readAsBytesSync());
+    const want = [('Part One – “Dawn”', 1, 1), ('Chapter 1', 2, 2), ('Chapter 2 (old\\new)', 2, 5), ('Part Two', 1, 8)];
+    test('plain file', () => expect(read('classic'), want));
+    test('compressed and linearized file', () => expect(read('packed'), want));
+    test('named destinations', () => expect(read('named'), [('One', 1, 2), ('Two', 1, 7)]));
+    test('no outline', () => expect(read('none'), isEmpty));
+    test('encrypted', () => expect(read('locked'), isEmpty));
+    test('pages going backwards are not trusted', () => expect(read('backwards'), isEmpty));
+    test('not a PDF', () => expect(PdfToc.read(File('pubspec.yaml').readAsBytesSync()), isEmpty));
+  });
+
+  group('one entry per book', () {
+    test('titles', () {
+      expect(titleKey('Dungeon Crawler Carl: A LitRPG/Gamelit Adventure'), titleKey('Dungeon Crawler Carl'));
+      expect(titleKey('Dune Messiah (Dune, #2)'), titleKey('Dune Messiah'));
+      expect(titleKey("Dungeon Crawler Carl, Book 2: Carl's Doomsday Scenario"), titleKey('Carl’s Doomsday Scenario'));
+      expect(titleKey('Dune: House Atreides'), isNot(titleKey('Dune')));
+      expect(titleKey('Dune: House Atreides'), isNot(titleKey('Dune: House Harkonnen')));
+      expect(titleKey('Wool 1'), isNot(titleKey('Wool 2')));
+      expect(titleKey('It'), 'it');
+    });
+    test('authors', () {
+      expect(sameWriter('J.K. Rowling', 'J. K. Rowling'), isTrue);
+      expect(sameWriter('Matt Dinniman', 'Matthew Dinniman'), isTrue);
+      expect(sameWriter('Brian Herbert', 'Brian Herbert & Kevin J. Anderson'), isTrue);
+      expect(sameWriter('Frank Herbert', 'Brian Herbert'), isFalse);
+    });
+    test('merging keeps the best of both', () {
+      final l = <CatBook>[];
+      addTo(l, book('Dune', 'Frank Herbert', year: 1965, pages: 604, editions: 120));
+      addTo(l, book('Dune', 'Frank Herbert', ratings: 9000, apple: true));
+      addTo(l, book('Dune: House Atreides', 'Brian Herbert', year: 1999));
+      expect(l.length, 2);
+      expect((l.first.year, l.first.pages, l.first.ratings), (1965, 604, 9000));
+      expect(l.first.e.url, startsWith('apple:'));
+    });
+  });
+
+  test('results: the book, its series in order, box sets, others, then guides', () {
+    final all = [
+      book('Dune Study Guide', 'BookCaps', editions: 9),
+      book('Dune: House Atreides', 'Brian Herbert', year: 1999, editions: 20),
+      book('Children of Dune', 'Frank Herbert', year: 1976, editions: 60, series: 'Dune Chronicles'),
+      book('Dune, Dune Messiah, Children of Dune', 'Frank Herbert', editions: 4),
+      book('Dune Messiah', 'Frank Herbert', year: 1969, editions: 70, series: 'Dune Chronicles'),
+      book('Dune', 'Frank Herbert', year: 1965, editions: 120, series: 'Dune Chronicles'),
+      book('Gardening for All', 'Someone Else'),
+    ];
+    expect([for (final b in orderBooks(all, 'dune')) b.title],
+        ['Dune', 'Dune Messiah', 'Children of Dune', 'Dune, Dune Messiah, Children of Dune', 'Dune: House Atreides', 'Dune Study Guide']);
+  });
+
+  test('narrator and abridged only when the name says so', () {
+    expect(narratorOf('Dune (Unabridged) Read by Scott Brick M4B'), 'Scott Brick');
+    expect(narratorOf('Dungeon Crawler Carl narrated by Jeff Hays'), 'Jeff Hays');
+    expect(narratorOf('Dune by Frank Herbert EPUB'), '');
+    expect(abridgedOf('Dune Unabridged'), 'Unabridged');
+    expect(abridgedOf('Dune (Abridged)'), 'Abridged');
+    expect(abridgedOf('Dune'), '');
+  });
+
+  test('copies: same torrent from two places is one copy, cached first', () {
+    final a = 'a' * 40, b = 'b' * 40;
+    final (good, slow) = rankWith([
+      copy('Dune by Frank Herbert EPUB', hash: a, seeders: 40),
+      copy('Dune by Frank Herbert EPUB', hash: a, seeders: 40, indexer: 'TorrentCSV'),
+      copy('Dune retail EPUB', hash: b, seeders: 2),
+      copy('Dune old EPUB', hash: 'c' * 40, seeders: 1),
+    ], {b}, const {});
+    expect(good.first.src.infoHash, b);
+    expect(good[1].from, ['Knaben', 'TorrentCSV']);
+    expect(slow.length, 1);
+    expect(good[1].src.release, 'Dune by Frank Herbert EPUB');
+    expect(copyLink(good[1].src), startsWith('magnet:?xt=urn:btih:$a'));
+  });
+}

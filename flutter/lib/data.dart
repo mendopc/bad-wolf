@@ -304,6 +304,19 @@ class Store {
   static int chapterCount(String id) => p.getInt('count_$id') ?? 0;
   static void setChapterCount(String id, int n) => p.setInt('count_$id', n);
 
+  static List<String> recentSearches() => p.getStringList('recent_searches') ?? [];
+  static void addSearch(String q) =>
+      p.setStringList('recent_searches', [q, ...recentSearches().where((x) => x.toLowerCase() != q.toLowerCase())].take(10).toList());
+  static void clearSearches() => p.remove('recent_searches');
+
+  /// Search in: 0 both, 1 ebooks, 2 audiobooks.
+  static int get searchIn => p.getInt('search_in') ?? 0;
+  static set searchIn(int v) => p.setInt('search_in', v);
+
+  /// Library as a grid of covers (true) or a list.
+  static bool get libraryGrid => p.getBool('lib_grid') ?? true;
+  static set libraryGrid(bool v) => p.setBool('lib_grid', v);
+
   static double get speed => p.getDouble('speed') ?? 1.0;
   static set speed(double v) => p.setDouble('speed', v);
 
@@ -663,15 +676,8 @@ class Addons {
   static Future<List<(String, Ebook)>> catalog(Addon a, AddonCatalog c) async =>
       _items(a, await Net.text('${a.base}catalog/${Uri.encodeComponent(c.type)}/${Uri.encodeComponent(c.id)}.json'));
 
-  static Future<List<(String, Ebook)>> search(Addon a, String q) async {
-    final out = <(String, Ebook)>[];
-    for (final type in ['ebook', 'audiobook']) {
-      try {
-        out.addAll(_items(a, await Net.text('${a.base}search/$type.json?q=${Uri.encodeQueryComponent(q)}')));
-      } catch (_) {}
-    }
-    return out;
-  }
+  static Future<List<(String, Ebook)>> searchType(Addon a, String type, String q) async =>
+      _items(a, await Net.text('${a.base}search/$type.json?q=${Uri.encodeQueryComponent(q)}'));
 
   /// Asks one addon where this book can be read or heard. `id` is the addon's own id for its items,
   /// or pg:<n>, ia:<id>, lv:<id>, ol:<key> for built-in books.
@@ -679,19 +685,19 @@ class Addons {
   /// shows each indexer's copies right away; any other addon gives one batch with everything.
   /// Titles with a curly apostrophe ("Carl’s") miss most indexer results. Ask with the plain one first; if few copies
   /// turn up, ask once more with the apostrophe left out ("Carls"), and merge what comes back.
-  static Stream<List<AddonSource>> sources(Addon a, String type, String id, String title, String author) async* {
+  static Stream<List<AddonSource>> sources(Addon a, String type, String id, String title, String author, {SourceHealth? health}) async* {
     final plain = title.replaceAll('\u2019', "'").replaceAll('\u2018', "'");
     final seen = <String>{};
     var count = 0;
-    await for (final batch in _sourcesOne(a, type, id, plain, author)) {
+    await for (final batch in _sourcesOne(a, type, id, plain, author, health)) {
       final fresh = [for (final x in batch) if (seen.add(x.url)) x];
       count += fresh.length;
-      if (fresh.isNotEmpty) yield fresh;
+      yield fresh; // also when empty: the addon may have said how its indexers are doing
     }
     final bare = plain.replaceAll("'", '');
     if (bare != plain && count < 5) {
       try {
-        await for (final batch in _sourcesOne(a, type, id, bare, author)) {
+        await for (final batch in _sourcesOne(a, type, id, bare, author, health)) {
           final fresh = [for (final x in batch) if (seen.add(x.url)) x];
           if (fresh.isNotEmpty) yield fresh;
         }
@@ -699,7 +705,7 @@ class Addons {
     }
   }
 
-  static Stream<List<AddonSource>> _sourcesOne(Addon a, String type, String id, String title, String author) async* {
+  static Stream<List<AddonSource>> _sourcesOne(Addon a, String type, String id, String title, String author, SourceHealth? health) async* {
     final u = Uri.parse('${a.base}sources/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}.json')
         .replace(queryParameters: {'title': title, 'author': author, 'stream': '1'});
     final r = await Net.client.send(http.Request('GET', u)..headers.addAll(Net.ua)).timeout(const Duration(seconds: 30));
@@ -709,7 +715,9 @@ class Addons {
       await for (final line in text.transform(const LineSplitter())) {
         if (line.trim().isEmpty) continue;
         try {
-          yield _parseSources(a, jsonDecode(line));
+          final j = jsonDecode(line);
+          if (j is Map && j['status'] is Map) health?.update('${a.id}/$type', j['status'] as Map);
+          yield _parseSources(a, j);
         } catch (_) {} // one bad line doesn't lose the rest
       }
     } else {
@@ -740,15 +748,43 @@ class Addons {
           seeders: n(o['seeders'])?.toInt(),
           size: n(o['size'])?.toInt(),
           format: (o['format'] ?? '').toString(),
+          release: (o['title'] ?? '').toString(),
+          indexer: (o['indexer'] ?? '').toString(),
           score: n(o['score'])?.toDouble()));
     }
     return out;
   }
 
   /// One stream per addon with sources, so each batch of copies can be shown the moment it arrives.
-  static List<Stream<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author) => [
-        for (final a in enabled().where((a) => a.sources)) sources(a, type, idFor(a), title, author),
+  static List<Stream<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author, {SourceHealth? health}) => [
+        for (final a in enabled().where((a) => a.sources)) sources(a, type, idFor(a), title, author, health: health),
       ];
+
+  /// Whether an addon answers right now (null while it isn't known).
+  static Future<bool> reachable(Addon a) async {
+    try {
+      final r = await Net.client.get(Uri.parse(a.url), headers: Net.ua).timeout(const Duration(seconds: 6));
+      return r.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// How the places an addon searches are doing, by name. An addon that doesn't report leaves this empty.
+class SourceHealth {
+  final _by = <String, Map>{};
+  void update(String who, Map status) => _by[who] = status;
+
+  List<String> _names(String k) => {for (final m in _by.values) if (m[k] is List) for (final n in m[k] as List) '$n'}.toList()..sort();
+  List<String> get answered => _names('answered');
+  // The same place can be asked by two searches: one answer is enough.
+  List<String> _but(String k) => _names(k).where((n) => !answered.contains(n)).toList();
+  List<String> get waiting => _but('waiting');
+  List<String> get failed => _but('failed').where((n) => !waiting.contains(n)).toList();
+  List<String> get slow => _but('slow').where((n) => !waiting.contains(n) && !failed.contains(n)).toList();
+  int get total => answered.length + waiting.length + failed.length + slow.length;
+  int get unavailable => failed.length + slow.length;
 }
 
 class AddonSource {
@@ -756,11 +792,24 @@ class AddonSource {
   final String name, kind, url, detail;
   final List<Chapter> chapters;
   // Optional extras an addon can send so the app can rank copies by how soon they'll be ready.
-  final String infoHash, format;
+  final String infoHash, format, _release, _indexer;
   final int? seeders, size;
   final double? score;
   const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters,
-      {this.infoHash = '', this.format = '', this.seeders, this.size, this.score});
+      {this.infoHash = '', this.format = '', String release = '', String indexer = '', this.seeders, this.size, this.score})
+      : _release = release,
+        _indexer = indexer;
+
+  /// The copy's own full name. Addons that don't send it put it last in their details line.
+  String get release {
+    if (_release.trim().isNotEmpty) return _release.trim();
+    final last = detail.split('  \u00b7  ').last.trim();
+    return last.isNotEmpty ? last : name;
+  }
+
+  /// Where it was found: "Prowlarr · 1337x" -> "1337x".
+  String get indexer => _indexer.trim().isNotEmpty ? _indexer.trim() : name.split(' \u00b7 ').last.trim();
+
   bool get toTorBox => kind == 'magnet' || kind == 'torrent';
   bool get usenet => kind == 'nzb';
 }
@@ -895,6 +944,8 @@ bool isAudio(String name) {
 
 class OL {
   static int _id(String key) => 1000000000 + (int.tryParse(RegExp(r'\d+').firstMatch(key)?.group(0) ?? '') ?? key.length);
+
+  static int idOf(String key) => _id(key);
 
   static String coverUrl(int id) => 'https://covers.openlibrary.org/b/id/$id-L.jpg';
 
@@ -1186,6 +1237,14 @@ class Series {
   }
 
   static final _seriesPrefix = RegExp(r'(\bbook|\bvol(ume)?\.?|\bpart|#)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*$', caseSensitive: false);
+
+  /// "Dungeon Crawler Carl, Book 2: Carl's Doomsday Scenario" -> "Carl's Doomsday Scenario"; other titles as they are.
+  static String withoutPrefix(String t) {
+    final i = t.indexOf(':');
+    if (i <= 0 || !_seriesPrefix.hasMatch(t.substring(0, i).trim())) return t;
+    final rest = t.substring(i + 1).trim();
+    return rest.isEmpty ? t : rest;
+  }
 
   /// The part of a title that names the book: "Dune: Messiah" -> "Dune", but "Percy Jackson and the Olympians,
   /// Book One: The Lightning Thief" starts with the series, so the book is what follows the colon.

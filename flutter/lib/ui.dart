@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -8,34 +9,93 @@ import 'data.dart';
 final appChanged = ValueNotifier<int>(0);
 void refreshApp() => appChanged.value++;
 
+/// The tab that's showing: 0 Home, 1 Search, 2 Library.
+final shellTab = ValueNotifier<int>(0);
+
+/// What Library shows: 0 everything, 1 books, 2 audiobooks.
+final libraryKind = ValueNotifier<int>(0);
+
+/// Goes to a tab from anywhere, closing whatever pages are open on top of it.
+void goTab(BuildContext context, int tab, {int? library}) {
+  if (library != null) libraryKind.value = library;
+  shellTab.value = tab;
+  Navigator.of(context).popUntil((r) => r.isFirst);
+}
+
 class C {
-  static const bg = Color(0xFF0B0F17);
-  static const card = Color(0xFF1C2433);
-  static const panel = Color(0xFF131A26);
-  static const stroke = Color(0xFF24324A);
+  static const bg = Color(0xFF0A0C10);
+  static const panel = Color(0xFF12161D);
+  static const card = Color(0xFF1B212B);
+  static const stroke = Color(0xFF232B37);
   static const accent = Color(0xFF34D399);
+  static const accentDim = Color(0xFF11291F);
+  static const text = Color(0xFFF2F5F8);
   static const blue = Color(0xFF60A5FA);
-  static const muted = Color(0xFF94A3B8);
-  static const amber = Color(0xFFF59E0B);
+  static const muted = Color(0xFF93A0B2);
+  static const amber = Color(0xFFF5B84B);
   static const purple = Color(0xFFC084FC);
   static const pink = Color(0xFFF472B6);
+  static const teal = Color(0xFF2DD4BF);
   static const red = Color(0xFFF87171);
 }
 
-ThemeData appTheme() => ThemeData(
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: C.bg,
-      colorScheme: const ColorScheme.dark(primary: C.accent, secondary: C.blue, surface: C.panel),
-      appBarTheme: const AppBarTheme(backgroundColor: C.bg, elevation: 0, foregroundColor: Colors.white),
-      sliderTheme: const SliderThemeData(activeTrackColor: C.accent, thumbColor: C.accent),
-      useMaterial3: true,
-    );
+ThemeData appTheme() {
+  const r = BorderRadius.all(Radius.circular(14));
+  OutlineInputBorder line(Color c) => OutlineInputBorder(borderRadius: r, borderSide: BorderSide(color: c));
+  return ThemeData(
+    brightness: Brightness.dark,
+    useMaterial3: true,
+    scaffoldBackgroundColor: C.bg,
+    splashFactory: InkSparkle.splashFactory,
+    colorScheme: const ColorScheme.dark(
+        primary: C.accent, onPrimary: Colors.black, secondary: C.blue, surface: C.panel, onSurface: C.text, outline: C.stroke),
+    appBarTheme: const AppBarTheme(
+        backgroundColor: C.bg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        foregroundColor: C.text,
+        titleTextStyle: TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.w600)),
+    sliderTheme: const SliderThemeData(
+        activeTrackColor: C.accent, thumbColor: C.text, inactiveTrackColor: C.card, trackHeight: 4, overlayColor: Color(0x2234D399)),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Colors.black : C.muted),
+      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.accent : C.card),
+      trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.accent : C.stroke),
+    ),
+    chipTheme: const ChipThemeData(
+        backgroundColor: C.card, side: BorderSide(color: C.stroke), shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(12)))),
+    inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: C.panel,
+        hintStyle: const TextStyle(color: C.muted),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        border: line(C.stroke),
+        enabledBorder: line(C.stroke),
+        focusedBorder: line(C.accent)),
+    dialogTheme: const DialogThemeData(
+        backgroundColor: C.panel, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(22)))),
+    bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: C.panel,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24)))),
+    popupMenuTheme: const PopupMenuThemeData(
+        color: C.card, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: r, side: BorderSide(color: C.stroke))),
+    snackBarTheme: const SnackBarThemeData(
+        backgroundColor: C.card, contentTextStyle: TextStyle(color: C.text), shape: RoundedRectangleBorder(borderRadius: r, side: BorderSide(color: C.stroke))),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: C.accent, linearTrackColor: C.card),
+    dividerTheme: const DividerThemeData(color: C.stroke, space: 1, thickness: 1),
+    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: C.accent)),
+  );
+}
 
 // Shows a cover from the web or from the app's own folder, with a plain card when there is none.
 class Cover extends StatelessWidget {
   final String src;
   final double width, height;
   final double radius;
+
   /// An audiobook: a small headphones badge sits in the bottom corner.
   final bool audio;
   const Cover(this.src, {super.key, this.width = 110, this.height = 160, this.radius = 12, this.audio = false});
@@ -43,20 +103,31 @@ class Cover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget img;
-    final blank = Container(color: C.card);
+    final blank = Container(
+      decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF202834), Color(0xFF151A22)], begin: Alignment.topLeft, end: Alignment.bottomRight)),
+      child: Center(child: Icon(audio ? Icons.headphones_outlined : Icons.menu_book_outlined, color: const Color(0xFF3B4757), size: (width * 0.34).clamp(14, 60).toDouble())),
+    );
     // Decode covers at the size they're shown, not full size: much less work for big lists of results.
     final cw = (width * MediaQuery.devicePixelRatioOf(context)).round();
+    // Covers fade in over the blank card instead of popping in.
+    Widget fade(BuildContext _, Widget child, int? frame, bool now) => now
+        ? child
+        : Stack(fit: StackFit.expand, children: [
+            blank,
+            AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 220), curve: Curves.easeOut, child: child),
+          ]);
     if (src.startsWith('http')) {
-      img = Image.network(src, fit: BoxFit.cover, cacheWidth: cw, gaplessPlayback: true, errorBuilder: (_, __, ___) => blank);
+      img = Image.network(src, fit: BoxFit.cover, cacheWidth: cw, gaplessPlayback: true, frameBuilder: fade, errorBuilder: (_, __, ___) => blank);
     } else if (src.startsWith('file:')) {
-      img = Image.file(File(Store.path(src.substring(5))), fit: BoxFit.cover, cacheWidth: cw, errorBuilder: (_, __, ___) => blank);
+      img = Image.file(File(Store.path(src.substring(5))), fit: BoxFit.cover, cacheWidth: cw, frameBuilder: fade, errorBuilder: (_, __, ___) => blank);
     } else {
       img = blank;
     }
     final box = Container(
       width: width,
       height: height,
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(radius), border: Border.all(color: C.stroke)),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(radius), color: C.card),
+      foregroundDecoration: BoxDecoration(borderRadius: BorderRadius.circular(radius), border: Border.all(color: const Color(0x18FFFFFF))),
       clipBehavior: Clip.antiAlias,
       child: img,
     );
@@ -65,65 +136,302 @@ class Cover extends StatelessWidget {
     return Stack(children: [
       box,
       Positioned(
-        bottom: 4,
-        left: 4,
+        bottom: 5,
+        left: 5,
         child: Container(
           width: size,
           height: size,
-          decoration: BoxDecoration(color: const Color(0xCC000000), shape: BoxShape.circle, border: Border.all(color: C.accent, width: 1.5)),
-          child: Icon(Icons.headphones, size: size * 0.62, color: C.accent),
+          decoration: const BoxDecoration(color: Color(0xD9000000), shape: BoxShape.circle),
+          child: Icon(Icons.headphones, size: size * 0.6, color: C.accent),
         ),
       ),
     ]);
   }
 }
 
+/// Shrinks a touch while pressed, so covers and cards feel like buttons.
+class Pressable extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap, onLongPress;
+  const Pressable({super.key, required this.child, this.onTap, this.onLongPress});
+  @override
+  State<Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<Pressable> {
+  bool _down = false;
+  void _set(bool v) {
+    if (mounted && _down != v) setState(() => _down = v);
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        onTapDown: (_) => _set(true),
+        onTapUp: (_) => _set(false),
+        onTapCancel: () => _set(false),
+        child: AnimatedScale(scale: _down ? 0.965 : 1, duration: const Duration(milliseconds: 110), curve: Curves.easeOut, child: widget.child),
+      );
+}
+
 class PillButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final bool primary;
-  const PillButton(this.label, {super.key, required this.onTap, this.primary = false});
+  final IconData? icon;
+  const PillButton(this.label, {super.key, required this.onTap, this.primary = false, this.icon});
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        height: 46,
+        height: 48,
         child: ElevatedButton(
           style: ElevatedButton.styleFrom(
             backgroundColor: primary ? C.accent : C.card,
-            foregroundColor: primary ? Colors.black : Colors.white,
-            shape: const StadiumBorder(),
+            foregroundColor: primary ? Colors.black : C.text,
+            surfaceTintColor: Colors.transparent,
+            shadowColor: Colors.transparent,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: primary ? C.accent : C.stroke)),
             elevation: 0,
             padding: const EdgeInsets.symmetric(horizontal: 14),
+            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
           ),
           onPressed: onTap,
-          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
+            if (icon != null) ...[Icon(icon, size: 19), const SizedBox(width: 8)],
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ]),
         ),
       );
 }
 
+/// A square icon button with the same look as the cards.
+class IconBox extends StatelessWidget {
+  final IconData icon;
+  final String tip;
+  final VoidCallback? onTap;
+  final Color color;
+  final int badge;
+  const IconBox(this.icon, {super.key, required this.tip, this.onTap, this.color = C.text, this.badge = 0});
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: tip,
+        child: Material(
+          color: C.panel,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13), side: const BorderSide(color: C.stroke)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Stack(alignment: Alignment.center, children: [
+                Icon(icon, color: color, size: 22),
+                if (badge > 0)
+                  Positioned(
+                    top: 5,
+                    right: 5,
+                    child: Container(
+                      constraints: const BoxConstraints(minWidth: 16),
+                      height: 16,
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(color: C.accent, borderRadius: BorderRadius.circular(8)),
+                      child: Text('$badge', style: const TextStyle(color: Colors.black, fontSize: 10, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+              ]),
+            ),
+          ),
+        ),
+      );
+}
+
+/// Two or three choices side by side with a sliding highlight.
+class Segments extends StatelessWidget {
+  final List<String> names;
+  final List<IconData>? icons;
+  final int picked;
+  final ValueChanged<int> onPick;
+  const Segments(this.names, this.picked, this.onPick, {super.key, this.icons});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 44,
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
+        child: Stack(children: [
+          AnimatedAlign(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment(names.length < 2 ? 0 : -1 + 2 * picked / (names.length - 1), 0),
+            child: FractionallySizedBox(
+              widthFactor: 1 / names.length,
+              heightFactor: 1,
+              child: DecoratedBox(decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(10))),
+            ),
+          ),
+          Row(children: [
+            for (var i = 0; i < names.length; i++)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onPick(i),
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    if (icons != null) ...[Icon(icons![i], size: 17, color: i == picked ? C.accent : C.muted), const SizedBox(width: 6)],
+                    Flexible(
+                      child: Text(names[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: i == picked ? C.text : C.muted, fontWeight: FontWeight.w600, fontSize: 14)),
+                    ),
+                  ]),
+                ),
+              ),
+          ]),
+        ]),
+      );
+}
+
+/// A chip that filters or sorts: filled when it's on.
+Widget pickChip(String label, bool on, VoidCallback onTap, {IconData? icon}) => Material(
+      color: on ? C.accent : C.panel,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: on ? C.accent : C.stroke)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (icon != null) ...[Icon(icon, size: 16, color: on ? Colors.black : C.muted), const SizedBox(width: 6)],
+            Text(label, style: TextStyle(color: on ? Colors.black : C.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      ),
+    );
+
+/// A row of chips that scrolls sideways.
+Widget chipRow(List<Widget> chips, {EdgeInsets padding = const EdgeInsets.symmetric(horizontal: 16)}) => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: padding,
+      child: Row(children: [
+        for (var i = 0; i < chips.length; i++) ...[if (i > 0) const SizedBox(width: 8), chips[i]],
+      ]),
+    );
+
+/// A small coloured label.
+Widget tag(String label, {Color bg = C.card, Color fg = C.text, IconData? icon}) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(7)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (icon != null) ...[Icon(icon, size: 13, color: fg), const SizedBox(width: 4)],
+        Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontSize: 11.5, fontWeight: FontWeight.w600))),
+      ]),
+    );
+
 class Panel extends StatelessWidget {
   final Widget child;
-  final EdgeInsets margin;
-  const Panel({super.key, required this.child, this.margin = const EdgeInsets.fromLTRB(12, 12, 12, 0)});
+  final EdgeInsets margin, padding;
+  const Panel({super.key, required this.child, this.margin = const EdgeInsets.fromLTRB(16, 12, 16, 0), this.padding = const EdgeInsets.all(16)});
 
   @override
   Widget build(BuildContext context) => Container(
         margin: margin,
-        padding: const EdgeInsets.all(16),
+        padding: padding,
         decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke)),
         child: child,
       );
 }
 
-Widget sectionTitle(String t) => Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-      child: Text(t, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+Widget sectionTitle(String t, {String? action, VoidCallback? onAction}) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 26, 16, 10),
+      child: Row(children: [
+        Expanded(child: Text(t, style: const TextStyle(color: C.text, fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.3))),
+        if (action != null)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onAction,
+            child: Padding(
+                padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
+                child: Text(action, style: const TextStyle(color: C.accent, fontSize: 14, fontWeight: FontWeight.w600))),
+          ),
+      ]),
     );
 
-Widget bar(double frac, Color color) => ClipRRect(
+Widget bar(double frac, Color color, {double height = 5}) => ClipRRect(
       borderRadius: BorderRadius.circular(3),
-      child: LinearProgressIndicator(value: frac.clamp(0.0, 1.0).toDouble(), minHeight: 6, color: color, backgroundColor: const Color(0xFF263248)),
+      child: LinearProgressIndicator(value: frac.clamp(0.0, 1.0).toDouble(), minHeight: height, color: color, backgroundColor: const Color(0xFF263040)),
     );
+
+/// The cover, blurred and darkened, behind the top of a page.
+class Backdrop extends StatelessWidget {
+  final String cover;
+  final double height;
+  const Backdrop(this.cover, {super.key, this.height = 420});
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: SizedBox(
+          height: height,
+          width: double.infinity,
+          child: Stack(fit: StackFit.expand, children: [
+            if (cover.isNotEmpty)
+              RepaintBoundary(
+                child: ClipRect(
+                  child: ImageFiltered(
+                    imageFilter: ui.ImageFilter.blur(sigmaX: 36, sigmaY: 36, tileMode: TileMode.clamp),
+                    // Decoded tiny: it's blurred anyway, and this keeps the page quick to open.
+                    child: FittedBox(fit: BoxFit.cover, child: Cover(cover, width: 60, height: 88, radius: 0)),
+                  ),
+                ),
+              ),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x880A0C10), Color(0xCC0A0C10), C.bg], stops: [0, 0.55, 1]),
+              ),
+            ),
+          ]),
+        ),
+      );
+}
+
+/// Nothing here yet: an icon, a line saying so, and what to do about it.
+class EmptyNote extends StatelessWidget {
+  final IconData icon;
+  final String title, text;
+  final Widget? action;
+  const EmptyNote(this.icon, this.title, this.text, {super.key, this.action});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(36, 48, 36, 24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(color: C.panel, shape: BoxShape.circle, border: Border.all(color: C.stroke)),
+              child: Icon(icon, color: C.accent, size: 28)),
+          const SizedBox(height: 16),
+          Text(title, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(text, textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 14, height: 1.4)),
+          if (action != null) ...[const SizedBox(height: 18), action!],
+        ]),
+      );
+}
+
+/// The grab handle at the top of a bottom sheet, with an optional title.
+Widget sheetHead(String title) => Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      Center(
+          child: Container(
+              margin: const EdgeInsets.only(top: 10), width: 38, height: 4, decoration: BoxDecoration(color: const Color(0xFF3A4555), borderRadius: BorderRadius.circular(2)))),
+      if (title.isNotEmpty)
+        Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+            child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 19, fontWeight: FontWeight.w700))),
+    ]);
 
 void toast(BuildContext context, String msg) {
   ScaffoldMessenger.of(context)

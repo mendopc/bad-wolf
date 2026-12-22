@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import 'catalog.dart';
 import 'data.dart';
 import 'packs.dart';
 import 'importer.dart';
@@ -50,7 +52,8 @@ class RankedSource {
   final Speed speed;
   final double score;
   final int? ownedId; // already finished in the user's TorBox
-  const RankedSource(this.src, this.speed, this.score, {this.ownedId});
+  final List<String> from; // every place that listed this copy
+  const RankedSource(this.src, this.speed, this.score, {this.ownedId, this.from = const []});
 }
 
 /// Below this many seeders a torrent that TorBox doesn't already have is usually slow or never finishes.
@@ -80,26 +83,32 @@ String _guessFormat(String t) {
 /// then direct files, then torrents by seeders and format. Slow torrents go in the second list.
 (List<RankedSource>, List<RankedSource>) rankWith(List<AddonSource> list, Set<String> cached, Map<String, int> owned) {
   final good = <RankedSource>[], slow = <RankedSource>[];
-  final seen = <String>{};
+  final places = <String, List<String>>{};
   for (final s in list) {
-    // The same torrent from two indexers: keep the first (they're identical once in TorBox).
-    if (s.infoHash.isNotEmpty && !seen.add(s.infoHash)) continue;
+    // The same torrent from two indexers: keep the first (they're identical once in TorBox) and list both places.
+    final k = s.infoHash.isNotEmpty ? s.infoHash : '${s.release}|${s.size}|${s.indexer}';
+    final had = places[k];
+    if (had != null) {
+      if (!had.contains(s.indexer)) had.add(s.indexer);
+      continue;
+    }
+    final from = places[k] = [s.indexer];
     final pen = _formatPenalty(s);
     if (s.usenet) {
       // Usenet doesn't depend on seeders and is usually quick: above any torrent TorBox still has to fetch,
       // below copies that are already in (or cached by) TorBox, which are ready right away.
-      good.add(RankedSource(s, Speed.usenet, 90 - pen));
+      good.add(RankedSource(s, Speed.usenet, 90 - pen, from: from));
     } else if (!s.toTorBox) {
-      good.add(RankedSource(s, Speed.instant, 100 - pen));
+      good.add(RankedSource(s, Speed.instant, 100 - pen, from: from));
     } else if (owned.containsKey(s.infoHash)) {
-      good.add(RankedSource(s, Speed.owned, 120 - pen, ownedId: owned[s.infoHash]));
+      good.add(RankedSource(s, Speed.owned, 120 - pen, ownedId: owned[s.infoHash], from: from));
     } else if (cached.contains(s.infoHash)) {
-      good.add(RankedSource(s, Speed.instant, 100 - pen));
+      good.add(RankedSource(s, Speed.instant, 100 - pen, from: from));
     } else {
       final seeds = s.seeders;
       final score = s.score ?? ((math.log(math.min(seeds ?? 0, 30) + 1) / math.ln2) * 10 - pen);
       final speed = seeds == null ? Speed.ok : seeds >= 15 ? Speed.fast : seeds >= minSeeders ? Speed.ok : Speed.slow;
-      (speed == Speed.slow ? slow : good).add(RankedSource(s, speed, score));
+      (speed == Speed.slow ? slow : good).add(RankedSource(s, speed, score, from: from));
     }
   }
   int by(RankedSource a, RankedSource b) => b.score.compareTo(a.score);
@@ -115,13 +124,21 @@ class SourceFeed extends ChangeNotifier {
   final _cached = <String>{};
   final _checked = <String>{};
   var _owned = <String, int>{};
-  int pending;
+  int pending = 0;
   List<RankedSource> good = const [], slow = const [];
 
   /// True on an audiobook's page: copies that give no other clue are taken to be audiobooks.
   final bool audio;
 
-  SourceFeed(List<Stream<List<AddonSource>>> jobs, {this.audio = false}) : pending = jobs.length {
+  /// How the indexers are doing, when the addon says so.
+  final SourceHealth health;
+
+  /// The extra audiobook search, run once when it's first wanted.
+  List<Stream<List<AddonSource>>> Function()? _more;
+
+  SourceFeed(List<Stream<List<AddonSource>>> jobs, {this.audio = false, SourceHealth? health, List<Stream<List<AddonSource>>> Function()? audioJobs})
+      : health = health ?? SourceHealth(),
+        _more = audioJobs {
     final key = Store.apiKey;
     if (key.isNotEmpty) {
       TorBox.ownedReady(key).timeout(const Duration(seconds: 15)).then((o) {
@@ -129,29 +146,59 @@ class SourceFeed extends ChangeNotifier {
         _rerank();
       }).catchError((_) {});
     }
-    for (final j in jobs) {
-      var done = false;
-      late final StreamSubscription<List<AddonSource>> sub;
-      Timer? limit;
-      void finish() {
-        if (done) return;
-        done = true;
-        limit?.cancel();
-        pending--;
-        notifyListeners();
-      }
+    jobs.forEach(_listen);
+  }
 
-      sub = j.listen((l) {
-        _all.addAll(l);
-        _rerank();
-        _checkCached(l);
-      }, onError: (_) => finish(), onDone: finish, cancelOnError: true);
-      // An addon gets a minute in all; whatever it sent by then stays.
-      limit = Timer(const Duration(seconds: 60), () {
-        sub.cancel();
-        finish();
-      });
+  /// Every copy of one book: the ebook search, and the audiobook search too ([audioToo] now, otherwise when it's asked for).
+  factory SourceFeed.book(Ebook e, {bool audioToo = false}) {
+    final health = SourceHealth();
+    List<Stream<List<AddonSource>>> jobs(String type) => Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author, health: health);
+    return SourceFeed([...jobs('ebook'), if (audioToo) ...jobs('audiobook')], health: health, audioJobs: audioToo ? null : () => jobs('audiobook'));
+  }
+
+  // Results of the last few books opened from Search, so closing and reopening one doesn't search again.
+  static final _recent = <String, SourceFeed>{};
+  static SourceFeed cachedFor(String key, Ebook e, {bool audioToo = false}) {
+    final f = _recent.remove(key) ?? SourceFeed.book(e, audioToo: audioToo);
+    _recent[key] = f;
+    if (_recent.length > 12) _recent.remove(_recent.keys.first);
+    if (audioToo) f.askAudio();
+    return f;
+  }
+
+  void askAudio() {
+    final m = _more;
+    _more = null;
+    if (m == null) return;
+    m().forEach(_listen);
+    // Asked while a page is being drawn: tell it afterwards.
+    scheduleMicrotask(notifyListeners);
+  }
+
+  void _listen(Stream<List<AddonSource>> j) {
+    pending++;
+    var done = false;
+    late final StreamSubscription<List<AddonSource>> sub;
+    Timer? limit;
+    void finish() {
+      if (done) return;
+      done = true;
+      limit?.cancel();
+      pending--;
+      notifyListeners();
     }
+
+    sub = j.listen((l) {
+      if (l.isEmpty) return notifyListeners(); // only news about the indexers
+      _all.addAll(l);
+      _rerank();
+      _checkCached(l);
+    }, onError: (_) => finish(), onDone: finish, cancelOnError: true);
+    // Slow indexers get most of two minutes; whatever was sent by then stays.
+    limit = Timer(const Duration(seconds: 110), () {
+      sub.cancel();
+      finish();
+    });
   }
 
   void _checkCached(List<AddonSource> l) {
@@ -173,121 +220,268 @@ class SourceFeed extends ChangeNotifier {
   }
 }
 
-/// A section of source cards, quickest first. Hidden when no addon offers sources, or none came back.
+/// Every copy found for a book. Hidden when no addon offers sources.
 Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
-    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false}) {
+    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false, bool startAudio = false, int pages = 0}) {
   if (feed == null) return const SizedBox.shrink();
-  return _SourcesSection(feed, title, author, cover, notOutUntil, audioOnly);
+  return CopiesPanel(feed, title: title, author: author, cover: cover, notOutUntil: notOutUntil, audioOnly: audioOnly, startAudio: startAudio, pages: pages);
 }
 
-class _SourcesSection extends StatefulWidget {
+/// The copies of one book: ebooks and audiobooks apart, filters that narrow the list, and the quickest copies first.
+class CopiesPanel extends StatefulWidget {
   final SourceFeed feed;
   final String title, author, cover;
   final DateTime? notOutUntil;
-  /// Only audiobook copies whose name matches the title (for "Find the audiobook" on an ebook's page).
+
+  /// Only audiobook copies ("Find the audiobook").
   final bool audioOnly;
-  const _SourcesSection(this.feed, this.title, this.author, this.cover, this.notOutUntil, [this.audioOnly = false]);
+  final bool startAudio;
+  final int pages; // of the printed book, 0 when unknown
+  const CopiesPanel(this.feed,
+      {super.key, required this.title, required this.author, required this.cover, this.notOutUntil, this.audioOnly = false, this.startAudio = false, this.pages = 0});
   @override
-  State<_SourcesSection> createState() => _SourcesSectionState();
+  State<CopiesPanel> createState() => _CopiesPanelState();
 }
 
-class _SourcesSectionState extends State<_SourcesSection> {
-  bool showSlow = false;
+class _CopiesPanelState extends State<CopiesPanel> {
+  static const _step = 8;
+  late bool audio = widget.audioOnly || widget.startAudio || widget.feed.audio;
+  int via = 0; // 0 all, 1 torrents, 2 usenet
+  String source = '', format = '';
+  bool ready = false, showPlaces = false;
+  int show = _step;
+
+  @override
+  void initState() {
+    super.initState();
+    if (audio) widget.feed.askAudio();
+  }
+
+  void _set(VoidCallback f) => setState(() {
+        f();
+        show = _step;
+      });
+
+  bool _isReady(RankedSource r) => r.speed == Speed.owned || r.speed == Speed.instant;
+  static String _fmt(AddonSource s, bool audioPage) => _plainFormat(_kindOf(s, audioPage).$2);
+
+  bool _passes(RankedSource r, {bool bySource = true, bool byFormat = true}) {
+    final s = r.src;
+    if (via == 1 && !s.toTorBox) return false;
+    if (via == 2 && !s.usenet) return false;
+    if (ready && !_isReady(r)) return false;
+    if (bySource && source.isNotEmpty && !r.from.contains(source)) return false;
+    if (byFormat && format.isNotEmpty && _fmt(s, widget.feed.audio) != (format == '?' ? '' : format)) return false;
+    return true;
+  }
+
+  Widget _menu(String name, String value, List<(String, String)> options, ValueChanged<String> onPick) {
+    final on = options.isNotEmpty && value != options.first.$1;
+    final label = options.where((o) => o.$1 == value).firstOrNull?.$2 ?? value;
+    return PopupMenuButton<String>(
+      tooltip: name,
+      onSelected: onPick,
+      itemBuilder: (_) => [
+        for (final o in options)
+          PopupMenuItem(
+            value: o.$1,
+            child: Row(children: [
+              Expanded(child: Text(o.$2, style: TextStyle(color: o.$1 == value ? C.accent : C.text, fontWeight: o.$1 == value ? FontWeight.w700 : FontWeight.w400))),
+              if (o.$1 == value) const Icon(Icons.check, size: 18, color: C.accent),
+            ]),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+        decoration: BoxDecoration(color: on ? C.accentDim : C.bg, borderRadius: BorderRadius.circular(12), border: Border.all(color: on ? C.accent : C.stroke)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text('$name  ', style: const TextStyle(color: C.muted, fontSize: 13)),
+          ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 130),
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: on ? C.accent : C.text, fontSize: 13, fontWeight: FontWeight.w600))),
+          const Icon(Icons.unfold_more, size: 16, color: C.muted),
+        ]),
+      ),
+    );
+  }
+
+  Widget _places(SourceHealth h) {
+    Widget line(String what, List<String> names, Color c) => names.isEmpty
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Container(margin: const EdgeInsets.only(top: 5, right: 8), width: 7, height: 7, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+              Expanded(child: Text('$what: ${names.map((n) => n.replaceFirst(RegExp(r'^(Prowlarr|Jackett)( \u00b7)? '), '')).join(', ')}', style: const TextStyle(color: C.muted, fontSize: 12.5, height: 1.4))),
+            ]),
+          );
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => showPlaces = !showPlaces),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Row(children: [
+            AnimatedRotation(turns: showPlaces ? 0.25 : 0, duration: const Duration(milliseconds: 160), child: const Icon(Icons.chevron_right, size: 18, color: C.muted)),
+            const SizedBox(width: 2),
+            Expanded(
+              child: Text(
+                  ['Search sources (${h.total})', if (h.waiting.isNotEmpty) '${h.waiting.length} still looking', if (h.unavailable > 0) '${h.unavailable} unavailable'].join('  ·  '),
+                  style: const TextStyle(color: C.muted, fontSize: 13)),
+            ),
+          ]),
+        ),
+      ),
+      if (showPlaces)
+        Padding(
+          padding: const EdgeInsets.only(left: 6, bottom: 6),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            line('Answered', h.answered, C.accent),
+            line('Still looking', h.waiting, C.blue),
+            line('Too slow', h.slow, C.amber),
+            line('Not working', h.failed, C.red),
+          ]),
+        ),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: widget.feed,
         builder: (context, _) {
           final f = widget.feed;
-          // Same search as a book's own page; here only the audiobook copies are kept (series packs too).
-          bool keep(RankedSource r) => !widget.audioOnly || _kindOf(r.src, false).$1;
-          final good = f.good.where(keep).toList();
-          final slow = f.slow.where(keep).toList();
-          final hidden = f.good.length + f.slow.length - good.length - slow.length;
-          final hiddenNote = widget.audioOnly && hidden > 0
-              ? Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text('$hidden ebook cop${hidden == 1 ? 'y' : 'ies'} hidden.', style: const TextStyle(color: C.muted, fontSize: 13)),
-                )
-              : const SizedBox.shrink();
+          final all = [...f.good, ...f.slow];
+          final audios = all.where((r) => _kindOf(r.src, f.audio).$1).toList();
+          final texts = all.where((r) => !_kindOf(r.src, f.audio).$1).toList();
+          final mine = audio ? audios : texts;
+          final other = audio ? texts : audios;
+          final list = mine.where(_passes).toList();
           final waiting = f.pending > 0;
-          if (good.isEmpty && slow.isEmpty && waiting) {
-            return const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Row(children: [
-                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                SizedBox(width: 10),
-                Expanded(child: Text('Asking your addons…', style: TextStyle(color: C.muted))),
-              ]),
-            );
+          final filtered = via != 0 || ready || source.isNotEmpty || format.isNotEmpty;
+
+          final sources = <String, int>{}, formats = <String, int>{};
+          for (final r in mine) {
+            if (_passes(r, bySource: false)) {
+              for (final n in r.from) {
+                sources[n] = (sources[n] ?? 0) + 1;
+              }
+            }
+            if (_passes(r, byFormat: false)) {
+              final k = _fmt(r.src, f.audio);
+              formats[k.isEmpty ? '?' : k] = (formats[k.isEmpty ? '?' : k] ?? 0) + 1;
+            }
           }
-          if (good.isEmpty && slow.isEmpty) {
+          final byCount = sources.keys.toList()..sort((a, b) => sources[b]!.compareTo(sources[a]!));
+          final head = <Widget>[
+            if (!widget.audioOnly) ...[
+              Segments(
+                ['Ebook  ${texts.length}', 'Audiobook  ${audios.length}'],
+                audio ? 1 : 0,
+                (i) {
+                  if (i == 1) f.askAudio();
+                  _set(() {
+                    audio = i == 1;
+                    source = format = '';
+                  });
+                },
+                icons: const [Icons.menu_book, Icons.headphones],
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (mine.isNotEmpty || filtered)
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                pickChip('Cached on TorBox', ready, () => _set(() => ready = !ready), icon: Icons.bolt),
+                if (mine.any((r) => r.src.usenet) || via != 0)
+                  _menu('Show', '$via', const [('0', 'All'), ('1', 'Torrents'), ('2', 'Usenet')], (v) => _set(() => via = int.parse(v))),
+                if (formats.length > 1 || format.isNotEmpty)
+                  _menu('Format', format, [('', 'All'), for (final k in formats.keys) (k, '${k == '?' ? 'Not stated' : k}  (${formats[k]})')], (v) => _set(() => format = v)),
+                if (sources.length > 1 || source.isNotEmpty)
+                  _menu('Source', source, [('', 'Any'), for (final k in byCount) (k, '$k  (${sources[k]})')], (v) => _set(() => source = v)),
+              ]),
+            if (f.health.total > 0) Padding(padding: const EdgeInsets.only(top: 6), child: _places(f.health)),
+          ];
+
+          final Widget body;
+          if (list.isEmpty && waiting && !(filtered && mine.isNotEmpty)) {
+            body = Column(children: [for (var i = 0; i < 3; i++) const _CopySkeleton()]);
+          } else if (list.isEmpty) {
             final soon = widget.notOutUntil;
-            return Padding(
-              padding: const EdgeInsets.only(top: 14, bottom: 8),
+            final kind = audio ? 'audiobook' : 'ebook';
+            body = Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Row(children: [
-                  Icon(Icons.extension, color: Colors.white, size: 20),
-                  SizedBox(width: 8),
-                  Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                ]),
-                const SizedBox(height: 8),
                 Text(
-                    soon != null
-                        ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet. Check back after it's released."
-                        : "Your addons didn't find this book. Your indexers don't have a copy right now.",
-                    style: const TextStyle(color: C.muted)),
-                hiddenNote,
+                    filtered && mine.isNotEmpty
+                        ? 'No copies match these filters.'
+                        : soon != null
+                            ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet."
+                            : 'No $kind copies found. Your sources don\'t have one right now.',
+                    style: const TextStyle(color: C.muted, height: 1.4)),
+                if (filtered && mine.isNotEmpty)
+                  TextButton(
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                      onPressed: () => _set(() {
+                            via = 0;
+                            ready = false;
+                            source = format = '';
+                          }),
+                      child: const Text('Clear filters'))
+                else if (other.isNotEmpty && !widget.audioOnly)
+                  TextButton(
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                      onPressed: () => _set(() {
+                            audio = !audio;
+                            if (audio) f.askAudio();
+                          }),
+                      child: Text('See ${other.length} ${audio ? 'ebook' : 'audiobook'} ${other.length == 1 ? 'copy' : 'copies'}')),
               ]),
             );
+          } else {
+            body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (var i = 0; i < list.length && i < show; i++)
+                CopyCard(list[i], key: ValueKey('${list[i].src.url}|${list[i].src.infoHash}'), title: widget.title, author: widget.author, cover: widget.cover, best: i == 0 && !filtered && list[i].speed != Speed.slow, audioPage: f.audio, pages: widget.pages),
+              if (list.length > show)
+                Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: PillButton('Show more (${list.length - show} remaining)', onTap: () => setState(() => show += 12))),
+              if (waiting)
+                const Padding(
+                  padding: EdgeInsets.only(top: 12, bottom: 4),
+                  child: Row(children: [
+                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 10),
+                    Expanded(child: Text('Still looking. More copies may show up.', style: TextStyle(color: C.muted, fontSize: 13))),
+                  ]),
+                ),
+            ]);
           }
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Padding(
-              padding: EdgeInsets.only(top: 14, bottom: 8),
-              child: Row(children: [
-                Icon(Icons.extension, color: Colors.white, size: 20),
-                SizedBox(width: 8),
-                Text('From your addons', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-              ]),
-            ),
-            hiddenNote,
-            if (good.isEmpty && !waiting)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8),
-                child: Text('Only slow copies were found (few seeders). They may take a long time or never finish.', style: TextStyle(color: C.muted)),
-              ),
-            for (var i = 0; i < good.length; i++) _sourceCard(context, good[i], widget.title, widget.author, widget.cover, best: i == 0, audioPage: f.audio),
-            if (slow.isNotEmpty)
-              TextButton(
-                onPressed: () => setState(() => showSlow = !showSlow),
-                child: Text(showSlow ? 'Hide slow copies' : 'Show ${slow.length} slow cop${slow.length == 1 ? 'y' : 'ies'} (under $minSeeders seeders)',
-                    style: const TextStyle(color: C.muted)),
-              ),
-            if (showSlow) for (final r in slow) _sourceCard(context, r, widget.title, widget.author, widget.cover, audioPage: f.audio),
-            if (waiting)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(children: [
-                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('Still asking ${f.pending} addon${f.pending == 1 ? '' : 's'}, more copies may show up…',
-                        style: const TextStyle(color: C.muted, fontSize: 13)),
-                  ),
-                ]),
-              ),
-          ]);
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [...head, const SizedBox(height: 4), body]);
         },
       );
 }
 
-(String, Color) _badge(RankedSource r) => switch (r.speed) {
-      Speed.owned => ('In your TorBox', C.accent),
-      Speed.instant => (r.src.toTorBox ? '⚡ Ready now' : '⚡ Direct', C.accent),
-      Speed.usenet => ('Usenet', Colors.white),
-      Speed.fast => ('Fast · ${r.src.seeders} seeders', Colors.white),
-      Speed.ok => (r.src.seeders == null ? 'Torrent' : 'OK · ${r.src.seeders} seeders', Colors.white),
-      Speed.slow => ('Slow · ${r.src.seeders ?? 0} seeder${r.src.seeders == 1 ? '' : 's'}', C.red),
+class _CopySkeleton extends StatelessWidget {
+  const _CopySkeleton();
+  @override
+  Widget build(BuildContext context) {
+    Widget line(double w, double h) => Container(width: w, height: h, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(6)));
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        line(230, 14),
+        const SizedBox(height: 10),
+        Row(children: [line(76, 22), const SizedBox(width: 6), line(56, 22), const SizedBox(width: 6), line(64, 22)]),
+      ]),
+    );
+  }
+}
+
+/// How soon a copy will be readable, in a word.
+(String, Color, Color, IconData) _speedLabel(RankedSource r) => switch (r.speed) {
+      Speed.owned || Speed.instant => ('Ready now', C.accent, Colors.black, Icons.bolt),
+      Speed.usenet || Speed.fast => ('Quick', const Color(0xFF1D4A3A), const Color(0xFF7FE3BC), Icons.speed),
+      Speed.ok => ('Medium', const Color(0xFF453512), C.amber, Icons.speed),
+      Speed.slow => ('Slow', const Color(0xFF4A2226), C.red, Icons.hourglass_bottom),
     };
 
 String _note(RankedSource r) => switch (r.speed) {
@@ -322,185 +516,178 @@ String _note(RankedSource r) => switch (r.speed) {
   return (audioPage, label(''));
 }
 
-Widget _packBadge() => Container(
-      margin: const EdgeInsets.only(bottom: 3, left: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(color: const Color(0xFFE8A33D), borderRadius: BorderRadius.circular(8)),
-      child: const Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(Icons.library_books, size: 12, color: Colors.black),
-        SizedBox(width: 4),
-        Text('SERIES PACK', style: TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
-      ]),
-    );
+String _plainFormat(String kind) => kind.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '').trim();
 
-/// Two pills: what it is (Audiobook / Ebook) and which file type, in its own colour so EPUB, PDF, Kindle, comics and
-/// audio are told apart at a glance. A copy that names no format says so instead of guessing.
-Widget _formatTag(bool audio, String fmt, AddonSource s) {
-  final shown = fmt.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '').trim();
+String copySize(int? bytes) => bytes == null || bytes <= 0
+    ? ''
+    : bytes >= 1000000000
+        ? '${(bytes / 1e9).toStringAsFixed(1)} GB'
+        : bytes >= 1000000
+            ? '${(bytes / 1e6).toStringAsFixed(bytes >= 10000000 ? 0 : 1)} MB'
+            : '${math.max(1, (bytes / 1e3).round())} KB';
+
+/// The labels of a copy: how quick it is, whether TorBox has it, its format, how it comes, and where it was found.
+Widget _tags(RankedSource r, bool audioPage) {
+  final s = r.src;
+  final (isAudio, kind) = _kindOf(s, audioPage);
+  final fmt = _plainFormat(kind);
+  final (speed, bg, fg, icon) = _speedLabel(r);
   final text = '${s.detail} ${s.name}'.toLowerCase();
   // Kindle files go by several extensions: show the one the name gives.
-  final kindleExt = RegExp(r'\b(azw3|azw|mobi|kfx|prc)\b').firstMatch(text)?.group(1)?.toUpperCase();
-  final label = shown == 'Kindle' ? (kindleExt != null ? 'Kindle · $kindleExt' : 'Kindle') : shown;
-  final (Color bg, String hint) = switch (shown) {
-    'EPUB' => (const Color(0xFF1F6B45), 'Opens in the reader'),
-    'PDF' => (const Color(0xFF8A3B2E), 'Fixed pages'),
-    'Kindle' => (const Color(0xFF8A6A1F), 'Converted on the phone'),
-    'Comic' => (const Color(0xFF7A3A78), 'Comic archive'),
-    'M4B' || 'MP3' || 'Audio' => (const Color(0xFF4A3478), ''),
-    'Web' => (const Color(0xFF2F5F7A), 'Read online'),
-    _ => (const Color(0xFF444B5A), ''),
+  final ext = RegExp(r'\b(azw3|azw|mobi|kfx|prc)\b').firstMatch(text)?.group(1)?.toUpperCase();
+  final color = switch (fmt) {
+    'EPUB' => const Color(0xFF1F6B45),
+    'PDF' => const Color(0xFF8A3B2E),
+    'Kindle' => const Color(0xFF7A5C16),
+    'Comic' => const Color(0xFF7A3A78),
+    'M4B' || 'MP3' => const Color(0xFF4A3478),
+    'Web' => const Color(0xFF2F5F7A),
+    _ => C.card,
   };
-  Widget pill(Color c, Widget child) => Container(
-        margin: const EdgeInsets.only(bottom: 3, right: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(8)),
-        child: child,
-      );
-  const w = TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold);
-  return Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
-    pill(
-      audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F),
-      Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(audio ? Icons.headphones : Icons.menu_book, size: 12, color: Colors.white),
-        const SizedBox(width: 4),
-        Text(audio ? 'Audiobook' : 'Ebook', style: w),
-      ]),
-    ),
-    pill(bg, Text(label.isEmpty ? 'Format not stated' : label.toUpperCase(), style: w)),
-    if (hint.isNotEmpty && !audio)
-      Padding(padding: const EdgeInsets.only(bottom: 3), child: Text(hint, style: const TextStyle(color: C.muted, fontSize: 11))),
+  final narrator = isAudio ? narratorOf(s.release) : '';
+  final length = isAudio ? abridgedOf(s.release) : '';
+  return Wrap(spacing: 6, runSpacing: 6, children: [
+    tag(speed, bg: bg, fg: fg, icon: icon),
+    if (r.speed == Speed.owned) tag('In your TorBox', bg: C.accentDim, fg: C.accent, icon: Icons.cloud_done_outlined),
+    if (r.speed == Speed.instant && s.toTorBox) tag('Cached on TorBox', bg: C.accentDim, fg: C.accent, icon: Icons.cloud_done_outlined),
+    tag(fmt.isEmpty ? 'Format not stated' : (fmt == 'Kindle' && ext != null ? 'Kindle · $ext' : fmt), bg: color, fg: fmt.isEmpty ? C.muted : Colors.white),
+    if (kind.contains('Pack')) tag('Series pack', bg: const Color(0xFFE8A33D), fg: Colors.black, icon: Icons.library_books),
+    tag(s.usenet ? 'Usenet' : (s.toTorBox ? 'Torrent' : 'Direct'), fg: C.muted),
+    for (final n in r.from.take(3)) tag(n, fg: C.blue, icon: Icons.travel_explore),
+    if (length.isNotEmpty) tag(length, fg: length == 'Abridged' ? C.amber : C.muted),
+    if (narrator.isNotEmpty) tag(narrator, fg: C.purple, icon: Icons.mic_none),
   ]);
 }
 
-Widget _sourceCard(BuildContext context, RankedSource r, String title, String author, String cover, {bool best = false, bool audioPage = false}) {
-  final s = r.src;
-  final (label, color) = _badge(r);
-  final kind = _kindOf(s, audioPage);
-  return Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Material(
-      color: best ? const Color(0xFF12352B) : C.card,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: best ? C.accent : C.stroke)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => showSourceSheet(context, r, title, author, cover, audioPage),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-          child: Row(children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Flexible(
-                    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+/// A link to this copy that's safe to share: a magnet, never a link that holds the addon's secret address.
+String copyLink(AddonSource s) => s.infoHash.isNotEmpty ? 'magnet:?xt=urn:btih:${s.infoHash}&dn=${Uri.encodeComponent(s.release)}' : (s.url.startsWith('magnet:') ? s.url : '');
+
+class CopyCard extends StatelessWidget {
+  final RankedSource r;
+  final String title, author, cover;
+  final bool best, audioPage;
+  final int pages;
+  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.best = false, this.audioPage = false, this.pages = 0});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = r.src;
+    final pack = _kindOf(s, audioPage).$2.contains('Pack');
+    final link = copyLink(s);
+    final facts = [
+      copySize(s.size),
+      if (s.seeders != null) '${s.seeders} ${s.usenet ? 'grabs' : s.seeders == 1 ? 'seeder' : 'seeders'}',
+    ].where((x) => x.isNotEmpty).join('  ·  ');
+    void open() => showSourceSheet(context, r, title, author, cover, audioPage, pages: pages);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Material(
+        color: best ? C.accentDim : C.bg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: best ? const Color(0xFF2A7D5E) : C.stroke)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: open,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 13, 12, 12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(s.release, style: const TextStyle(color: C.text, fontSize: 14.5, height: 1.35, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 9),
+              _tags(r, audioPage),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(child: Text(facts, style: const TextStyle(color: C.muted, fontSize: 13))),
+                if (link.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Copy link',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.copy, size: 18, color: C.muted),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: link));
+                      if (context.mounted) toast(context, 'Link copied');
+                    },
                   ),
-                  if (best) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(color: C.accent, borderRadius: BorderRadius.circular(8)),
-                      child: const Text('Quickest', style: TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
+                const SizedBox(width: 4),
+                SizedBox(
+                  height: 38,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: best ? C.accent : C.card,
+                      foregroundColor: best ? Colors.black : C.accent,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
                     ),
-                  ],
-                ]),
-                const SizedBox(height: 3),
-                Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [Flexible(child: _formatTag(kind.$1, kind.$2, s)), if (kind.$2.contains('Pack')) _packBadge()])),
-                Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
-              ]),
-            ),
-            s.toTorBox || s.usenet
-                ? IconButton(
-                    tooltip: kind.$2.contains('Pack') ? 'Choose books' : 'Download now',
-                    icon: Icon(Icons.cloud_download_outlined, color: best ? C.accent : C.muted),
+                    icon: Icon(s.kind == 'audio' ? Icons.play_arrow : s.kind == 'html' ? Icons.menu_book : (pack ? Icons.checklist : Icons.download), size: 18),
+                    label: Text(s.kind == 'audio' ? 'Play' : s.kind == 'html' ? 'Read' : (pack ? 'Choose' : 'Get')),
                     // One book: straight to the download. A series pack opens the details box first, so you pick the books.
-                    onPressed: () => kind.$2.contains('Pack')
-                        ? showSourceSheet(context, r, title, author, cover, audioPage)
-                        : useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId),
-                  )
-                : Icon(Icons.chevron_right, color: best ? C.accent : C.muted),
-          ]),
+                    onPressed: pack ? open : () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId),
+                  ),
+                ),
+              ]),
+            ]),
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// The box that opens when a copy is tapped: the full name and every detail, so you can tell if it's the right file
 /// before anything downloads.
-Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage) {
+Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage, {int pages = 0}) {
   final s = r.src;
   final kind = _kindOf(s, audioPage);
   final isPack = kind.$2.contains('Pack');
-  final (label, color) = _badge(r);
-  final fmt = kind.$2.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '');
-  final where = s.usenet ? 'Usenet' : (s.toTorBox ? 'Torrent' : s.kind == 'html' ? 'Web page' : 'Direct file');
+  final fmt = _plainFormat(kind.$2);
 
   Widget row(String k, String v) => v.isEmpty
       ? const SizedBox.shrink()
       : Padding(
-          padding: const EdgeInsets.only(top: 6),
+          padding: const EdgeInsets.only(top: 10),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(width: 92, child: Text(k, style: const TextStyle(color: C.muted, fontSize: 13))),
-            Expanded(child: Text(v, style: const TextStyle(color: Colors.white, fontSize: 13))),
+            SizedBox(width: 104, child: Text(k, style: const TextStyle(color: C.muted, fontSize: 14))),
+            Expanded(child: Text(v, style: const TextStyle(color: C.text, fontSize: 14))),
           ]),
         );
 
-  final full = s.name.trim();
-  final detail = s.detail.trim();
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: C.card,
-    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
     builder: (c) => DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.62,
       minChildSize: 0.4,
       maxChildSize: 0.92,
-      builder: (c, scroll) => ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(18, 14, 18, 24), children: [
-        Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: C.stroke, borderRadius: BorderRadius.circular(2)))),
+      builder: (c, scroll) => ListView(controller: scroll, padding: EdgeInsets.fromLTRB(20, 0, 20, 24 + MediaQuery.of(c).padding.bottom), children: [
+        sheetHead(''),
+        const SizedBox(height: 18),
+        SelectableText(s.release, style: const TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.w700, height: 1.3)),
+        const SizedBox(height: 12),
+        _tags(r, audioPage),
         const SizedBox(height: 14),
-        Row(children: [
-          Flexible(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 15))),
-          const SizedBox(width: 10),
-          Flexible(child: _formatTag(kind.$1, kind.$2, s)),
-          if (isPack) _packBadge(),
-        ]),
-        const SizedBox(height: 10),
-        const Text('File name', style: TextStyle(color: C.muted, fontSize: 12)),
-        const SizedBox(height: 2),
-        SelectableText(full.isNotEmpty ? full : detail, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, height: 1.3)),
-        if (detail.isNotEmpty && detail != full) ...[
-          const SizedBox(height: 10),
-          const Text('Details', style: TextStyle(color: C.muted, fontSize: 12)),
-          const SizedBox(height: 2),
-          SelectableText(detail, style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.35)),
-        ],
-        const SizedBox(height: 10),
-        const Divider(color: C.stroke),
-        row('Type', kind.$1 ? 'Audiobook' : 'Ebook'),
-        row('Format', fmt.isNotEmpty ? fmt : (s.format.isNotEmpty ? s.format.toUpperCase() : '')),
-        row('Size', (s.size ?? 0) > 0 ? sizeLabel(s.size!) : ''),
-        row(s.usenet ? 'Grabs' : 'Seeders', s.seeders == null ? '' : '${s.seeders}'),
-        row('Comes from', where),
-        row('Addon', s.addon.name),
-        row('Looking for', author.isEmpty ? title : '$title  ·  $author'),
-        const SizedBox(height: 10),
-        Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 13)),
+        Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 14, height: 1.4)),
         if (isPack)
           const Padding(
             padding: EdgeInsets.only(top: 8),
             child: Text(
                 "This is a series pack. As soon as TorBox has its files, you'll get a list of the books inside and pick which ones to keep.",
-                style: TextStyle(color: Color(0xFFE8A33D), fontSize: 13, height: 1.35)),
+                style: TextStyle(color: C.amber, fontSize: 14, height: 1.4)),
           ),
         const SizedBox(height: 16),
-        PillButton(isPack ? 'Choose books' : 'Download', primary: true, onTap: () {
+        PillButton(isPack ? 'Choose books' : (s.kind == 'audio' ? 'Play' : s.kind == 'html' ? 'Read' : 'Get this copy'), primary: true, onTap: () {
           Navigator.pop(c);
           useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId);
         }),
-        const SizedBox(height: 6),
-        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel', style: TextStyle(color: C.muted))),
+        const SizedBox(height: 14),
+        const Divider(),
+        row('Looking for', author.isEmpty ? title : '$title by $author'),
+        row('Type', kind.$1 ? 'Audiobook' : 'Ebook'),
+        row('Format', fmt.isNotEmpty ? fmt : 'Not stated'),
+        row('Size', copySize(s.size)),
+        row(s.usenet ? 'Grabs' : 'Seeders', s.seeders == null ? '' : '${s.seeders}'),
+        row('Pages', pages > 0 && !kind.$1 && !isPack ? 'About $pages in the printed book' : ''),
+        row('Found on', r.from.join(', ')),
+        row('Addon', s.addon.name),
+        if (s.detail.isNotEmpty) row('Details', s.detail),
       ]),
     ),
   );
@@ -541,7 +728,7 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
 
 Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async {
   final key = Store.apiKey;
-  if (key.isEmpty) return toast(context, 'Save your TorBox key in Settings first');
+  if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox…');
   int? id;
   try {
@@ -554,7 +741,7 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
   if (!context.mounted) return;
   id ??= await _findSent('torrents', title);
   if (id == null) {
-    if (context.mounted) toast(context, 'Sent. It will show under Downloading now on Home.');
+    if (context.mounted) toast(context, 'Sent. You can watch it in Downloads.');
     return;
   }
   if (!context.mounted) return;
@@ -568,7 +755,7 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
 
 Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title) async {
   final key = Store.apiKey;
-  if (key.isEmpty) return toast(context, 'Save your TorBox key in Settings first');
+  if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox Usenet…');
   int? id;
   try {
@@ -596,7 +783,7 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title)
   if (!context.mounted) return;
   id ??= await _findSent('usenet', title);
   if (id == null) {
-    if (context.mounted) toast(context, 'Sent. It will show under Downloading now on Home.');
+    if (context.mounted) toast(context, 'Sent. You can watch it in Downloads.');
     return;
   }
   if (!context.mounted) return;
@@ -778,14 +965,14 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
           Text(progress > 0 ? '${(progress * 100).round()}%' : 'Waiting for TorBox…', style: const TextStyle(color: Colors.white)),
           if (error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(error!, style: const TextStyle(color: C.red))),
           const SizedBox(height: 8),
-          const Text('Most books are ready in seconds. If not, you can leave this; it keeps going in TorBox and shows on Home.',
+          const Text('Most books are ready in seconds. If not, you can leave this; it keeps going in TorBox and shows in Downloads.',
               style: TextStyle(color: C.muted, fontSize: 12)),
         ]),
         actions: [
           TextButton(
             onPressed: () {
               timer?.cancel();
-              toast(context, 'Still downloading in TorBox. It will show under Downloading now on Home.');
+              toast(context, 'Still downloading in TorBox. You can watch it in Downloads.');
               Navigator.of(context).pop();
             },
             child: const Text('Leave it in TorBox'),

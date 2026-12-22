@@ -1,0 +1,743 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'catalog.dart';
+import 'data.dart';
+import 'screens.dart';
+import 'sources.dart';
+import 'ui.dart';
+
+// ---------- one book in a list of results ----------
+
+bool get _hasSources => Addons.enabled().any((a) => a.sources);
+
+/// A book from the catalog. Tapping it opens it in place and looks for copies of exactly that book.
+class BookRow extends StatelessWidget {
+  final CatBook b;
+  final bool open;
+  final VoidCallback onToggle;
+
+  /// Search in: 0 both, 1 ebooks, 2 audiobooks (which decides the tab it opens on).
+  final int mode;
+  final int? number;
+  const BookRow(this.b, {super.key, required this.open, required this.onToggle, this.mode = 0, this.number});
+
+  @override
+  Widget build(BuildContext context) {
+    final item = Item.e(mode == 2 && b.audio != null ? b.audio! : b.e);
+    final facts = [
+      if (b.year > 0) '${b.year}',
+      if (b.pages > 0 && mode != 2) 'about ${b.pages} pages',
+    ].join('  \u00b7  ');
+    final place = number ?? b.number;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: open ? const Color(0xFF34425A) : C.stroke)),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          InkWell(
+            onTap: onToggle,
+            onLongPress: () => bookMenu(context, item),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(children: [
+                coverWithCheck(item, width: 58, height: 86, radius: 9),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(b.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 16.5, height: 1.25, fontWeight: FontWeight.w700)),
+                    if (b.author.isNotEmpty)
+                      Padding(padding: const EdgeInsets.only(top: 3), child: Text(b.author, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 14))),
+                    if (facts.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(facts, style: const TextStyle(color: C.muted, fontSize: 13))),
+                    if (b.series.isNotEmpty || b.audio != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: Wrap(spacing: 6, runSpacing: 6, children: [
+                          if (b.series.isNotEmpty) tag(place != null ? '${b.series}  #$place' : b.series, fg: C.blue),
+                          if (b.audio != null) tag('Audiobook', fg: C.purple, icon: Icons.headphones),
+                        ]),
+                      ),
+                  ]),
+                ),
+                AnimatedRotation(turns: open ? 0.5 : 0, duration: const Duration(milliseconds: 200), child: const Icon(Icons.expand_more, color: C.muted)),
+              ]),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: open ? _Opened(b, mode) : const SizedBox(width: double.infinity),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _Opened extends StatelessWidget {
+  final CatBook b;
+  final int mode;
+  const _Opened(this.b, this.mode);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: const BoxDecoration(border: Border(top: BorderSide(color: C.stroke))),
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (_hasSources)
+            CopiesPanel(SourceFeed.cachedFor(b.key, b.e, audioToo: mode != 1), key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, startAudio: mode == 2 || !b.text, pages: b.pages)
+          else
+            const Text('No addon is turned on, so there is nowhere to look for copies. Add one from the menu, under Addons.', style: TextStyle(color: C.muted, height: 1.4)),
+          const SizedBox(height: 12),
+          PillButton('About this book', icon: Icons.info_outline, onTap: () => openItem(context, Item.e(b.e))),
+        ]),
+      );
+}
+
+/// Rows of books where one at a time is open.
+class BookRows extends StatefulWidget {
+  final List<CatBook> books;
+  final int mode;
+  final bool numbered;
+  const BookRows(this.books, {super.key, this.mode = 0, this.numbered = false});
+  @override
+  State<BookRows> createState() => _BookRowsState();
+}
+
+class _BookRowsState extends State<BookRows> {
+  String? open;
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        for (var i = 0; i < widget.books.length; i++)
+          BookRow(widget.books[i],
+              key: ValueKey(widget.books[i].key),
+              mode: widget.mode,
+              number: widget.numbered ? i + 1 : null,
+              open: open == widget.books[i].key,
+              onToggle: () => setState(() => open = open == widget.books[i].key ? null : widget.books[i].key)),
+      ]);
+}
+
+Widget _bookSkeletons([int n = 5]) => Column(children: [
+      for (var i = 0; i < n; i++)
+        Container(
+          height: 110,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke)),
+          child: Row(children: [
+            Container(width: 58, height: 86, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(9))),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+                FractionallySizedBox(widthFactor: 0.7, child: Container(height: 14, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(6)))),
+                const SizedBox(height: 10),
+                FractionallySizedBox(widthFactor: 0.4, child: Container(height: 11, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(6)))),
+              ]),
+            ),
+          ]),
+        ),
+    ]);
+
+// ---------- Search ----------
+
+class SearchScreen extends StatefulWidget {
+  const SearchScreen({super.key});
+  @override
+  State<SearchScreen> createState() => _SearchScreenState();
+}
+
+class _SearchScreenState extends State<SearchScreen> {
+  final input = TextEditingController();
+  final focus = FocusNode();
+  final scroll = ScrollController();
+  CatalogSearch? cat;
+  int tab = 0; // 0 all, 1 books, 2 series, 3 authors
+  String? open;
+  List<CatBook> _held = const []; // the order on screen, kept still while a book is open
+  final _extra = <String, List<Item>>{};
+  int _gen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    input.addListener(() => setState(() {}));
+    // Start fetching your TorBox list as soon as Search opens, so it's ready by the time you search.
+    if (Store.apiKey.isNotEmpty) TorBox.files(Store.apiKey).catchError((_) => <TbFile>[]);
+  }
+
+  @override
+  void dispose() {
+    cat?.dispose();
+    input.dispose();
+    focus.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _go([String? text]) {
+    if (text != null) input.text = text;
+    final q = input.text.trim();
+    focus.unfocus();
+    if (q.isEmpty) return;
+    Store.addSearch(q);
+    cat?.dispose();
+    final gen = ++_gen;
+    setState(() {
+      open = null;
+      _held = const [];
+      tab = 0;
+      _extra.clear();
+      cat = CatalogSearch(q)..addListener(() {
+          if (mounted && gen == _gen) setState(() {});
+        });
+    });
+    if (scroll.hasClients) scroll.jumpTo(0);
+    void extra(String name, Future<List<Item>> f) => f.timeout(const Duration(seconds: 15)).then((l) {
+          if (mounted && gen == _gen && l.isNotEmpty) setState(() => _extra[name] = l);
+        }).catchError((_) {});
+    if (Store.apiKey.isNotEmpty) extra('In your TorBox', _torbox(q));
+    extra('Free ebooks', Gutenberg.search(q).then((l) => l.map(Item.e).toList()));
+    extra('Free audiobooks', IA.search(q).then((l) => l.map(Item.a).toList()));
+  }
+
+  void _clear() {
+    cat?.dispose();
+    _gen++;
+    setState(() {
+      cat = null;
+      open = null;
+      input.clear();
+    });
+    focus.requestFocus();
+  }
+
+  static Future<List<Item>> _torbox(String q) async {
+    final seen = <String>{};
+    final out = <Item>[];
+    for (final f in await TorBox.files(Store.apiKey)) {
+      if (!(TorBox.matches(q, f.name) || TorBox.matches(q, f.downloadName))) continue;
+      if (isAudio(f.name)) {
+        final id = 'tbx:${f.kind}:${f.downloadId}';
+        if (seen.add(id)) out.add(Item.a(Book(id, f.downloadName, 'In your TorBox')));
+      } else {
+        out.add(Item.e(Ebook(f.fileId + 1500000000, f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), 'In your TorBox', '', 'tbx:${f.kind}:${f.downloadId}:${f.fileId}')));
+      }
+    }
+    return out;
+  }
+
+  List<Item> _mine(String q, int mode) => [
+        if (mode != 2)
+          for (final e in Store.ebooks())
+            if (TorBox.matches(q, '${e.title} ${e.author}')) Item.e(e),
+        if (mode != 1)
+          for (final b in Store.library())
+            if (TorBox.matches(q, '${b.title} ${b.author}')) Item.a(b),
+      ];
+
+  /// The books to show. While one is open the ones already on screen stay where they are and new ones go below.
+  List<CatBook> _rows(int mode) {
+    final now = cat!.of(mode);
+    if (open == null) return _held = now;
+    final have = {for (final b in _held) b.key};
+    return _held = [..._held, ...now.where((b) => !have.contains(b.key))];
+  }
+
+  void _files() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FilesPage(input.text.trim(), audio: Store.searchIn == 2)));
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: TextField(
+            controller: input,
+            focusNode: focus,
+            textInputAction: TextInputAction.search,
+            autocorrect: false,
+            onSubmitted: (_) => _go(),
+            decoration: InputDecoration(
+              hintText: 'Title, author or series',
+              prefixIcon: const Icon(Icons.search, color: C.muted),
+              suffixIcon: input.text.isEmpty ? null : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close, color: C.muted), onPressed: _clear),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Segments(const ['Both', 'Ebooks', 'Audiobooks'], Store.searchIn, (i) => setState(() {
+                Store.searchIn = i;
+                open = null;
+              }), icons: const [Icons.auto_stories, Icons.menu_book, Icons.headphones]),
+        ),
+        const SizedBox(height: 10),
+        if (cat != null && cat!.pending > 0) const LinearProgressIndicator(minHeight: 2, backgroundColor: Colors.transparent) else const SizedBox(height: 2),
+        Expanded(child: cat == null ? _start() : _results()),
+      ]);
+
+  Widget _start() {
+    final recent = Store.recentSearches();
+    return ListView(padding: const EdgeInsets.only(bottom: 24), keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, children: [
+      if (recent.isNotEmpty) ...[
+        sectionTitle('Recent searches', action: 'Clear', onAction: () => setState(Store.clearSearches)),
+        for (final q in recent)
+          ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            leading: const Icon(Icons.history, color: C.muted, size: 20),
+            title: Text(q, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15)),
+            trailing: const Icon(Icons.north_west, color: C.muted, size: 16),
+            onTap: () => _go(q),
+          ),
+      ] else
+        const EmptyNote(Icons.search, 'Find your next book', 'Search by title, author or series. Pick the book, then pick the copy you want.'),
+    ]);
+  }
+
+  Widget _results() {
+    final c = cat!;
+    final mode = Store.searchIn;
+    final books = _rows(mode);
+    final series = c.series, authors = c.authors;
+    final mine = _mine(c.q, mode);
+    final busy = c.pending > 0;
+    Widget row(CatBook b) => BookRow(b, key: ValueKey(b.key), mode: mode, open: open == b.key, onToggle: () => setState(() => open = open == b.key ? null : b.key));
+
+    final rows = <Widget Function()>[
+      () => Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 4),
+            child: chipRow([
+              pickChip('All', tab == 0, () => setState(() => tab = 0)),
+              pickChip('Books (${books.length})', tab == 1, () => setState(() => tab = 1)),
+              pickChip('Series (${series.length})', tab == 2, () => setState(() => tab = 2)),
+              pickChip('Authors (${authors.length})', tab == 3, () => setState(() => tab = 3)),
+            ]),
+          ),
+    ];
+    if (tab == 0 && mine.isNotEmpty) {
+      rows.add(() => sectionTitle('In your library'));
+      rows.add(() => coverRow(context, mine.take(12).toList(), note: readLabel));
+    }
+    if (tab <= 1) {
+      if (books.isNotEmpty) {
+        rows.add(() => sectionTitle(tab == 0 ? 'Top books' : '${books.length} books'));
+        final n = tab == 0 && open == null ? 8 : books.length;
+        for (final b in books.take(n)) {
+          rows.add(() => row(b));
+        }
+        if (books.length > n) {
+          rows.add(() => Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 0), child: PillButton('Show all ${books.length} books', onTap: () => setState(() => tab = 1))));
+        }
+      } else if (busy) {
+        rows.add(() => Padding(padding: const EdgeInsets.only(top: 16), child: _bookSkeletons()));
+      } else {
+        rows.add(() => EmptyNote(Icons.search_off, 'No book by that name',
+            c.failed.length >= 2 ? "The book catalogs didn't answer. Check your connection and try again." : "The catalogs don't know it. You can still look for files with that name.",
+            action: PillButton('Find files by title', primary: true, icon: Icons.travel_explore, onTap: _files)));
+      }
+    }
+    if (tab == 2 || (tab == 0 && series.isNotEmpty)) {
+      if (tab == 0) rows.add(() => sectionTitle('Series'));
+      if (series.isEmpty) rows.add(() => EmptyNote(Icons.collections_bookmark_outlined, busy ? 'Looking up series\u2026' : 'No series found', busy ? 'This can take a few seconds.' : 'These books don\'t say they belong to one.'));
+      for (final s in series.take(tab == 0 ? 3 : 40)) {
+        rows.add(() => _SeriesTile(s));
+      }
+    }
+    if (tab == 3 || (tab == 0 && authors.isNotEmpty)) {
+      if (tab == 0) {
+        rows.add(() => sectionTitle('Authors', action: authors.length > 4 ? 'See all' : null, onAction: () => setState(() => tab = 3)));
+      }
+      if (authors.isEmpty) rows.add(() => EmptyNote(Icons.person_outline, busy ? 'Looking up authors\u2026' : 'No authors found', ''));
+      rows.add(() => _authorGrid(context, authors.take(tab == 0 ? 4 : 24).toList()));
+    }
+    if (tab == 0) {
+      for (final name in const ['In your TorBox', 'Free ebooks', 'Free audiobooks']) {
+        final l = _extra[name]?.where((i) => mode == 0 || isAudiobook(i) == (mode == 2)).toList() ?? const <Item>[];
+        if (l.isEmpty) continue;
+        rows.add(() => sectionTitle(name));
+        rows.add(() => coverRow(context, l.take(30).toList()));
+      }
+      if (books.isNotEmpty) {
+        rows.add(() => Padding(
+              padding: const EdgeInsets.fromLTRB(16, 26, 16, 0),
+              child: Column(children: [
+                const Text("Not what you're after?", style: TextStyle(color: C.muted)),
+                const SizedBox(height: 10),
+                PillButton('Find files by title', icon: Icons.travel_explore, onTap: _files),
+              ]),
+            ));
+      }
+      if (c.failed.isNotEmpty && books.isNotEmpty) {
+        rows.add(() => Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Text("${c.failed.join(' and ')} didn't answer this time.", textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 13))));
+      }
+    }
+    return ListView.builder(
+        controller: scroll,
+        padding: const EdgeInsets.only(bottom: 28),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        itemCount: rows.length,
+        itemBuilder: (_, k) => rows[k]());
+  }
+}
+
+/// A stack of covers fanned out, the way books sit in a hand.
+Widget coverFan(List<String> covers, {double height = 84, bool audio = false}) {
+  final l = covers.take(3).toList();
+  while (l.length < 3) {
+    l.add('');
+  }
+  final w = height * 0.68;
+  Widget at(int i, double x, double turn) => Transform.translate(offset: Offset(x, turn == 0 ? 0 : height * 0.05), child: Transform.rotate(angle: turn, child: Cover(l[i], width: w, height: height, radius: 8)));
+  return SizedBox(
+    height: height * 1.16,
+    width: w * 2.1,
+    child: Stack(alignment: Alignment.center, children: [at(2, w * 0.45, 0.16), at(1, -w * 0.45, -0.16), at(0, 0, 0)]),
+  );
+}
+
+class _SeriesTile extends StatelessWidget {
+  final CatSeries s;
+  const _SeriesTile(this.s);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        child: Pressable(
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SeriesPage(s))),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke)),
+            child: Row(children: [
+              coverFan([for (final b in s.books) b.e.cover], height: 68),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 16, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 3),
+                  Text([if (s.author.isNotEmpty) s.author, '${s.books.length} ${s.books.length == 1 ? 'book' : 'books'} here'].join('  \u00b7  '),
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 13)),
+                ]),
+              ),
+              const Icon(Icons.chevron_right, color: C.muted),
+            ]),
+          ),
+        ),
+      );
+}
+
+Widget authorFace(String name, String photo, double size) {
+  final letters = name.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).map((w) => w[0].toUpperCase()).toList();
+  final initials = letters.isEmpty ? '?' : (letters.length == 1 ? letters.first : letters.first + letters.last);
+  final plain = Container(
+    color: C.card,
+    alignment: Alignment.center,
+    child: Text(initials, style: TextStyle(color: C.accent, fontSize: size * 0.34, fontWeight: FontWeight.w700)),
+  );
+  return ClipOval(
+    child: SizedBox(
+      width: size,
+      height: size,
+      child: photo.isEmpty
+          ? plain
+          : Image.network(photo, fit: BoxFit.cover, alignment: Alignment.topCenter, errorBuilder: (_, __, ___) => plain, loadingBuilder: (_, child, p) => p == null ? child : plain),
+    ),
+  );
+}
+
+Widget _authorGrid(BuildContext context, List<CatAuthor> authors) => Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+      child: LayoutBuilder(builder: (context, box) {
+        final w = (box.maxWidth - 10) / 2;
+        return Wrap(spacing: 10, runSpacing: 10, children: [
+          for (final a in authors)
+            SizedBox(
+              width: w,
+              child: Pressable(
+                onTap: () => openAuthor(context, a.name, key: a.key),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+                  child: Row(children: [
+                    authorFace(a.name, a.photo, 44),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(a.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14, height: 1.2, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text(a.works > 0 ? '${a.works} works' : '${a.here} ${a.here == 1 ? 'book' : 'books'} here', style: const TextStyle(color: C.muted, fontSize: 12.5)),
+                      ]),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+        ]);
+      }),
+    );
+
+void openAuthor(BuildContext context, String name, {String key = ''}) =>
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => AuthorPage(name, authorKey: key.isNotEmpty ? key : (authorKeys[name.toLowerCase()] ?? ''))));
+
+// ---------- a series ----------
+
+class SeriesPage extends StatefulWidget {
+  final CatSeries s;
+  const SeriesPage(this.s, {super.key});
+  @override
+  State<SeriesPage> createState() => _SeriesPageState();
+}
+
+class _SeriesPageState extends State<SeriesPage> {
+  late List<CatBook> books = widget.s.books;
+  bool busy = true, ordered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    SeriesInfo? info;
+    try {
+      info = await Series.of(widget.s.books.first.title, widget.s.author).timeout(const Duration(seconds: 25));
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      final i = info;
+      if (i == null || i.books.length < widget.s.books.length) {
+        books = widget.s.books.toList()..sort((a, b) => (a.number ?? (a.year > 0 ? a.year : 9999)).compareTo(b.number ?? (b.year > 0 ? b.year : 9999)));
+        return;
+      }
+      ordered = true;
+      books = [
+        for (final x in i.books)
+          widget.s.books.where((b) => titleKey(b.title) == titleKey(x.book.title)).firstOrNull ?? CatBook(x.book, year: x.year < 9999 ? x.year : 0, series: i.name),
+      ];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(),
+        body: ListView(padding: const EdgeInsets.only(bottom: 32), children: [
+          Center(child: coverFan([for (final b in books) b.e.cover], height: 130)),
+          const SizedBox(height: 18),
+          Text(widget.s.name, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+          if (widget.s.author.isNotEmpty)
+            TextButton(onPressed: () => openAuthor(context, widget.s.author), child: Text(widget.s.author, style: const TextStyle(fontSize: 15))),
+          Text(busy ? 'Finding the reading order\u2026' : '${books.length} books${ordered ? ' in reading order' : ''}', textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
+          const SizedBox(height: 18),
+          BookRows(books, numbered: ordered, mode: Store.searchIn),
+        ]),
+      );
+}
+
+// ---------- an author ----------
+
+class AuthorPage extends StatefulWidget {
+  final String name, authorKey;
+  const AuthorPage(this.name, {super.key, this.authorKey = ''});
+  @override
+  State<AuthorPage> createState() => _AuthorPageState();
+}
+
+class _AuthorPageState extends State<AuthorPage> {
+  late final Future<List<CatBook>> books = booksBy(widget.name);
+  int sort = 0; // 0 best known, 1 newest, 2 title
+  int show = 20;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(),
+        body: FutureBuilder<List<CatBook>>(
+          future: books,
+          builder: (context, s) {
+            final all = s.data?.toList();
+            if (sort == 1) all?.sort((a, b) => b.year.compareTo(a.year));
+            if (sort == 2) all?.sort((a, b) => titleKey(a.title).compareTo(titleKey(b.title)));
+            return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
+              Center(child: authorFace(widget.name, CatAuthor(widget.name, key: widget.authorKey).photo, 104)),
+              const SizedBox(height: 14),
+              Text(widget.name, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+              const SizedBox(height: 4),
+              Text(all == null ? 'Finding their books\u2026' : '${all.length} ${all.length == 1 ? 'book' : 'books'}', textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
+              const SizedBox(height: 18),
+              if (all == null)
+                _bookSkeletons()
+              else if (all.isEmpty)
+                const EmptyNote(Icons.menu_book_outlined, 'No books found', "The book catalogs didn't return anything for this author.")
+              else ...[
+                Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 14), child: Segments(const ['Best known', 'Newest', 'Title'], sort, (i) => setState(() => sort = i))),
+                BookRows(all.take(show).toList(), mode: Store.searchIn),
+                if (all.length > show) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: PillButton('Show more (${all.length - show} remaining)', onTap: () => setState(() => show += 30))),
+              ],
+            ]);
+          },
+        ),
+      );
+}
+
+// ---------- files by title ----------
+
+/// Skips the book catalogs and looks for files with these words in their name, for books the catalogs don't know.
+class FilesPage extends StatefulWidget {
+  final String query;
+  final bool audio;
+  const FilesPage(this.query, {super.key, this.audio = false});
+  @override
+  State<FilesPage> createState() => _FilesPageState();
+}
+
+class _FilesPageState extends State<FilesPage> {
+  late final input = TextEditingController(text: widget.query);
+  late int kind = widget.audio ? 1 : 0;
+  final _found = <String, List<(Addon, Ebook)>>{};
+  final _failed = <String>{};
+  String asked = '';
+  int pending = 0, _gen = 0;
+  String? opening;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.query.isNotEmpty) _go();
+  }
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  void _go() {
+    final q = input.text.trim();
+    if (q.isEmpty) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final gen = ++_gen;
+    final addons = Addons.enabled().where((a) => a.search).toList();
+    setState(() {
+      asked = q;
+      _found.clear();
+      _failed.clear();
+      pending = addons.length * 2;
+    });
+    for (final type in const ['ebook', 'audiobook']) {
+      for (final a in addons) {
+        Addons.searchType(a, type, q).then((l) {
+          if (gen != _gen) return;
+          (_found[type] ??= []).addAll([for (final x in l) (a, x.$2)]);
+        }).catchError((_) {
+          if (gen == _gen) _failed.add(a.name);
+        }).whenComplete(() {
+          if (mounted && gen == _gen) setState(() => pending--);
+        });
+      }
+    }
+  }
+
+  Future<void> _open(Addon a, Ebook e) async {
+    final id = sourceIdFor(a, e);
+    if (!id.startsWith('r_')) return openItem(context, Item.e(e)); // an addon with book pages of its own
+    setState(() => opening = e.url);
+    var ranked = <RankedSource>[];
+    try {
+      final l = <AddonSource>[];
+      await for (final x in Addons.sources(a, kind == 1 ? 'audiobook' : 'ebook', id, e.title, '').timeout(const Duration(seconds: 25))) {
+        l.addAll(x);
+      }
+      var cached = <String>{};
+      final hashes = {for (final s in l) if (s.infoHash.isNotEmpty) s.infoHash};
+      if (Store.apiKey.isNotEmpty && hashes.isNotEmpty) {
+        try {
+          cached = (await TorBox.cached(Store.apiKey, hashes).timeout(const Duration(seconds: 8))).toSet();
+        } catch (_) {}
+      }
+      final (good, slow) = rankWith(l, cached, const {});
+      ranked = [...good, ...slow];
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => opening = null);
+    if (ranked.isEmpty) return toast(context, "Couldn't open that file's details. Search again and retry.");
+    await showSourceSheet(context, ranked.first, Meta.clean(e.title), '', '', kind == 1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = _found[kind == 1 ? 'audiobook' : 'ebook'] ?? const <(Addon, Ebook)>[];
+    final none = !Addons.enabled().any((a) => a.search);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Find files by title')),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: TextField(
+            controller: input,
+            textInputAction: TextInputAction.search,
+            autocorrect: false,
+            onSubmitted: (_) => _go(),
+            decoration: InputDecoration(
+                hintText: 'Words in the file name', prefixIcon: const Icon(Icons.travel_explore, color: C.muted), suffixIcon: IconButton(tooltip: 'Search', icon: const Icon(Icons.arrow_forward, color: C.accent), onPressed: _go)),
+          ),
+        ),
+        Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Segments(['Ebooks  ${_found['ebook']?.length ?? 0}', 'Audiobooks  ${_found['audiobook']?.length ?? 0}'], kind, (i) => setState(() => kind = i), icons: const [Icons.menu_book, Icons.headphones])),
+        if (pending > 0) const LinearProgressIndicator(minHeight: 2, backgroundColor: Colors.transparent) else const SizedBox(height: 2),
+        Expanded(
+          child: none
+              ? const EmptyNote(Icons.extension_outlined, 'No addon can search', 'Add an addon with search from the menu, under Addons.')
+              : l.isEmpty
+                  ? EmptyNote(pending > 0 ? Icons.hourglass_top : Icons.search_off, pending > 0 ? 'Asking your sources\u2026' : (asked.isEmpty ? 'Search for a file' : 'Nothing found'),
+                      pending > 0
+                          ? 'This can take up to half a minute.'
+                          : _failed.isNotEmpty
+                              ? "${_failed.join(', ')} didn't answer. Is your PC on?"
+                              : 'These results come straight from your sources, so names can be messy.')
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 28),
+                      itemCount: l.length,
+                      itemBuilder: (_, i) {
+                        final (a, e) = l[i];
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Material(
+                            color: C.panel,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: C.stroke)),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: opening == null ? () => _open(a, e) : null,
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Row(children: [
+                                  Cover(e.cover, width: 42, height: 62, radius: 7),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Text(e.title, style: const TextStyle(color: C.text, fontSize: 14.5, height: 1.3, fontWeight: FontWeight.w600)),
+                                      if (e.author.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(e.author, style: const TextStyle(color: C.muted, fontSize: 13))),
+                                    ]),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  opening == e.url
+                                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                                      : const Icon(Icons.chevron_right, color: C.muted),
+                                ]),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+        ),
+      ]),
+    );
+  }
+}

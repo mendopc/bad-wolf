@@ -13,11 +13,12 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'data.dart';
 import 'importer.dart';
+import 'pdftoc.dart';
 import 'readerjs.dart';
 import 'sync.dart';
 import 'ui.dart';
 
-// Reading choices shared by the reader and Settings.
+// Reading choices shared by the reader and the Reading settings.
 const readerThemes = [('Dark', '#121212', '#E6E6E6'), ('Sepia', '#F4ECD8', '#3B2F2F'), ('Light', '#FFFFFF', '#111111'), ('Black', '#000000', '#CFCFCF')];
 const readerSpacings = [('Tight', '1.35'), ('Normal', '1.6'), ('Loose', '1.9')];
 const readerFonts = [('Serif', 'Georgia,serif'), ('Sans', 'Roboto,Helvetica,Arial,sans-serif')];
@@ -133,6 +134,44 @@ Future<void> showBookmarks(BuildContext context, Ebook e, int total, void Functi
   );
 }
 
+/// The book's chapters (label, level, page), opened at the one you're in.
+void showChapterSheet(BuildContext context, List<(String, int, int)> list, int page, void Function(int page) go) {
+  var current = 0;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].$3 <= page) current = i;
+  }
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => SizedBox(
+      height: MediaQuery.sizeOf(ctx).height * 0.75,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        sheetHead('Chapters'),
+        Expanded(
+          child: ListView.builder(
+            controller: ScrollController(initialScrollOffset: ((current - 2) * 52.0).clamp(0, double.infinity).toDouble()),
+            itemExtent: 52,
+            itemCount: list.length,
+            itemBuilder: (_, i) {
+              final c = list[i];
+              final on = i == current;
+              return ListTile(
+                contentPadding: EdgeInsets.only(left: 20 + (c.$2 - 1).clamp(0, 4) * 16.0, right: 20),
+                title: Text(c.$1, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: on ? C.accent : C.text, fontSize: 15, fontWeight: on ? FontWeight.w700 : FontWeight.w400)),
+                trailing: Text('${c.$3 + 1}', style: const TextStyle(color: C.muted)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  go(c.$3);
+                },
+              );
+            },
+          ),
+        ),
+      ]),
+    ),
+  );
+}
+
 // Top and bottom bars that slide in when the top or middle of a page is tapped.
 class ReaderChrome extends StatefulWidget {
   final Ebook book;
@@ -165,7 +204,8 @@ class _ReaderChromeState extends State<ReaderChrome> {
 
   @override
   Widget build(BuildContext context) {
-    const barColor = Color(0xF21E1E1E);
+    const barColor = Color(0xF512161D);
+    const line = BorderSide(color: C.stroke);
     return IgnorePointer(
       ignoring: !widget.visible,
       child: AnimatedOpacity(
@@ -173,7 +213,7 @@ class _ReaderChromeState extends State<ReaderChrome> {
         duration: const Duration(milliseconds: 160),
         child: Column(children: [
           Container(
-            color: barColor,
+            decoration: const BoxDecoration(color: barColor, border: Border(bottom: line)),
             padding: EdgeInsets.fromLTRB(4, MediaQuery.of(context).padding.top + 4, 8, 6),
             child: Row(children: [
               IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.of(context).maybePop()),
@@ -189,10 +229,10 @@ class _ReaderChromeState extends State<ReaderChrome> {
           ),
           const Spacer(),
           Container(
-            color: barColor,
-            padding: EdgeInsets.fromLTRB(12, 8, 12, MediaQuery.of(context).padding.bottom + 10),
+            decoration: const BoxDecoration(color: barColor, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+            padding: EdgeInsets.fromLTRB(14, 14, 14, MediaQuery.of(context).padding.bottom + 10),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(widget.pageLabel, style: const TextStyle(color: C.muted, fontSize: 13)),
+              Text(widget.pageLabel, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600)),
               Slider(
                 value: (dragging ?? widget.position).clamp(0.0, 1.0).toDouble(),
                 onChanged: (v) => setState(() => dragging = v),
@@ -440,44 +480,10 @@ class _EpubReaderState extends State<EpubReader> {
     return mode == 1 ? '$screen  ·  no print page numbers in this book' : screen;
   }
 
-  void _showChapters() {
-    var current = 0;
-    for (var i = 0; i < chapterList.length; i++) {
-      if (chapterList[i].$3 <= page) current = i;
-    }
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: C.panel,
-      isScrollControlled: true,
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(ctx).size.height * 0.75,
-        child: Column(children: [
-          const Padding(
-              padding: EdgeInsets.all(16), child: Align(alignment: Alignment.centerLeft, child: Text('Chapters', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)))),
-          Expanded(
-            child: ListView.builder(
-              controller: ScrollController(initialScrollOffset: ((current - 2) * 52.0).clamp(0, double.infinity)),
-              itemCount: chapterList.length,
-              itemBuilder: (_, i) {
-                final c = chapterList[i];
-                return ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.only(left: 16 + (c.$2 - 1).clamp(0, 4) * 16.0, right: 16),
-                  title: Text(c.$1, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: i == current ? C.accent : Colors.white, fontWeight: i == current ? FontWeight.bold : FontWeight.normal)),
-                  trailing: Text('${c.$3 + 1}', style: const TextStyle(color: C.muted)),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _setMenu(false);
-                    web.runJavaScript('window.bwGo && window.bwGo(${c.$3})');
-                  },
-                );
-              },
-            ),
-          ),
-        ]),
-      ),
-    );
-  }
+  void _showChapters() => showChapterSheet(context, chapterList, page, (p) {
+        _setMenu(false);
+        web.runJavaScript('window.bwGo && window.bwGo($p)');
+      });
 
   void _size(int d) {
     if (pageMode == 2) {
@@ -589,6 +595,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   int page = 0, total = 1;
   bool menu = false;
   bool dark = darkPages;
+  List<(String, int, int)> chapters = const []; // label, level, page; empty hides the button
   DateTime lastTurn = DateTime.now();
   // How much to enlarge each page so book margins are trimmed and the text fills the screen.
   static const zooms = [(1.0, 'Fit page'), (1.12, 'Trim margins'), (1.25, 'Zoom in')];
@@ -680,6 +687,11 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
                     setState(() => zoom = (zoom + 1) % zooms.length);
                     Store.setBookInt(book.id, 'zoom', zoom);
                   }),
+                  if (chapters.isNotEmpty)
+                    PillButton('Chapters (${chapters.length})', onTap: () => showChapterSheet(context, chapters, page, (p) {
+                          setState(() => menu = false);
+                          goTo(p);
+                        })),
                 ],
               ],
             ),
@@ -689,6 +701,8 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
     );
   }
 }
+
+List<(String, int, int)> _pdfChapters(String path) => PdfToc.read(File(path).readAsBytesSync());
 
 class PdfReader extends StatefulWidget {
   final Ebook book;
@@ -724,9 +738,16 @@ class _PdfReaderState extends State<PdfReader> with PagedReader<PdfReader> {
           Store.setBookInt(book.id, 'zoom', z);
         }
       }
+      if (!mounted) return;
       setState(() => ctl = PdfController(document: Future.value(doc), initialPage: page + 1));
+      // The chapter list the PDF carries, read off to the side so the book opens right away.
+      final file = File(Store.path(book.url.substring(4)));
+      if (await file.length() < 250 * 1024 * 1024) {
+        final l = await compute(_pdfChapters, file.path);
+        if (mounted && l.isNotEmpty && l.every((c) => c.$3 < total)) setState(() => chapters = l);
+      }
     } catch (x) {
-      setState(() => error = "Couldn't open this PDF");
+      if (mounted && ctl == null) setState(() => error = "Couldn't open this PDF");
     }
   }
 

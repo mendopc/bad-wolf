@@ -1,7 +1,7 @@
 name: bad_wolf
 description: Bad Wolf - audiobooks and ebooks.
 publish_to: 'none'
-version: 0.3.0+3
+version: 0.4.0+4
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -26,6 +26,8 @@ dependencies:
   share_plus: ^10.1.4
 
 dev_dependencies:
+  flutter_test:
+    sdk: flutter
   flutter_launcher_icons: ^0.14.1
 
 flutter:

@@ -64,7 +64,7 @@ class Audio {
 
   static String _why(Object e) {
     final t = e.toString();
-    if (t.contains('403') || t.contains('401')) return "TorBox refused the audio link (HTTP 403). Check your TorBox key in Settings.";
+    if (t.contains('403') || t.contains('401')) return "TorBox refused the audio link (HTTP 403). Check your TorBox key in the menu, under TorBox.";
     if (t.contains('404')) return 'TorBox has no audio at this link any more (HTTP 404). The download may have been removed from your TorBox.';
     if (t.contains('Source error') || t.contains('Unable to') || t.contains('Failed to') || t.contains('format') || t.contains('Format')) {
       return "This audio file couldn't be opened. It may be damaged or not audio.";
@@ -403,7 +403,7 @@ class OfflineButton extends StatelessWidget {
             );
           }
           if (Offline.isComplete(book.id)) {
-            return PillButton('Saved on this phone  ·  Remove', onTap: () async {
+            return PillButton('Saved on this phone  ·  Remove', icon: Icons.check_circle_outline, onTap: () async {
               final ok = await showDialog<bool>(
                 context: context,
                 builder: (c) => AlertDialog(
@@ -419,7 +419,7 @@ class OfflineButton extends StatelessWidget {
             });
           }
           final some = Offline.files(book.id).any((x) => x.isNotEmpty);
-          return PillButton(some ? 'Finish downloading for offline' : 'Download for offline', onTap: () {
+          return PillButton(some ? 'Finish downloading for offline' : 'Download for offline', icon: Icons.download, onTap: () {
             if (chapters.isEmpty) return;
             Offline.download(book, chapters).catchError((x) {
               if (context.mounted) toast(context, "Download stopped: ${x.toString().replaceFirst('Exception: ', '')}");
@@ -436,36 +436,71 @@ class MiniPlayer extends StatelessWidget {
   const MiniPlayer({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<Book?>(
-      valueListenable: Audio.current,
-      builder: (context, b, _) {
-        if (b == null) return const SizedBox.shrink();
-        return Material(
+  Widget build(BuildContext context) => ValueListenableBuilder<Book?>(
+        valueListenable: Audio.current,
+        builder: (context, b, _) => AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: b == null ? const SizedBox(width: double.infinity) : _bar(context, b),
+        ),
+      );
+
+  Widget _bar(BuildContext context, Book b) => Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        child: Material(
           color: C.card,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: C.stroke)),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlayerScreen())),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-              child: Row(children: [
-                Expanded(child: Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white))),
-                StreamBuilder<PlayerState>(
-                  stream: Audio.player.playerStateStream,
-                  builder: (_, s) {
-                    final playing = s.data?.playing ?? false;
-                    return IconButton(
-                      icon: Icon(playing ? Icons.pause_circle_filled : Icons.play_circle_fill, color: C.accent, size: 40),
-                      onPressed: () => playing ? Audio.player.pause() : Audio.player.play(),
-                    );
-                  },
-                ),
-              ]),
-            ),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const PlayerScreen())),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 4, 7),
+                child: Row(children: [
+                  Cover(b.cover, width: 42, height: 42, radius: 9),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(b.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                      StreamBuilder<int?>(
+                        stream: Audio.player.currentIndexStream,
+                        builder: (_, s) {
+                          final i = s.data ?? 0;
+                          return Text(i < Audio.chapters.length ? Audio.chapters[i].title : b.author,
+                              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5));
+                        },
+                      ),
+                    ]),
+                  ),
+                  IconButton(
+                      tooltip: 'Back ${Store.skipSeconds} seconds',
+                      icon: Icon(skipBackIcon(Store.skipSeconds), color: C.muted, size: 24),
+                      onPressed: () => Audio.player.seek(Audio.player.position - Duration(seconds: Store.skipSeconds))),
+                  StreamBuilder<PlayerState>(
+                    stream: Audio.player.playerStateStream,
+                    builder: (_, s) {
+                      final playing = s.data?.playing ?? false;
+                      return IconButton(
+                        tooltip: playing ? 'Pause' : 'Play',
+                        icon: Icon(playing ? Icons.pause : Icons.play_arrow, color: C.accent, size: 32),
+                        onPressed: () => playing ? Audio.player.pause() : Audio.player.play(),
+                      );
+                    },
+                  ),
+                ]),
+              ),
+              StreamBuilder<Duration>(
+                stream: Audio.player.positionStream,
+                builder: (_, s) {
+                  final d = Audio.player.duration?.inMilliseconds ?? 0;
+                  return LinearProgressIndicator(minHeight: 2, value: d > 0 ? ((s.data?.inMilliseconds ?? 0) / d).clamp(0.0, 1.0).toDouble() : 0, backgroundColor: Colors.transparent);
+                },
+              ),
+            ]),
           ),
-        );
-      },
-    );
-  }
+        ),
+      );
 }
 
 class PlayerScreen extends StatefulWidget {
@@ -478,6 +513,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   static const sleeps = [0, 15, 30, 45, 60];
   bool _checking = false;
+  double? _drag; // where the slider is while it's being moved
 
   void _addBookmark() {
     final b = Audio.current.value;
@@ -522,171 +558,292 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (mounted) setState(() => _checking = false);
   }
 
+  void _chapters(Book b) {
+    final p = Audio.player;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.sizeOf(ctx).height * 0.75,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          sheetHead('Chapters'),
+          Expanded(
+            child: ListView.builder(
+              controller: ScrollController(initialScrollOffset: (((p.currentIndex ?? 0) - 2) * 52.0).clamp(0, double.infinity).toDouble()),
+              itemExtent: 52,
+              itemCount: Audio.chapters.length,
+              itemBuilder: (_, i) {
+                final on = i == p.currentIndex;
+                return ListTile(
+                  minLeadingWidth: 28,
+                  leading: on ? const Icon(Icons.equalizer, color: C.accent, size: 20) : Text('${i + 1}', style: const TextStyle(color: C.muted)),
+                  title: Text(Audio.chapters[i].title,
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: on ? C.accent : C.text, fontSize: 15, fontWeight: on ? FontWeight.w700 : FontWeight.w400)),
+                  onTap: () {
+                    p.seek(Duration.zero, index: i);
+                    Navigator.pop(ctx);
+                  },
+                );
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  void _bookmarks(Book b) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, redraw) {
+        final bm = Store.audioBookmarks(b.id);
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              sheetHead('Bookmarks'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: PillButton('Bookmark this spot', icon: Icons.bookmark_add_outlined, primary: true, onTap: () {
+                  Navigator.pop(ctx);
+                  _addBookmark();
+                }),
+              ),
+              if (bm.isEmpty) const Padding(padding: EdgeInsets.fromLTRB(20, 8, 20, 20), child: Text('No bookmarks in this book yet.', style: TextStyle(color: C.muted))),
+              Flexible(
+                child: ListView(shrinkWrap: true, children: [
+                  for (var i = 0; i < bm.length; i++)
+                    ListTile(
+                      contentPadding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
+                      leading: const Icon(Icons.bookmark, color: C.accent, size: 20),
+                      title: Text(bm[i].$1 < Audio.chapters.length ? Audio.chapters[bm[i].$1].title : 'Chapter ${bm[i].$1 + 1}',
+                          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15)),
+                      subtitle: Text(fmtMs(bm[i].$2), style: const TextStyle(color: C.muted)),
+                      onTap: () {
+                        Audio.player.seek(Duration(milliseconds: bm[i].$2), index: bm[i].$1);
+                        Navigator.pop(ctx);
+                      },
+                      trailing: IconButton(
+                        tooltip: 'Remove bookmark',
+                        icon: const Icon(Icons.close, size: 18, color: C.muted),
+                        onPressed: () {
+                          Store.setAudioBookmarks(b.id, Store.audioBookmarks(b.id)..removeAt(i));
+                          redraw(() {});
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                ]),
+              ),
+            ]),
+          ),
+        );
+      }),
+    );
+  }
+
+  Future<void> _pick(String title, List<(String, bool, VoidCallback)> options) => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            sheetHead(title),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+              child: Wrap(spacing: 10, runSpacing: 10, children: [
+                for (final o in options)
+                  pickChip(o.$1, o.$2, () {
+                    Navigator.pop(ctx);
+                    o.$3();
+                    setState(() {});
+                  }),
+              ]),
+            ),
+          ]),
+        ),
+      );
+
+  Widget _action(IconData icon, String label, VoidCallback onTap, {bool on = false}) => Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(children: [
+              Icon(icon, size: 24, color: on ? C.accent : C.text),
+              const SizedBox(height: 5),
+              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: on ? C.accent : C.muted, fontSize: 12, fontWeight: FontWeight.w600)),
+            ]),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final b = Audio.current.value;
-    if (b == null) return const Scaffold(body: Center(child: Text('Nothing playing')));
+    if (b == null) return Scaffold(appBar: AppBar(), body: const EmptyNote(Icons.headphones_outlined, 'Nothing playing', 'Start an audiobook and its controls show up here.'));
     final p = Audio.player;
+    final size = MediaQuery.sizeOf(context);
+    final art = (size.height * 0.34).clamp(180, size.width - 88).toDouble();
+    final ebook = Sync.bookFor(b);
     return Scaffold(
-      appBar: AppBar(title: const Text('Now playing')),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
-        Center(child: Cover(b.cover, width: 220, height: 220, audio: true)),
-        const SizedBox(height: 16),
-        Text(b.title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-        Text(b.author, textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
-        const SizedBox(height: 8),
-        ValueListenableBuilder<String?>(
-          valueListenable: Audio.error,
-          builder: (_, e, __) => e == null
-              ? const SizedBox.shrink()
-              : Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(e, textAlign: TextAlign.center, style: const TextStyle(color: C.red, fontSize: 13)),
-                ),
-        ),
-        StreamBuilder<int?>(
-          stream: p.currentIndexStream,
-          builder: (_, s) {
-            final i = s.data ?? 0;
-            final t = i < Audio.chapters.length ? Audio.chapters[i].title : '';
-            return Text('Chapter ${i + 1} of ${Audio.chapters.length}  ·  $t',
-                textAlign: TextAlign.center, maxLines: 2, style: const TextStyle(color: C.muted, fontSize: 13));
-          },
-        ),
-        Builder(builder: (_) {
-          final d = _diag(b);
-          if (d.isEmpty || Audio.chapters.length > 1) return const SizedBox.shrink();
-          final note = Mp4Chapters.note(d);
-          return Column(children: [
-            if (note.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(note, textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 11)),
-              ),
-            TextButton.icon(
-              onPressed: _checking ? null : () => _recheck(b),
-              icon: const Icon(Icons.refresh, size: 18),
-              label: Text(_checking ? 'Checking…' : 'Recheck chapters'),
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        leading: IconButton(tooltip: 'Close', icon: const Icon(Icons.keyboard_arrow_down, size: 32), onPressed: () => Navigator.of(context).maybePop()),
+        title: const Text('Now playing'),
+      ),
+      body: Stack(children: [
+        Backdrop(b.cover, height: size.height * 0.75),
+        ListView(padding: EdgeInsets.fromLTRB(24, MediaQuery.paddingOf(context).top + kToolbarHeight + 8, 24, 32), children: [
+          Center(
+            child: DecoratedBox(
+              decoration: const BoxDecoration(borderRadius: BorderRadius.all(Radius.circular(22)), boxShadow: [BoxShadow(color: Color(0xAA000000), blurRadius: 40, offset: Offset(0, 20))]),
+              child: Cover(b.cover, width: art, height: art, radius: 22),
             ),
-          ]);
-        }),
-        StreamBuilder<Duration>(
-          stream: p.positionStream,
-          builder: (_, s) {
-            final pos = s.data ?? Duration.zero;
-            final dur = p.duration ?? Duration.zero;
-            final max = dur.inMilliseconds.toDouble();
-            return Column(children: [
-              Slider(
-                value: pos.inMilliseconds.toDouble().clamp(0.0, max > 0 ? max : 1.0).toDouble(),
-                max: max > 0 ? max : 1,
-                onChanged: (v) => p.seek(Duration(milliseconds: v.round())),
-              ),
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(fmtMs(pos.inMilliseconds), style: const TextStyle(color: C.muted)),
-                Text(fmtMs(dur.inMilliseconds), style: const TextStyle(color: C.muted)),
-              ]),
-            ]);
-          },
-        ),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-          IconButton(iconSize: 36, icon: const Icon(Icons.skip_previous, color: Colors.white), onPressed: () => p.seekToPrevious()),
-          IconButton(
-              iconSize: 36,
-              icon: Icon(skipBackIcon(Store.skipSeconds), color: Colors.white),
-              onPressed: () => p.seek(p.position - Duration(seconds: Store.skipSeconds))),
-          StreamBuilder<PlayerState>(
-            stream: p.playerStateStream,
+          ),
+          const SizedBox(height: 26),
+          Text(b.title, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 22, height: 1.2, fontWeight: FontWeight.w800, letterSpacing: -0.5)),
+          if (b.author.isNotEmpty && b.author != 'In your TorBox')
+            Padding(padding: const EdgeInsets.only(top: 4), child: Text(b.author, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 15))),
+          const SizedBox(height: 14),
+          StreamBuilder<int?>(
+            stream: p.currentIndexStream,
             builder: (_, s) {
-              final playing = s.data?.playing ?? false;
-              return IconButton(
-                iconSize: 64,
-                icon: Icon(playing ? Icons.pause_circle_filled : Icons.play_circle_fill, color: C.accent),
-                onPressed: () => playing ? p.pause() : p.play(),
+              final i = s.data ?? 0;
+              final t = i < Audio.chapters.length ? Audio.chapters[i].title : '';
+              return Center(
+                child: Pressable(
+                  onTap: Audio.chapters.length > 1 ? () => _chapters(b) : null,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(color: const Color(0x991B212B), borderRadius: BorderRadius.circular(12)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Flexible(child: Text(t.isEmpty ? 'Chapter ${i + 1}' : t, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600))),
+                      if (Audio.chapters.length > 1) Text('   ${i + 1} of ${Audio.chapters.length}', style: const TextStyle(color: C.muted, fontSize: 13)),
+                    ]),
+                  ),
+                ),
               );
             },
           ),
-          IconButton(
-              iconSize: 36,
-              icon: Icon(skipAheadIcon(Store.skipSeconds), color: Colors.white),
-              onPressed: () => p.seek(p.position + Duration(seconds: Store.skipSeconds))),
-          IconButton(iconSize: 36, icon: const Icon(Icons.skip_next, color: Colors.white), onPressed: () => p.seekToNext()),
-        ]),
-        const SizedBox(height: 8),
-        Row(children: [
-          Expanded(
-            child: PillButton('Speed ${Store.speed}x', onTap: () {
-              final i = speeds.indexOf(Store.speed);
-              Store.speed = speeds[(i + 1) % speeds.length];
-              p.setSpeed(Store.speed);
-              setState(() {});
-            }),
+          ValueListenableBuilder<String?>(
+            valueListenable: Audio.error,
+            builder: (_, e, __) => e == null
+                ? const SizedBox.shrink()
+                : Padding(padding: const EdgeInsets.only(top: 12), child: Text(e, textAlign: TextAlign.center, style: const TextStyle(color: C.red, fontSize: 13.5))),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: PillButton(Audio.sleepAt == null ? 'Sleep timer' : 'Sleep at ${TimeOfDay.fromDateTime(Audio.sleepAt!).format(context)}',
-                onTap: () {
-              final now = Audio.sleepAt == null ? 0 : Audio.sleepAt!.difference(DateTime.now()).inMinutes + 1;
-              final next = sleeps.firstWhere((m) => m > now, orElse: () => 0);
-              Audio.setSleep(next);
-              setState(() {});
-            }),
-          ),
-        ]),
-        const SizedBox(height: 8),
-        OfflineButton(b, Audio.chapters),
-        TextButton.icon(
-          icon: const Icon(Icons.bookmark_add_outlined),
-          label: const Text('Add bookmark'),
-          onPressed: _addBookmark,
-        ),
-        if (Sync.bookFor(b) != null)
-          TextButton.icon(
-            icon: const Icon(Icons.menu_book),
-            label: const Text('Read from here'),
-            onPressed: () => Sync.read(context, b, Sync.bookFor(b)!, p.currentIndex ?? 0, p.position.inMilliseconds, p.duration?.inMilliseconds ?? 0),
-          ),
-        const SizedBox(height: 16),
-        const Text('Chapters', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-        StreamBuilder<int?>(
-          stream: p.currentIndexStream,
-          builder: (_, s) => Column(
-            children: [
-              for (var i = 0; i < Audio.chapters.length; i++)
-                ListTile(
-                  dense: true,
-                  title: Text(Audio.chapters[i].title,
-                      style: TextStyle(color: i == s.data ? C.accent : Colors.white, fontWeight: i == s.data ? FontWeight.bold : null)),
-                  onTap: () => p.seek(Duration.zero, index: i),
-                ),
-            ],
-          ),
-        ),
-        Builder(builder: (_) {
-          final bm = Store.audioBookmarks(b.id);
-          if (bm.isEmpty) return const SizedBox.shrink();
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const SizedBox(height: 16),
-            const Text('Bookmarks', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            for (var i = 0; i < bm.length; i++)
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.bookmark, color: C.accent, size: 20),
-                title: Text(bm[i].$1 < Audio.chapters.length ? Audio.chapters[bm[i].$1].title : 'Chapter ${bm[i].$1 + 1}',
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
-                subtitle: Text(fmtMs(bm[i].$2), style: const TextStyle(color: C.muted)),
-                onTap: () => p.seek(Duration(milliseconds: bm[i].$2), index: bm[i].$1),
-                trailing: IconButton(
-                  icon: const Icon(Icons.close, size: 18, color: C.muted),
-                  onPressed: () {
-                    final l = Store.audioBookmarks(b.id)..removeAt(i);
-                    Store.setAudioBookmarks(b.id, l);
-                    setState(() {});
-                  },
-                ),
+          Builder(builder: (_) {
+            final d = _diag(b);
+            if (d.isEmpty || Audio.chapters.length > 1) return const SizedBox.shrink();
+            final note = Mp4Chapters.note(d);
+            return Column(children: [
+              if (note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(note, textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 12))),
+              TextButton.icon(
+                onPressed: _checking ? null : () => _recheck(b),
+                icon: const Icon(Icons.refresh, size: 18),
+                label: Text(_checking ? 'Checking…' : 'Recheck chapters'),
               ),
-          ]);
-        }),
+            ]);
+          }),
+          const SizedBox(height: 10),
+          StreamBuilder<Duration>(
+            stream: p.positionStream,
+            builder: (_, s) {
+              final pos = s.data ?? Duration.zero;
+              final dur = p.duration ?? Duration.zero;
+              final max = dur.inMilliseconds.toDouble();
+              final at = (_drag ?? pos.inMilliseconds.toDouble()).clamp(0.0, max > 0 ? max : 1.0).toDouble();
+              return Column(children: [
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(trackHeight: 5, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7), overlayShape: const RoundSliderOverlayShape(overlayRadius: 16)),
+                  child: Slider(
+                    value: at,
+                    max: max > 0 ? max : 1,
+                    // Only jumps when you let go, so dragging is smooth.
+                    onChanged: (v) => setState(() => _drag = v),
+                    onChangeEnd: (v) {
+                      p.seek(Duration(milliseconds: v.round()));
+                      setState(() => _drag = null);
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                    Text(fmtMs(at.round()), style: const TextStyle(color: C.muted, fontSize: 12.5)),
+                    Text('-${fmtMs((max - at).clamp(0, double.infinity).round())}', style: const TextStyle(color: C.muted, fontSize: 12.5)),
+                  ]),
+                ),
+              ]);
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            IconButton(tooltip: 'Previous chapter', iconSize: 32, icon: const Icon(Icons.skip_previous, color: C.text), onPressed: () => p.seekToPrevious()),
+            IconButton(
+                tooltip: 'Back ${Store.skipSeconds} seconds',
+                iconSize: 38,
+                icon: Icon(skipBackIcon(Store.skipSeconds), color: C.text),
+                onPressed: () => p.seek(p.position - Duration(seconds: Store.skipSeconds))),
+            StreamBuilder<PlayerState>(
+              stream: p.playerStateStream,
+              builder: (_, s) {
+                final playing = s.data?.playing ?? false;
+                final wait = s.data?.processingState == ProcessingState.loading || s.data?.processingState == ProcessingState.buffering;
+                return Semantics(
+                  button: true,
+                  label: playing ? 'Pause' : 'Play',
+                  child: Pressable(
+                    onTap: () => playing ? p.pause() : p.play(),
+                    child: Container(
+                      width: 74,
+                      height: 74,
+                      decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
+                      child: wait
+                          ? const Padding(padding: EdgeInsets.all(23), child: CircularProgressIndicator(strokeWidth: 3, color: Colors.black))
+                          : Icon(playing ? Icons.pause : Icons.play_arrow, color: Colors.black, size: 40),
+                    ),
+                  ),
+                );
+              },
+            ),
+            IconButton(
+                tooltip: 'Ahead ${Store.skipSeconds} seconds',
+                iconSize: 38,
+                icon: Icon(skipAheadIcon(Store.skipSeconds), color: C.text),
+                onPressed: () => p.seek(p.position + Duration(seconds: Store.skipSeconds))),
+            IconButton(tooltip: 'Next chapter', iconSize: 32, icon: const Icon(Icons.skip_next, color: C.text), onPressed: () => p.seekToNext()),
+          ]),
+          const SizedBox(height: 18),
+          Container(
+            decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke)),
+            clipBehavior: Clip.antiAlias,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Row(children: [
+                _action(Icons.speed, '${Store.speed}x', () => _pick('Speed', [
+                      for (final v in speeds)
+                        ('${v}x', v == Store.speed, () {
+                          Store.speed = v;
+                          p.setSpeed(v);
+                        }),
+                    ]), on: Store.speed != 1.0),
+                _action(Icons.bedtime_outlined, Audio.sleepAt == null ? 'Sleep' : TimeOfDay.fromDateTime(Audio.sleepAt!).format(context),
+                    () => _pick('Stop playing after', [for (final m in sleeps) (m == 0 ? 'Off' : '$m min', m == 0 && Audio.sleepAt == null, () => Audio.setSleep(m))]), on: Audio.sleepAt != null),
+                _action(Icons.bookmark_border, 'Bookmarks', () => _bookmarks(b)),
+                if (Audio.chapters.length > 1) _action(Icons.format_list_bulleted, 'Chapters', () => _chapters(b)),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (ebook != null) ...[
+            PillButton('Read from here', icon: Icons.menu_book, onTap: () => Sync.read(context, b, ebook, p.currentIndex ?? 0, p.position.inMilliseconds, p.duration?.inMilliseconds ?? 0)),
+            const SizedBox(height: 10),
+          ],
+          OfflineButton(b, Audio.chapters),
+        ]),
       ]),
     );
   }

@@ -357,7 +357,7 @@ Widget _formatTag(bool audio, String fmt, AddonSource s) {
         child: child,
       );
   const w = TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold);
-  return Row(mainAxisSize: MainAxisSize.min, children: [
+  return Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
     pill(
       audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F),
       Row(mainAxisSize: MainAxisSize.min, children: [
@@ -403,7 +403,7 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                   ],
                 ]),
                 const SizedBox(height: 3),
-                Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [_formatTag(kind.$1, kind.$2, s), if (kind.$2.contains('Pack')) _packBadge()])),
+                Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [Flexible(child: _formatTag(kind.$1, kind.$2, s)), if (kind.$2.contains('Pack')) _packBadge()])),
                 Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),

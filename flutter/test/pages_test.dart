@@ -98,7 +98,7 @@ void main() {
       await t.tap(find.text('Library').last);
       await t.pump(const Duration(milliseconds: 400));
       if (full) {
-        expect(find.text('Saved, not downloaded'), findsOneWidget);
+        expect(find.text('Saved, not downloaded', skipOffstage: false), findsOneWidget);
         for (final grid in [false, true]) {
           Store.libraryGrid = grid;
           refreshApp();

@@ -304,7 +304,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   final n = (box.crossAxisExtent / 125).floor().clamp(2, 6).toInt();
                   final w = (box.crossAxisExtent - 12 * (n - 1)) / n;
                   return SliverGrid.builder(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 12, mainAxisSpacing: 16, mainAxisExtent: w * 1.5 + 56),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 12, mainAxisSpacing: 16, mainAxisExtent: w * 1.5 + 60),
                     itemCount: l.length,
                     itemBuilder: (context, i) => gridCover(context, l[i].$1, w),
                   );
@@ -388,9 +388,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
           child: find.isNotEmpty
               ? EmptyNote(Icons.search_off, 'No match', 'Nothing in your library is called \u201c$find\u201d.', action: PillButton('Search for it instead', primary: true, onTap: () => shellTab.value = 1))
               : EmptyNote(kind == 2 ? Icons.headphones_outlined : Icons.menu_book_outlined, kind == 2 ? 'No audiobooks yet' : 'Your library is empty', 'Find a book in Search, or add your own files.',
-                  action: Row(mainAxisSize: MainAxisSize.min, children: [
+                  action: Wrap(alignment: WrapAlignment.center, spacing: 10, runSpacing: 10, children: [
                     PillButton('Search', primary: true, icon: Icons.search, onTap: () => shellTab.value = 1),
-                    const SizedBox(width: 10),
                     PillButton('Add files', icon: Icons.add, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()))),
                   ])),
         ),
@@ -826,13 +825,10 @@ class _StatsScreenState extends State<StatsScreen> {
       const SizedBox(height: 8),
       statsSummary(),
       const SizedBox(height: 12),
-      GridView.count(
-        crossAxisCount: 2,
+      GridView(
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
-        mainAxisSpacing: 10,
-        crossAxisSpacing: 10,
-        childAspectRatio: 1.7,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, mainAxisExtent: 122),
         children: tiles,
       ),
       const SizedBox(height: 16),

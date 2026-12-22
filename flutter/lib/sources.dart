@@ -463,7 +463,7 @@ Future<void> showSourceSheet(BuildContext context, RankedSource r, String title,
         Row(children: [
           Flexible(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 15))),
           const SizedBox(width: 10),
-          _formatTag(kind.$1, kind.$2, s),
+          Flexible(child: _formatTag(kind.$1, kind.$2, s)),
           if (isPack) _packBadge(),
         ]),
         const SizedBox(height: 10),

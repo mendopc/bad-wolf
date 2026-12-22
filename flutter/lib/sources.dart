@@ -333,17 +333,44 @@ Widget _packBadge() => Container(
       ]),
     );
 
-Widget _formatTag(bool audio, String fmt) => Container(
-      margin: const EdgeInsets.only(bottom: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(color: audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F), borderRadius: BorderRadius.circular(8)),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
+/// Two pills: what it is (Audiobook / Ebook) and which file type, in its own colour so EPUB, PDF, Kindle, comics and
+/// audio are told apart at a glance. A copy that names no format says so instead of guessing.
+Widget _formatTag(bool audio, String fmt, AddonSource s) {
+  final shown = fmt.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '').trim();
+  final text = '${s.detail} ${s.name}'.toLowerCase();
+  // Kindle files go by several extensions: show the one the name gives.
+  final kindleExt = RegExp(r'\b(azw3|azw|mobi|kfx|prc)\b').firstMatch(text)?.group(1)?.toUpperCase();
+  final label = shown == 'Kindle' ? (kindleExt != null ? 'Kindle · $kindleExt' : 'Kindle') : shown;
+  final (Color bg, String hint) = switch (shown) {
+    'EPUB' => (const Color(0xFF1F6B45), 'Opens in the reader'),
+    'PDF' => (const Color(0xFF8A3B2E), 'Fixed pages'),
+    'Kindle' => (const Color(0xFF8A6A1F), 'Converted on the phone'),
+    'Comic' => (const Color(0xFF7A3A78), 'Comic archive'),
+    'M4B' || 'MP3' || 'Audio' => (const Color(0xFF4A3478), ''),
+    'Web' => (const Color(0xFF2F5F7A), 'Read online'),
+    _ => (const Color(0xFF444B5A), ''),
+  };
+  Widget pill(Color c, Widget child) => Container(
+        margin: const EdgeInsets.only(bottom: 3, right: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(8)),
+        child: child,
+      );
+  const w = TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold);
+  return Row(mainAxisSize: MainAxisSize.min, children: [
+    pill(
+      audio ? const Color(0xFF3B2A5C) : const Color(0xFF1E3A5F),
+      Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(audio ? Icons.headphones : Icons.menu_book, size: 12, color: Colors.white),
         const SizedBox(width: 4),
-        Text('${audio ? 'Audiobook' : 'Ebook'}${fmt.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '').replaceAll(RegExp(r'^Pack$'), '').isNotEmpty ? '  ·  ${fmt.replaceAll(RegExp(r'\s*·?\s*Pack\s*$'), '')}' : ''}',
-            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+        Text(audio ? 'Audiobook' : 'Ebook', style: w),
       ]),
-    );
+    ),
+    pill(bg, Text(label.isEmpty ? 'Format not stated' : label.toUpperCase(), style: w)),
+    if (hint.isNotEmpty && !audio)
+      Padding(padding: const EdgeInsets.only(bottom: 3), child: Text(hint, style: const TextStyle(color: C.muted, fontSize: 11))),
+  ]);
+}
 
 Widget _sourceCard(BuildContext context, RankedSource r, String title, String author, String cover, {bool best = false, bool audioPage = false}) {
   final s = r.src;
@@ -376,7 +403,7 @@ Widget _sourceCard(BuildContext context, RankedSource r, String title, String au
                   ],
                 ]),
                 const SizedBox(height: 3),
-                Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [_formatTag(kind.$1, kind.$2), if (kind.$2.contains('Pack')) _packBadge()])),
+                Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [_formatTag(kind.$1, kind.$2, s), if (kind.$2.contains('Pack')) _packBadge()])),
                 Text(s.detail.isNotEmpty ? s.detail : s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13)),
                 Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 12)),
               ]),
@@ -436,7 +463,7 @@ Future<void> showSourceSheet(BuildContext context, RankedSource r, String title,
         Row(children: [
           Flexible(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 15))),
           const SizedBox(width: 10),
-          _formatTag(kind.$1, kind.$2),
+          _formatTag(kind.$1, kind.$2, s),
           if (isPack) _packBadge(),
         ]),
         const SizedBox(height: 10),

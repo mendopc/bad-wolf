@@ -155,8 +155,8 @@ void main() {
     expect(find.textContaining('kickasstorrents'), findsOneWidget);
     await scrollAll(t);
     expect(find.text('Show more (5 remaining)'), findsOneWidget);
-    await t.drag(find.byType(Scrollable).first, const Offset(0, 9000), warnIfMissed: false);
-    await t.pump(const Duration(milliseconds: 900));
+    t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
+    await t.pump(const Duration(milliseconds: 300));
     await t.tap(find.text('Audiobook  1'));
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Scott Brick'), findsOneWidget);
@@ -182,6 +182,37 @@ void main() {
     await scrollAll(t);
     await phone(t, AuthorPage('Frank Herbert'));
     await phone(t, SeriesPage(CatSeries('Dune Chronicles', 'Frank Herbert', [b])));
+    await done(t);
+  });
+
+  testWidgets('searching with no connection says so and offers files by title', (t) async {
+    await prefs();
+    await phone(t, const Scaffold(body: SearchScreen()));
+    await t.enterText(find.byType(TextField), 'dune');
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(seconds: 3));
+    }
+    expect(find.text('No book by that name'), findsOneWidget);
+    expect(find.text('Find files by title'), findsOneWidget);
+    expect(Store.recentSearches(), ['dune']);
+    await done(t);
+  });
+
+  testWidgets('player', (t) async {
+    await prefs(full: true);
+    Audio.chapters = [for (var i = 1; i <= 30; i++) Chapter('Chapter $i with a fairly long name to fit in', 'http://x/$i.mp3')];
+    Audio.current.value = const Book('addon:x:1', 'An Audiobook With Quite a Long Title, Part 1', 'A Narrated Author');
+    await phone(t, const PlayerScreen());
+    await scrollAll(t);
+    expect(find.text('Sleep'), findsOneWidget);
+    await t.tap(find.text('Chapters'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('Chapter 2 with'), findsWidgets);
+    await phone(t, const Scaffold(body: MiniPlayer()));
+    expect(find.textContaining('An Audiobook With'), findsOneWidget);
+    Audio.current.value = null;
     await done(t);
   });
 

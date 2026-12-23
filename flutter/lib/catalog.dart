@@ -326,7 +326,10 @@ class CatalogSearch extends ChangeNotifier {
     final top = books.first;
     if (top.author.isEmpty) return;
     pending++;
-    final info = await Series.of(top.title, top.author).timeout(const Duration(seconds: 25)).catchError((_) => null);
+    SeriesInfo? info;
+    try {
+      info = await Series.of(top.title, top.author).timeout(const Duration(seconds: 25));
+    } catch (_) {}
     pending--;
     if (info != null && !_gone) {
       _info = info;

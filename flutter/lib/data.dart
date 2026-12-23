@@ -1434,7 +1434,8 @@ class Series {
     _migrated = true;
     if (Store.p.getBool('series_fix4') == true) return;
     for (final k in Store.p.getKeys().toList()) {
-      if (k.startsWith('sernone_') || (k.startsWith('series_') && Store.p.getString(k) == '')) Store.p.remove(k);
+      // get(), not getString(): keys like series_fix3 hold true/false, and reading those as text throws.
+      if (k.startsWith('sernone_') || (k.startsWith('series_') && Store.p.get(k) == '')) Store.p.remove(k);
     }
     Store.p.setBool('series_fix4', true);
   }
@@ -1457,7 +1458,11 @@ class Series {
   /// [background] lookups wait their turn; the book page you are looking at does not.
   static Future<SeriesInfo?> of(String title, String author, {bool background = false}) {
     if (author.trim().isEmpty) return Future.value(null);
-    _migrate();
+    try {
+      _migrate();
+    } catch (x) {
+      Problems.add('Series', '$x'); // tidying up must never stop a book from opening
+    }
     final k = '${title.toLowerCase()}|${author.toLowerCase()}';
     return _cache[k] ??= () async {
       final before = _failed;

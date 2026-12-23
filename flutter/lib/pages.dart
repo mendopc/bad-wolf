@@ -501,7 +501,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.5.1';
+const appVersion = '0.5.2';
 
 Widget _head(String t, [String sub = '']) => Padding(
       padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),

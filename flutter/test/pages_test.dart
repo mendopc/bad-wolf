@@ -348,6 +348,39 @@ void main() {
     await done(t);
   });
 
+  testWidgets('a book opens in an app that has been updated many times', (t) async {
+    await prefs();
+    // What earlier versions left behind: a flag with the same start as the series notes (0.5.1 crashed on it).
+    Store.p.setBool('series_fix2', true);
+    Store.p.setBool('series_fix3', true);
+    Store.p.setString('series_dune|frank herbert', 'Dune');
+    Store.p.setString('series_old|nobody', '');
+    Store.p.setInt('sernone_old|nobody', 5);
+    Store.p.setInt('spos_dune', 0);
+    await phone(t, const EbookDetail(Ebook(5, 'Dune', 'Frank Herbert', '', 'apple:5')));
+    expect(t.takeException(), isNull);
+    expect(find.text('Dune'), findsWidgets);
+    expect(Store.p.getString('series_dune|frank herbert'), 'Dune');
+    expect(Store.p.containsKey('series_old|nobody'), isFalse);
+    expect(Store.p.containsKey('sernone_old|nobody'), isFalse);
+    await done(t);
+  });
+
+  testWidgets('a page that breaks shows a way back', (t) async {
+    await prefs();
+    await phone(t, Builder(builder: (c) => Scaffold(body: Center(child: TextButton(onPressed: () => Navigator.of(c).push(MaterialPageRoute(builder: (_) => const BrokenPage())), child: const Text('open'))))));
+    await t.tap(find.text('open'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 700));
+    await t.tap(find.text('Go back'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 700));
+    expect(find.text('open'), findsOneWidget);
+    await phone(t, const Scaffold(body: Column(children: [BrokenPage()])));
+    expect(find.textContaining("couldn't be shown"), findsOneWidget);
+    await done(t);
+  });
+
   testWidgets('every kind of book opens from Home, with an addon and a TorBox key', (t) async {
     WebViewPlatform.instance = FakeWeb();
     await prefs();

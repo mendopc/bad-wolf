@@ -12,9 +12,46 @@ import 'player.dart';
 import 'screens.dart';
 import 'ui.dart';
 
+/// Shown in place of a page (or part of one) that failed to draw, instead of a blank grey box with no way back.
+class BrokenPage extends StatelessWidget {
+  const BrokenPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+        // A small part of a page: one quiet line, so the rest stays usable.
+        if (!box.hasBoundedHeight || box.maxHeight < 420) {
+          return const Directionality(
+            textDirection: TextDirection.ltr,
+            child: Padding(padding: EdgeInsets.all(12), child: Text("This part couldn't be shown.", style: TextStyle(color: C.muted, fontSize: 13, decoration: TextDecoration.none))),
+          );
+        }
+        final nav = Navigator.maybeOf(context);
+        return Material(
+          color: C.bg,
+          child: Center(
+            child: EmptyNote(Icons.error_outline, "This page couldn't open", 'Your books and progress are safe. The details are in the menu, under What went wrong.',
+                action: nav != null && nav.canPop() ? PillButton('Go back', primary: true, icon: Icons.arrow_back, onTap: () => nav.maybePop()) : null),
+          ),
+        );
+      });
+}
+
+void _catchErrors() {
+  final before = FlutterError.onError;
+  FlutterError.onError = (d) {
+    before?.call(d);
+    final where = '${d.stack ?? ''}'.split('\n').where((l) => l.contains('bad_wolf')).take(3).map((l) => l.trim()).join(' < ');
+    try {
+      Problems.add('Page', '${d.exceptionAsString().split('\n').first} $where');
+    } catch (_) {}
+  };
+  ErrorWidget.builder = (_) => const BrokenPage();
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Store.init();
+  _catchErrors();
   // Lock screen, notification, headphone and car controls for audiobooks.
   await JustAudioBackground.init(
     androidNotificationChannelId: 'app.badwolf.audio',

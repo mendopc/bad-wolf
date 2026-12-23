@@ -1,0 +1,125 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:bad_wolf/data.dart';
+import 'package:bad_wolf/library.dart';
+import 'package:bad_wolf/main.dart';
+import 'package:bad_wolf/ui.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// Prints pictures of the main pages into the build log, to look at a design before it ships. Made-up books and covers.
+
+final _key = GlobalKey();
+
+Future<void> fonts() async {
+  final dir = '${Platform.environment['FLUTTER_ROOT'] ?? File(Platform.resolvedExecutable).parent.parent.parent.parent.path}/bin/cache/artifacts/material_fonts';
+  Future<ByteData> f(String n) => File('$dir/$n').readAsBytes().then((b) => ByteData.sublistView(b));
+  final r = FontLoader('Roboto');
+  for (final n in ['Regular', 'Medium', 'Bold', 'Black']) {
+    r.addFont(f('Roboto-$n.ttf'));
+  }
+  await r.load();
+  await (FontLoader('MaterialIcons')..addFont(f('MaterialIcons-Regular.otf'))).load();
+}
+
+Future<String> cover(int i) async {
+  final rec = ui.PictureRecorder();
+  final c = Canvas(rec);
+  final h = (i * 47) % 360;
+  c.drawRect(const Rect.fromLTWH(0, 0, 200, 300), Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(200, 300), [HSLColor.fromAHSL(1, h.toDouble(), 0.6, 0.45).toColor(), HSLColor.fromAHSL(1, (h + 50) % 360, 0.6, 0.2).toColor()]));
+  c.drawCircle(Offset(60.0 + (i * 31) % 90, 120), 46, Paint()..color = const Color(0x55FFFFFF));
+  c.drawRect(const Rect.fromLTWH(24, 220, 150, 10), Paint()..color = const Color(0xCCFFFFFF));
+  c.drawRect(const Rect.fromLTWH(24, 240, 90, 7), Paint()..color = const Color(0x88FFFFFF));
+  final img = await rec.endRecording().toImage(200, 300);
+  final b = await img.toByteData(format: ui.ImageByteFormat.png);
+  File('${Store.docs}/shot$i.png').writeAsBytesSync(b!.buffer.asUint8List());
+  return 'file:shot$i.png';
+}
+
+void main() {
+  setUpAll(fonts);
+  testWidgets('pictures', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    Store.docs = Directory.systemTemp.createTempSync('shots').path;
+    Stats.init();
+    t.view.physicalSize = const Size(393 * 2, 852 * 2);
+    t.view.devicePixelRatio = 2;
+    t.view.padding = FakeViewPadding(top: 59 * 2, bottom: 34 * 2);
+    addTearDown(t.view.reset);
+    var n = 0;
+    Future<String> pic() async => (await t.runAsync(() => cover(n++)))!;
+    void series(int id, String s, int k) => Store.setOwnSeries(id, s, k);
+    const names = ['Ember Tide', 'The Hollow Crown of Winter', 'A Map of Quiet Stars', 'Saltwater Saints', 'The Last Lamplighter'];
+    final listed = <SeriesBook>[];
+    for (var i = 0; i < 5; i++) {
+      final c = await pic();
+      listed.add(SeriesBook(Ebook(900 + i, names[i], 'Mara Quill', c, 'ol:/works/$i'), 2015 + i, false, number: i + 1));
+      if (i > 2) continue;
+      Store.addEbook(Ebook(i + 1, names[i], 'Mara Quill', c, 'local:b$i.html'));
+      series(i + 1, 'The Tidebound Saga', i + 1);
+    }
+    SeriesLists.save('The Tidebound Saga', listed);
+    Store.setProgress(1, 1);
+    Store.setProgress(2, 0.42);
+    Store.addBook(const Book('addon:x:1', 'The Hollow Crown of Winter', 'Mara Quill'));
+    Store.p.setString('acover_addon:x:1', listed[1].book.cover);
+    for (var i = 0; i < 3; i++) {
+      Store.addBook(Book('addon:y:$i', 'Orbit Station ${['Alpha', 'Beta', 'Gamma'][i]}', 'J. T. Okafor'));
+      Store.p.setString('acover_addon:y:$i', await pic());
+      Store.setOwnAudioSeries('addon:y:$i', 'Orbit Station', i + 1);
+      Store.setChapterCount('addon:y:$i', 20);
+    }
+    Store.saveAudioProgress('addon:y:0', 12, 754000);
+    for (var i = 0; i < 7; i++) {
+      Store.addEbook(Ebook(50 + i, ['Paper Lanterns', 'The Cartographer of Small Rooms', 'Nine Winters', 'Gravity and Other Lies', 'Good Dirt', 'Understory', 'raw_file-name.epub'][i], i == 6 ? '' : 'Author Name', i == 6 ? '' : await pic(), i.isEven ? 'local:c$i.html' : 'apple:$i'));
+      Store.setSeriesOf(['Paper Lanterns', 'The Cartographer of Small Rooms', 'Nine Winters', 'Gravity and Other Lies', 'Good Dirt', 'Understory', ''][i], 'Author Name', '');
+    }
+    Store.setProgress(52, 1);
+
+    Future<void> shot(String name, Widget w, {Future<void> Function()? then}) async {
+      await t.runAsync(() async {
+        await t.pumpWidget(const SizedBox());
+        await t.pumpWidget(RepaintBoundary(key: _key, child: MaterialApp(debugShowCheckedModeBanner: false, theme: appTheme(), home: w)));
+        for (var i = 0; i < 6; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          await t.pump(const Duration(milliseconds: 300));
+        }
+        if (then != null) {
+          await then();
+          for (var i = 0; i < 6; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            await t.pump(const Duration(milliseconds: 300));
+          }
+        }
+        final img = await (_key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 1.5);
+        final b = base64Encode((await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List());
+        for (var i = 0; i < b.length; i += 3000) {
+          // ignore: avoid_print
+          print('SHOT $name ${i ~/ 3000} ${b.substring(i, i + 3000 > b.length ? b.length : i + 3000)}');
+        }
+      });
+    }
+
+    shellTab.value = 2;
+    await shot('library', const Shell());
+    await shot('scrolled', const Shell(), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -620)));
+    await shot('panel', const Shell(), then: () async => t.tap(find.byIcon(Icons.tune)));
+    await shot('select', const Shell(), then: () async => LibView.select(shelfWorks(0).first));
+    LibView.picked = null;
+    await shot('both', const Shell(), then: () async => t.tap(find.text('The Hollow Crown of Winter').last));
+    await shot('series', const ShelfPage('The Tidebound Saga'));
+    await shot('fix', const FixPage());
+    shellTab.value = 0;
+    await shot('home', const Shell());
+    await t.pumpWidget(const SizedBox());
+    for (var i = 0; i < 14; i++) {
+      await t.pump(const Duration(seconds: 10));
+    }
+  });
+}

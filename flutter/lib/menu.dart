@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'comfort.dart';
 import 'data.dart';
@@ -42,7 +43,7 @@ class _SideMenuState extends State<SideMenu> {
       padding: const EdgeInsets.fromLTRB(24, 22, 24, 6), child: Text(t, style: const TextStyle(color: C.muted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.6)));
 
   Widget _row(IconData icon, String title, VoidCallback onTap, {String sub = '', bool on = false, Widget? end}) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 1),
+        padding: const EdgeInsets.symmetric(horizontal: 5),
         child: Material(
           color: on ? C.accentDim : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
@@ -61,6 +62,39 @@ class _SideMenuState extends State<SideMenu> {
                   ]),
                 ),
                 if (end != null) ...[const SizedBox(width: 8), end],
+              ]),
+            ),
+          ),
+        ),
+      );
+
+  /// Rows that belong together, in one card.
+  Widget _card(List<Widget> rows) => Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(20), border: Border.all(color: C.stroke)),
+        child: Column(children: rows),
+      );
+
+  /// Something to switch right here, without opening its page.
+  Widget _quick(IconData icon, String name, bool on, Color color, VoidCallback onTap) => Expanded(
+        child: Semantics(
+          button: true,
+          selected: on,
+          child: Pressable(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(onTap);
+              Comfort.touch();
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.fromLTRB(6, 12, 6, 10),
+              decoration: BoxDecoration(color: on ? color.withValues(alpha: 0.16) : C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: on ? color.withValues(alpha: 0.6) : C.stroke)),
+              child: Column(children: [
+                Icon(icon, size: 22, color: on ? color : C.muted),
+                const SizedBox(height: 6),
+                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: on ? C.text : C.muted, fontSize: 12, fontWeight: FontWeight.w600)),
               ]),
             ),
           ),
@@ -96,11 +130,24 @@ class _SideMenuState extends State<SideMenu> {
           ),
           Expanded(
             child: ListView(padding: const EdgeInsets.only(top: 6, bottom: 12), children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: Row(children: [
+                  _quick(Icons.local_fire_department_outlined, 'Warm', Store.warmth > 0, C.amber, () => Store.warmth = Store.warmth > 0 ? 0 : 0.5),
+                  const SizedBox(width: 8),
+                  _quick(Icons.nightlight_round, 'Night hours', Store.nightOn, C.purple, () => Store.nightOn = !Store.nightOn),
+                  const SizedBox(width: 8),
+                  _quick(Icons.battery_saver, 'Saver', Store.batterySaver, C.accent, () => setBatterySaver(!Store.batterySaver)),
+                ]),
+              ),
               _head('COLLECTIONS'),
+              _card([
               _row(Icons.menu_book_outlined, 'Books', () => _tab(2, library: 1), on: tab == 2 && kind == 1),
               _row(Icons.headphones_outlined, 'Audiobooks', () => _tab(2, library: 2), on: tab == 2 && kind == 2),
               _row(Icons.download_outlined, 'Downloads', () => _open(const DownloadsPage())),
+              ]),
               _head('YOUR READING'),
+              _card([
               _row(Icons.text_fields, 'Reading', () => _open(const ReadingSettings()),
                   sub: 'Text size ${Store.fontSize}  \u00b7  ${readerFonts[Store.font % readerFonts.length].$1}  \u00b7  ${pageModes[Store.pageMode % pageModes.length]}'),
               _row(Icons.brightness_6_outlined, 'Display', () => _open(const DisplaySettings()),
@@ -108,13 +155,9 @@ class _SideMenuState extends State<SideMenu> {
               _row(Icons.graphic_eq, 'Audio', () => _open(const AudioSettings()), sub: 'Speed ${Store.speed}x  \u00b7  skip ${Store.skipSeconds}s'),
               _row(Icons.bar_chart, 'Stats', () => _open(const StatsScreen()),
                   sub: '${fmtDuration(Stats.readMs + Stats.listenMs)} in all  \u00b7  ${Stats.streak > 0 ? '${Stats.streak}-day streak' : 'no streak yet'}'),
-              _head('MANAGE'),
-              _row(Icons.view_agenda_outlined, 'Home screen', () => _open(const HomeRowSettings()), sub: 'Choose which rows show'),
-              _row(Icons.folder_outlined, 'Library & storage', () => _open(const StorageSettings()), sub: 'Space used, reading history'),
-              _row(Icons.save_alt, 'Back up & restore', () => _open(const BackupSettings()), sub: 'Keep your stats and progress safe'),
-              _row(Icons.bug_report_outlined, 'What went wrong', () => _open(const ProblemsPage()), sub: problems == 0 ? 'No recent problems' : '$problems recent ${problems == 1 ? 'problem' : 'problems'}'),
-              _row(Icons.info_outline, 'About', () => _open(const AboutPage()), sub: 'Bad Wolf $appVersion'),
+              ]),
               _head('SERVICES'),
+              _card([
               _row(Icons.cloud_outlined, 'TorBox', () => _open(const TorBoxSettings()),
                   sub: connected ? 'Connected' : 'Not connected. Tap to add your key.', end: connected ? tag('Primary', bg: C.accentDim, fg: C.accent) : _dot(C.amber)),
               for (final a in addons)
@@ -128,6 +171,15 @@ class _SideMenuState extends State<SideMenu> {
                                 : "Can't reach it. Is your PC on?",
                     end: _dot(!a.on || _up[a.id] == null ? const Color(0xFF4A5566) : (_up[a.id]! ? C.accent : C.red))),
               if (addons.isEmpty) _row(Icons.extension_outlined, 'Add an addon', () => _open(const AddonSettings()), sub: 'Where book copies are found'),
+              ]),
+              _head('MANAGE'),
+              _card([
+              _row(Icons.view_agenda_outlined, 'Home screen', () => _open(const HomeRowSettings()), sub: 'Choose which rows show'),
+              _row(Icons.folder_outlined, 'Library & storage', () => _open(const StorageSettings()), sub: 'Space used, reading history'),
+              _row(Icons.save_alt, 'Back up & restore', () => _open(const BackupSettings()), sub: 'Keep your stats and progress safe'),
+              _row(Icons.bug_report_outlined, 'What went wrong', () => _open(const ProblemsPage()), sub: problems == 0 ? 'No recent problems' : '$problems recent ${problems == 1 ? 'problem' : 'problems'}'),
+              _row(Icons.info_outline, 'About', () => _open(const AboutPage()), sub: 'Bad Wolf $appVersion'),
+              ]),
             ]),
           ),
         ]),

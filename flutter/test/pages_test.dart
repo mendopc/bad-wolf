@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
@@ -201,7 +202,8 @@ void main() {
       ..update('x', {
         'answered': ['Prowlarr Knaben', 'Prowlarr 1337x'],
         'waiting': ['Jackett · audiobookbay'],
-        'failed': ['Prowlarr kickasstorrents.to']
+        'failed': ['Prowlarr kickasstorrents.to'],
+        'found': {'Prowlarr Knaben': 5, 'Prowlarr 1337x': 0},
       });
     final feed = SourceFeed([
       Stream.value([
@@ -215,44 +217,106 @@ void main() {
       ])
     ], health: health);
     await phone(t, Scaffold(body: ListView(padding: const EdgeInsets.all(12), children: [CopiesPanel(feed, title: 'Dune', author: 'Frank Herbert', cover: '', pages: 604)])));
-    expect(find.text('Ebook  3'), findsOneWidget);
-    expect(find.text('Audiobook  1'), findsOneWidget);
-    expect(find.text('3 ebook copies found'), findsOneWidget);
-    expect(find.textContaining('1 unavailable'), findsOneWidget);
-    expect(find.text('Series packs (2)'), findsOneWidget);
+    // First one answer per kind, and the pack that lets you choose.
+    expect(find.text('Best ebook'), findsOneWidget);
+    expect(find.text('Best audiobook'), findsOneWidget);
+    expect(find.text('Get ebook'), findsOneWidget);
+    expect(find.textContaining('Read by Scott Brick'), findsOneWidget);
+    expect(find.text('Choose books'), findsOneWidget);
     expect(find.textContaining('Dune Volumes 1'), findsNothing);
-    expect(find.text('Other matches (1)', skipOffstage: false), findsOneWidget);
+    expect(find.text('Filters'), findsNothing);
     await t.tap(find.textContaining('1 unavailable'));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('kickasstorrents'), findsOneWidget);
-    await t.tap(find.text('Series packs (2)'));
+    expect(find.text('5 found'), findsOneWidget);
+    expect(find.text('Nothing found'), findsOneWidget);
+    await t.tap(find.textContaining('1 unavailable'));
     await t.pump(const Duration(milliseconds: 300));
+    Future<void> tap(Finder f) async {
+      await t.ensureVisible(f);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(f);
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(milliseconds: 500));
+    }
+
+    await tap(find.textContaining('All copies'));
+    expect(find.text('Ebook  3'), findsOneWidget);
+    expect(find.text('Audiobook  1'), findsOneWidget);
+    await tap(find.text('Series packs (2)'));
     expect(find.textContaining('Dune Volumes 1'), findsOneWidget);
     expect(find.text('Choose'), findsWidgets);
-    await t.tap(find.text('Series packs (2)'));
-    await t.pump(const Duration(milliseconds: 300));
-    await t.tap(find.text('Filters'));
-    await t.pump(const Duration(milliseconds: 100));
-    await t.pump(const Duration(milliseconds: 500));
-    await t.tap(find.text('Usenet (1)'));
-    await t.pump(const Duration(milliseconds: 300));
-    await t.tap(find.text('Show 1 copy'));
-    await t.pump(const Duration(milliseconds: 100));
-    await t.pump(const Duration(milliseconds: 500));
+    await tap(find.text('Series packs (2)'));
+    await tap(find.text('Filters'));
+    await tap(find.text('Usenet (1)'));
+    await tap(find.text('Show 1 copy'));
     expect(find.text('Filters (1)'), findsOneWidget);
-    await t.tap(find.text('Clear'));
-    await t.pump(const Duration(milliseconds: 300));
-    await scrollAll(t);
-    t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
-    await t.pump(const Duration(milliseconds: 300));
-    await t.tap(find.text('Audiobook  1'));
-    await t.pump(const Duration(milliseconds: 400));
+    await tap(find.text('Clear'));
+    await tap(find.text('Audiobook  1'));
     expect(find.text('Scott Brick'), findsOneWidget);
     expect(find.text('Unabridged'), findsOneWidget);
-    await t.tap(find.textContaining('Dune (Unabridged)'));
-    await t.pump(const Duration(milliseconds: 100));
-    await t.pump(const Duration(milliseconds: 500));
+    await tap(find.textContaining('Dune (Unabridged)').last);
     expect(find.text('Get this copy'), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('a book in a pack, recordings to pick, and copies from an earlier search', (t) async {
+    await prefs();
+    const inside = ['Sarah J. Maas/01 - A Court of Thorns and Roses.epub', 'Sarah J. Maas/02 - A Court of Mist and Fury.epub', 'Sarah J. Maas/03 - A Court of Wings and Ruin.epub'];
+    AddonSource src(String name, {List<String> files = const [], int size = 900000, String kind = 'torrent'}) => AddonSource(
+        const Addon('http://x/', 'x', 'X', '', '', [], false, true, sources: true), 'X', kind, 'http://x/${name.hashCode}', '', const [], release: name, files: files, pack: files.isNotEmpty, seeders: 20, size: size, infoHash: name.hashCode.toRadixString(16).padLeft(40, '0'));
+    final feed = SourceFeed([
+      Stream.value([
+        src('A Court of Thorns and Roses Series by Sarah J. Maas', files: inside),
+        src('A Court of Mist and Fury by Sarah J. Maas (Unabridged) M4B', size: 600000000),
+        src('A Court of Mist and Fury (Graphic Audio) by Sarah J. Maas M4B', size: 500000000),
+      ])
+    ]);
+    await phone(t, Scaffold(body: ListView(children: [CopiesPanel(feed, title: 'A Court of Mist and Fury', author: 'Sarah J. Maas', cover: '', series: 'A Court of Thorns and Roses')])));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Inside a 3-book pack. Only this book is added.'), findsOneWidget);
+    expect(find.text('Get this book'), findsOneWidget);
+    expect(find.text('Regular'), findsOneWidget);
+    await t.tap(find.text('Dramatized').first);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Graphic Audio'), findsOneWidget);
+    // The same copies come back from the phone, and the sentence says so.
+    final f = src('Dune by Frank Herbert EPUB');
+    final back = AddonSource.fromJson(jsonDecode(jsonEncode(f.toJson())) as Map);
+    expect((back.release, back.infoHash, back.size, back.kind), (f.release, f.infoHash, f.size, f.kind));
+    await done(t);
+  });
+
+  testWidgets('a pasted link asks before it does anything', (t) async {
+    await prefs();
+    await phone(t, const Scaffold(body: SearchScreen()));
+    await t.enterText(find.byType(TextField), 'magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=Dune+by+Frank+Herbert');
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Magnet link'), findsOneWidget);
+    expect(find.text('Send to TorBox'), findsOneWidget);
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Magnet link'), findsOneWidget);
+    expect(Store.recentSearches(), isEmpty);
+    await done(t);
+  });
+
+  testWidgets('results: one best match, its series, and only what fits', (t) async {
+    await prefs();
+    CatBook b(int id, String title, String author, {String series = '', int? n}) => CatBook(Ebook(id, title, author, '', 'ol:/works/$id'), series: series, number: n);
+    final dune = b(1, 'Dune', 'Frank Herbert', series: 'Dune', n: 1), two = b(2, 'Dune Messiah', 'Frank Herbert', series: 'Dune', n: 2);
+    final guide = b(3, 'Dune Study Guide', 'Somebody'), other = b(4, 'Dunes of Mars', 'P. Other');
+    final s = CatSeries('Dune', 'Frank Herbert', [dune, two]);
+    final r = sortResults('dune', [dune, two, guide, other], [s]);
+    expect(r.top, dune);
+    expect(r.series, s);
+    expect(r.more, [other]);
+    Store.addEbook(const Ebook(88, 'Dune', 'Frank Herbert', '', 'local:d.html'));
+    await phone(t, Scaffold(body: ListView(children: [TopMatch(dune, mode: 0, open: false, onToggle: () {}), SeriesCard(s, current: dune)])));
+    expect(find.text('BEST MATCH'), findsOneWidget);
+    expect(find.text('Read'), findsOneWidget);
+    expect(find.text('2 books  ·  you have 1'), findsOneWidget);
+    await phone(t, SeriesPacksPage(s));
     await done(t);
   });
 
@@ -287,13 +351,13 @@ void main() {
     final feed = SourceFeed([c.stream]);
     await phone(t, Scaffold(body: ListView(children: [CopiesPanel(feed, title: 'Jersey', author: 'Sonia Hillsdon', cover: '')])));
     expect(find.textContaining('Searching for'), findsOneWidget);
-    expect(find.text('Ebook'), findsOneWidget); // no "0" while it's still looking
+    expect(find.text('Looking for copies\u2026'), findsNWidgets(2));
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     await c.close();
     await t.pump(const Duration(milliseconds: 300));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('Searching for'), findsNothing);
-    expect(find.text('Ebook  0'), findsOneWidget);
+    expect(find.textContaining("don't have this book"), findsOneWidget);
     await done(t);
   });
 

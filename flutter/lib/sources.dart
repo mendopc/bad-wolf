@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'catalog.dart';
 import 'data.dart';
 import 'packs.dart';
 import 'importer.dart';
+import 'library.dart';
 import 'player.dart';
 import 'reader.dart';
 import 'screens.dart';
@@ -127,8 +129,23 @@ class SourceFeed extends ChangeNotifier {
   int pending = 0;
   int _asked = 0, _errors = 0;
 
+  /// What the last search for this book found, until (and next to) what this one finds.
+  final _past = <AddonSource>[];
+  DateTime? pastAt;
+  String _pastKey = '';
+
+  /// A line about copies that come from an earlier search, or ''.
+  String get pastNote {
+    final at = pastAt;
+    if (at == null || _past.isEmpty) return '';
+    final age = Past.ago(at);
+    if (pending > 0) return _all.isEmpty ? 'Showing what was found $age while it checks again.' : '';
+    return _asked > 0 && _errors == _asked ? "Your PC didn't answer, so this is what was found $age. Usenet copies need the PC." : '';
+  }
+
+
   /// No addon answered at all (the PC it runs on is off, or the phone is on another network).
-  bool get unreachable => pending == 0 && _asked > 0 && _errors == _asked && _all.isEmpty;
+  bool get unreachable => pending == 0 && _asked > 0 && _errors == _asked && _all.isEmpty && _past.isEmpty;
   List<Stream<List<AddonSource>>> Function()? _again;
 
   bool get canRetry => _again != null;
@@ -144,6 +161,18 @@ class SourceFeed extends ChangeNotifier {
     _asked = _errors = 0;
     started = DateTime.now();
     a().forEach(_listen);
+    notifyListeners();
+  }
+
+  List<Stream<List<AddonSource>>> Function(List<String> names)? _only;
+
+  /// Asks only the places that failed or were too slow.
+  void retryFailed() {
+    final names = [...health.failed, ...health.slow];
+    if (names.isEmpty || pending > 0) return;
+    if (_only == null) return retry();
+    started = DateTime.now();
+    _only!(names).forEach(_listen);
     notifyListeners();
   }
 
@@ -174,9 +203,22 @@ class SourceFeed extends ChangeNotifier {
   /// Every copy of one book: the ebook search, and the audiobook search too ([audioToo] now, otherwise when it's asked for).
   factory SourceFeed.book(Ebook e, {bool audioToo = false}) {
     final health = SourceHealth();
-    List<Stream<List<AddonSource>>> jobs(String type) => Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author, health: health);
-    return SourceFeed([...jobs('ebook'), if (audioToo) ...jobs('audiobook')], health: health, audioJobs: audioToo ? null : () => jobs('audiobook'))
-      .._again = () => [...jobs('ebook'), ...jobs('audiobook')];
+    List<Stream<List<AddonSource>>> jobs(String type, [List<String> only = const []]) => Addons.sourceJobs(type, (a) => sourceIdFor(a, e), e.title, e.author, health: health, only: only);
+    final f = SourceFeed([...jobs('ebook'), if (audioToo) ...jobs('audiobook')], health: health, audioJobs: audioToo ? null : () => jobs('audiobook'))
+      .._again = (() => [...jobs('ebook'), ...jobs('audiobook')])
+      .._only = (names) => [...jobs('ebook', names), ...jobs('audiobook', names)];
+    f._recall('${titleKey(e.title)}|${Meta.words(e.author).lastOrNull ?? ''}');
+    return f;
+  }
+
+  void _recall(String key) {
+    _pastKey = key;
+    final p = Past.of(key);
+    if (p == null) return;
+    pastAt = p.$1;
+    _past.addAll(p.$2);
+    _rerank();
+    _checkCached(_past);
   }
 
   // Results of the last few books opened from Search, so closing and reopening one doesn't search again.
@@ -212,6 +254,7 @@ class SourceFeed extends ChangeNotifier {
       done = true;
       limit?.cancel();
       pending--;
+      if (pending == 0 && _pastKey.isNotEmpty && _all.isNotEmpty) Past.save(_pastKey, [for (final r in [...good, ...slow]) r.src]);
       notifyListeners();
     }
 
@@ -244,7 +287,7 @@ class SourceFeed extends ChangeNotifier {
 
   void _rerank() {
     final r = rankWith([
-      for (final s in _all)
+      for (final s in [..._all, ..._past])
         // TorBox has said which files are inside: that beats what the release name does or doesn't say.
         switch (s.formats.isEmpty && s.infoHash.isNotEmpty ? formatsIn(TorBox.filesOf[s.infoHash] ?? const []) : const <String>[]) {
           final f when f.isNotEmpty => s.withFormats(f),
@@ -254,6 +297,63 @@ class SourceFeed extends ChangeNotifier {
     good = r.$1;
     slow = r.$2;
     notifyListeners();
+  }
+}
+
+/// What earlier searches found, kept on this phone: shown right away next time, and when the PC is off.
+class Past {
+  static File _file(String key) => File('${Store.docs}/past/${base64Url.encode(utf8.encode(key)).replaceAll('=', '')}.json');
+
+  static String ago(DateTime at) {
+    final m = DateTime.now().difference(at).inMinutes;
+    if (m < 2) return 'just now';
+    if (m < 60) return '$m minutes ago';
+    if (m < 120) return 'an hour ago';
+    if (m < 24 * 60) return '${m ~/ 60} hours ago';
+    return m < 48 * 60 ? 'yesterday' : '${m ~/ (24 * 60)} days ago';
+  }
+
+  static (DateTime, List<AddonSource>)? of(String key) {
+    try {
+      final f = _file(key);
+      if (!f.existsSync()) return null;
+      final j = jsonDecode(f.readAsStringSync()) as Map;
+      final at = DateTime.fromMillisecondsSinceEpoch(j['at'] as int);
+      final age = DateTime.now().difference(at);
+      if (age.inDays > 60) return null;
+      final out = <AddonSource>[];
+      for (final x in j['s'] as List) {
+        final s = AddonSource.fromJson(x as Map);
+        // The addon forgets its own links after a few hours; a torrent's hash works for good.
+        if (age.inHours < 5 || s.kind == 'magnet') {
+          out.add(s);
+        } else if (s.kind == 'torrent' && s.infoHash.length == 40) {
+          out.add(AddonSource.fromJson({...x, 'k': 'magnet', 'u': 'magnet:?xt=urn:btih:${s.infoHash}&dn=${Uri.encodeComponent(s.release)}'}));
+        }
+      }
+      return out.isEmpty ? null : (at, out);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void save(String key, List<AddonSource> l) {
+    () async {
+      try {
+        final f = _file(key);
+        await f.parent.create(recursive: true);
+        await f.writeAsString(jsonEncode({'at': DateTime.now().millisecondsSinceEpoch, 's': [for (final s in l.where((s) => s.toTorBox || s.usenet).take(60)) s.toJson()]}));
+        // Keep the last few hundred books.
+        final all = await f.parent.list().where((x) => x is File).cast<File>().toList();
+        if (all.length > 300) {
+          final when = {for (final x in all) x.path: await x.lastModified()};
+          all.sort((a, b) => when[a.path]!.compareTo(when[b.path]!));
+          for (final x in all.take(all.length - 250)) {
+            await x.delete();
+          }
+        }
+      } catch (_) {}
+    }();
   }
 }
 
@@ -268,9 +368,8 @@ Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
   );
 }
 
-/// The copies of one book: ebooks and audiobooks apart, one line of filters, and the quickest copies first.
-/// Only copies of exactly this book are listed. Series packs wait behind their own button, and files whose names don't
-/// make it clear which book they are sit under a line at the bottom.
+/// The copies of one book: the best ebook, the best audiobook and the best series pack, each with one button.
+/// Everything else that was found waits behind "All copies", with filters.
 class CopiesPanel extends StatefulWidget {
   final SourceFeed feed;
   final String title, author, cover;
@@ -286,6 +385,9 @@ class CopiesPanel extends StatefulWidget {
   /// The kind was already picked before the book was opened: don't ask again, just offer the other kind as a link.
   final bool settled;
   final int pages; // of the printed book, 0 when unknown
+
+  /// Only packs of the series, to choose several books from.
+  final bool packsOnly;
   const CopiesPanel(this.feed,
       {super.key,
       required this.title,
@@ -298,6 +400,7 @@ class CopiesPanel extends StatefulWidget {
       this.audioOnly = false,
       this.startAudio = false,
       this.settled = false,
+      this.packsOnly = false,
       this.pages = 0});
   @override
   State<CopiesPanel> createState() => _CopiesPanelState();
@@ -318,18 +421,31 @@ List<List<RankedSource>> groupCopies(List<RankedSource> list) {
   return out;
 }
 
+/// What a pack holds, as far as its file names tell. [name] is the file that is this book.
+class PackLook {
+  final List<String> books;
+  final String? name;
+  const PackLook(this.books, this.name);
+  bool get known => books.isNotEmpty;
+}
+
 class _CopiesPanelState extends State<CopiesPanel> {
   static const _step = 8;
   late bool audio = widget.audioOnly || widget.startAudio || widget.feed.audio;
+  late bool all = widget.packsOnly; // the full list is open
   int via = 0; // 0 all, 1 torrents, 2 usenet
-  String source = '', format = '';
+  String source = '', format = '', recording = '';
   bool ready = false, packs = false, others = false;
   int show = _step;
+
+  /// Both kinds are shown, each with its best copy.
+  bool get _both => !widget.audioOnly && !widget.settled && !widget.feed.audio;
 
   @override
   void initState() {
     super.initState();
-    if (audio) widget.feed.askAudio();
+    packs = widget.packsOnly;
+    if (audio || _both) widget.feed.askAudio();
   }
 
   void _set(VoidCallback f) => setState(() {
@@ -348,7 +464,8 @@ class _CopiesPanelState extends State<CopiesPanel> {
     _set(() {
       audio = a;
       source = format = '';
-      packs = others = false;
+      others = false;
+      packs = widget.packsOnly;
     });
   }
 
@@ -361,6 +478,30 @@ class _CopiesPanelState extends State<CopiesPanel> {
   }
 
   CopyFit _fit(RankedSource r) => fitOf(widget.title, widget.author, r.src.release, series: widget.series, pack: r.src.pack || r.src.detail.startsWith('Series pack'));
+
+  final _looks = <String, PackLook>{};
+  PackLook _look(RankedSource r) {
+    final files = r.src.files.isNotEmpty ? r.src.files : (TorBox.filesOf[r.src.infoHash] ?? const <String>[]);
+    if (files.isEmpty) return const PackLook([], null);
+    return _looks['${r.src.infoHash}|${r.src.url}|${files.length}|${widget.series}'] ??= () {
+      final books = booksInside(files);
+      return PackLook(books, insidePack(widget.title, widget.author, books, series: widget.series));
+    }();
+  }
+
+  String _lang(RankedSource r) => languageOf(r.src.release, given: r.src.language, known: '${widget.title} ${widget.author} ${widget.series}');
+
+  /// The copy to offer first. The list is already in order of how soon each is ready; other languages, shortened
+  /// recordings, single parts and copies that may never finish only win when there's nothing else.
+  RankedSource? _bestOf(List<RankedSource> l) {
+    int off(RankedSource r) =>
+        (const {'', 'English'}.contains(_lang(r)) ? 0 : 8) + (abridgedOf(r.src.release) == 'Abridged' ? 4 : 0) + (partOf(r.src.release).isNotEmpty && partOf(widget.title).isEmpty ? 4 : 0) + (r.speed == Speed.slow ? 2 : 0);
+    RankedSource? best;
+    for (final r in l) {
+      if (best == null || off(r) < off(best)) best = r;
+    }
+    return best;
+  }
 
   bool _passes(RankedSource r) =>
       !(via == 1 && !r.src.toTorBox) &&
@@ -435,16 +576,136 @@ class _CopiesPanelState extends State<CopiesPanel> {
         }),
       );
 
-  Widget _group(List<RankedSource> g, {bool best = false, bool pack = false}) => _CopyGroup(g,
+  Widget _group(List<RankedSource> g, {bool pack = false}) => _CopyGroup(g,
       key: ValueKey('${g.first.src.url}|${g.first.src.infoHash}'),
-      builder: (r, first) => CopyCard(r, title: widget.title, author: widget.author, cover: widget.cover, best: best && first, audioPage: widget.feed.audio, pages: widget.pages, pack: pack, pick: _pick(r)));
+      builder: (r, first) => CopyCard(r,
+          title: widget.title,
+          author: widget.author,
+          cover: widget.cover,
+          audioPage: widget.feed.audio,
+          pages: widget.pages,
+          pack: pack,
+          look: pack ? _look(r) : null,
+          language: _lang(r),
+          pick: _pick(r),
+          inside: pack && _look(r).name != null ? _asPick() : null));
+
+  Pick _asPick([String part = '']) => Pick(part.isEmpty || partOf(widget.title).isNotEmpty ? widget.title : '${widget.title} ($part)', widget.author, widget.audioCover.isNotEmpty ? widget.audioCover : widget.cover,
+      series: widget.series, number: widget.number == widget.number?.roundToDouble() ? widget.number?.round() : null);
 
   /// Only a copy of exactly this book takes over its name and cover.
-  Pick? _pick(RankedSource r) {
-    if (_fit(r) != CopyFit.exact || widget.author.isEmpty) return null;
-    final part = partOf(r.src.release);
-    return Pick(part.isEmpty || partOf(widget.title).isNotEmpty ? widget.title : '${widget.title} ($part)', widget.author, widget.audioCover.isNotEmpty ? widget.audioCover : widget.cover,
-        series: widget.series, number: widget.number == widget.number?.roundToDouble() ? widget.number?.round() : null);
+  Pick? _pick(RankedSource r) => _fit(r) != CopyFit.exact || widget.author.isEmpty ? null : _asPick(partOf(r.src.release));
+
+  void _get(RankedSource r, {Pick? inside, bool pack = false}) =>
+      useSource(context, r.src, title: widget.title, author: widget.author, cover: widget.cover, ownedId: r.ownedId, pick: pack ? null : _pick(r), inside: inside);
+
+  void _details(RankedSource r, {bool pack = false}) => showSourceSheet(context, r, widget.title, widget.author, widget.cover, widget.feed.audio,
+      pages: widget.pages, pack: pack, pick: pack ? null : _pick(r), look: pack ? _look(r) : null, language: _lang(r), inside: pack && _look(r).name != null ? _asPick() : null);
+
+  /// Why this copy: how soon, what it is, how big. Only what its source or its files say.
+  String _why(RankedSource r, bool a) => [
+        _speedLabel(r).$1,
+        ..._formats(r).take(2),
+        _lang(r),
+        editionOf(r.src.release, widget.title),
+        if (a) ...[if (recordingOf(r.src.release) == 'Dramatized') 'Dramatized', abridgedOf(r.src.release), partOf(r.src.release)],
+        copySize(r.src.size),
+      ].where((x) => x.isNotEmpty).join('  \u00b7  ');
+
+  /// One answer per kind: the best copy with a big button, or what to do when there isn't one.
+  Widget _answer(bool a, List<RankedSource> exact, List<RankedSource> inPacks, Work? mine, bool waiting) {
+    final kinds = [for (final k in const ['Regular', 'Dramatized', 'Anniversary']) if (a && exact.any((r) => recordingOf(r.src.release) == k)) k];
+    final want = kinds.contains(recording) ? recording : '';
+    final from = want.isEmpty ? exact : exact.where((r) => recordingOf(r.src.release) == want).toList();
+    final best = _bestOf(from);
+    final pack = best == null ? inPacks.firstOrNull : null;
+    final r = best ?? pack;
+    final have = mine == null ? null : (a ? (mine.b == null ? null : Item.a(mine.b!)) : (mine.e == null ? null : Item.e(mine.e!)));
+    final tint = a ? C.purple : C.accent;
+    final narrator = r == null || !a ? '' : narratorOf(r.src.release);
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.fromLTRB(14, 13, 14, 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: r != null || have != null ? tint.withValues(alpha: 0.42) : C.stroke),
+        gradient: LinearGradient(colors: [tint.withValues(alpha: r != null || have != null ? 0.15 : 0.03), C.bg], begin: Alignment.topLeft, end: Alignment.bottomRight),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Icon(a ? Icons.headphones : Icons.menu_book, size: 20, color: tint),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(have != null ? 'You have the ${a ? 'audiobook' : 'ebook'}' : (best != null ? 'Best ${a ? 'audiobook' : 'ebook'}' : (a ? 'Audiobook' : 'Ebook')),
+                style: const TextStyle(color: C.text, fontSize: 16.5, fontWeight: FontWeight.w800, letterSpacing: -0.2)),
+          ),
+          if (r != null)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _details(r, pack: pack != null),
+              child: const Padding(padding: EdgeInsets.fromLTRB(12, 2, 0, 2), child: Text('Details', style: TextStyle(color: C.muted, fontSize: 13.5, fontWeight: FontWeight.w600))),
+            )
+          else if (waiting && have == null)
+            const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+        ]),
+        if (kinds.length > 1) ...[
+          const SizedBox(height: 11),
+          Wrap(spacing: 7, runSpacing: 7, children: [
+            for (final k in kinds) _chip(k, k == (want.isEmpty ? recordingOf(best!.src.release) : want), () => setState(() => recording = k)),
+          ]),
+        ],
+        if (r != null) ...[
+          const SizedBox(height: 8),
+          if (pack != null) Text('Inside a ${_look(pack).books.length}-book pack. Only this book is added.', style: const TextStyle(color: C.amber, fontSize: 13.5, height: 1.35, fontWeight: FontWeight.w600)),
+          Text(_why(r, a), style: const TextStyle(color: C.text, fontSize: 14, height: 1.4, fontWeight: FontWeight.w600)),
+          if (narrator.isNotEmpty) Text('Read by $narrator', style: const TextStyle(color: C.muted, fontSize: 13.5, height: 1.4)),
+          const SizedBox(height: 3),
+          Text(r.src.release, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5)),
+        ] else if (have == null) ...[
+          const SizedBox(height: 7),
+          Text(waiting ? 'Looking for copies\u2026' : 'None found right now.', style: const TextStyle(color: C.muted, fontSize: 13.5)),
+        ],
+        if (have != null || r != null) const SizedBox(height: 12),
+        if (have != null) PillButton(a ? 'Listen' : 'Read', primary: true, icon: a ? Icons.headphones : Icons.menu_book, onTap: () => resumeWork(context, have)),
+        if (r != null && have != null) const SizedBox(height: 8),
+        if (r != null)
+          PillButton(
+              r.src.kind == 'audio' ? 'Play' : r.src.kind == 'html' ? 'Read online' : (have != null ? 'Get another copy' : (pack != null ? 'Get this book' : 'Get ${a ? 'audiobook' : 'ebook'}')),
+              primary: have == null,
+              icon: r.src.kind == 'audio' ? Icons.play_arrow : Icons.download,
+              onTap: () => _get(r, inside: pack == null ? null : _asPick(), pack: pack != null)),
+      ]),
+    );
+  }
+
+  /// The best pack of the series: you choose which of its books to add.
+  Widget _series(bool a, RankedSource r) {
+    final l = _look(r);
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke), color: C.bg),
+      child: Row(children: [
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _details(r, pack: true),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const Icon(Icons.library_books, size: 17, color: C.amber),
+                const SizedBox(width: 8),
+                Flexible(child: Text('Series pack, ${a ? 'audiobooks' : 'ebooks'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15, fontWeight: FontWeight.w700))),
+              ]),
+              const SizedBox(height: 4),
+              Text([if (l.books.length > 1) '${l.books.length} books', if (l.name != null) 'has this one', _speedLabel(r).$1, copySize(r.src.size)].where((x) => x.isNotEmpty).join('  \u00b7  '),
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 13)),
+            ]),
+          ),
+        ),
+        const SizedBox(width: 10),
+        PillButton('Choose books', height: 42, icon: Icons.checklist, onTap: () => _get(r, pack: true)),
+      ]),
+    );
   }
 
   @override
@@ -453,139 +714,161 @@ class _CopiesPanelState extends State<CopiesPanel> {
         builder: (context, _) {
           final f = widget.feed;
           final waiting = f.pending > 0;
-          final all = [...f.good, ...f.slow];
-          final fits = {for (final r in all) r: _fit(r)};
+          final copies = [...f.good, ...f.slow];
+          final fits = {for (final r in copies) r: _fit(r)};
           bool isAudio(RankedSource r) => _kindOf(r.src, f.audio).$1;
-          List<RankedSource> of(CopyFit fit, bool a) => all.where((r) => fits[r] == fit && isAudio(r) == a).toList();
-          final exact = of(CopyFit.exact, audio), pack = of(CopyFit.pack, audio), other = of(CopyFit.other, audio);
-          final elsewhere = of(CopyFit.exact, !audio);
-          final base = packs ? pack : exact;
-          final list = groupCopies(base.where(_passes).toList());
-          final filtered = via != 0 || ready || source.isNotEmpty || format.isNotEmpty;
-          final kind = audio ? 'audiobook' : 'ebook';
+          List<RankedSource> of(CopyFit fit, bool a) => copies.where((r) => fits[r] == fit && isAudio(r) == a).toList();
+          final kinds = _both ? const [false, true] : [audio];
+          final exactOf = {for (final a in const [false, true]) a: of(CopyFit.exact, a)}, packOf = {for (final a in const [false, true]) a: of(CopyFit.pack, a)};
+          // Packs that turn out not to hold this book are only in the full list.
+          List<RankedSource> useful(bool a) => packOf[a]!.where((r) => !_look(r).known || _look(r).name != null || widget.packsOnly).toList();
+          List<RankedSource> holding(bool a) => packOf[a]!.where((r) => _look(r).name != null && r.speed != Speed.slow).toList();
+          final exact = exactOf[audio]!, pack = packOf[audio]!, other = of(CopyFit.other, audio);
+          final total = widget.packsOnly
+              ? kinds.fold<int>(0, (n, a) => n + packOf[a]!.length)
+              : kinds.fold<int>(0, (n, a) => n + exactOf[a]!.length + packOf[a]!.length);
+          final key = titleKey(widget.title);
+          final mine = shelfWorks(0).where((w) => titleKey(w.title) == key && sameWriter(w.author, widget.author)).firstOrNull;
 
-          final formats = <String, int>{};
-          for (final r in base) {
-            for (final x in _formats(r)) {
-              formats[x] = (formats[x] ?? 0) + 1;
-            }
-          }
-          final readyN = base.where(_isReady).length;
-          final more = (via != 0 ? 1 : 0) + (source.isNotEmpty ? 1 : 0);
-          final canFilter = {for (final r in base) ...r.from}.length > 1 || (base.any((r) => r.src.usenet) && base.any((r) => r.src.toTorBox));
-
-          final chips = <Widget>[
-            if (ready || (readyN > 0 && readyN < base.length)) _chip('Ready now', ready, () => _set(() => ready = !ready), icon: Icons.bolt),
-            if (format.isNotEmpty || formats.length > 1)
-              PopupMenuButton<String>(
-                tooltip: 'Format',
-                onSelected: (v) => _set(() => format = v),
-                itemBuilder: (_) => [
-                  for (final (v, t) in [('', 'Any format'), for (final k in formats.keys) (k, '$k  (${formats[k]})')])
-                    PopupMenuItem(
-                      value: v,
-                      child: Row(children: [
-                        Expanded(child: Text(t, style: TextStyle(color: v == format ? C.accent : C.text))),
-                        if (v == format) const Icon(Icons.check, size: 18, color: C.accent),
-                      ]),
-                    ),
-                ],
-                child: IgnorePointer(child: _chip(format.isEmpty ? 'Format' : format, format.isNotEmpty, () {}, end: Icons.expand_more)),
-              ),
-            if (more > 0 || canFilter) _chip(more > 0 ? 'Filters ($more)' : 'Filters', more > 0, () => _filters(base), icon: Icons.tune),
-            if (pack.isNotEmpty) _chip('Series packs (${pack.length})', packs, () => _set(() => packs = !packs), icon: Icons.library_books_outlined),
-            if (filtered) _chip('Clear', false, _clear, icon: Icons.close),
+          final cards = <Widget>[
+            if (!widget.packsOnly)
+              for (final a in kinds) _answer(a, exactOf[a]!, holding(a), mine, waiting),
+            for (final a in kinds)
+              // The one with the most books that's quick to get.
+              if ((useful(a).toList()..sort((x, y) => (_isReady(y) ? 1 : 0) != (_isReady(x) ? 1 : 0) ? (_isReady(y) ? 1 : -1) : _look(y).books.length.compareTo(_look(x).books.length))).firstOrNull
+                  case final r?)
+                _series(a, r),
           ];
-
-          Widget body;
-          if (list.isNotEmpty) {
-            body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              if (packs)
-                const Padding(
-                    padding: EdgeInsets.only(top: 12),
-                    child: Text('These hold several books. You pick which ones to keep.', style: TextStyle(color: C.amber, fontSize: 13.5))),
-              for (var i = 0; i < list.length && i < show; i++)
-                _group(list[i], best: i == 0 && !filtered && !packs && list[i].first.speed != Speed.slow, pack: packs),
-              if (list.length > show)
-                Padding(padding: const EdgeInsets.only(top: 10), child: PillButton('Show more (${list.length - show} remaining)', onTap: () => setState(() => show += 12))),
-            ]);
-          } else if (filtered && base.isNotEmpty) {
-            body = const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Text('No copies match these filters.', style: TextStyle(color: C.muted)));
-          } else if (waiting) {
-            body = Shimmer(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (var i = 0; i < 3; i++) const _CopySkeleton()]));
-          } else {
-            final soon = widget.notOutUntil;
-            body = Padding(
-              padding: const EdgeInsets.only(top: 14, bottom: 6),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(
-                    f.unreachable
-                        ? "Couldn't reach your addon. Check that your PC is on, the addon is running, and this phone is on the same Wi-Fi."
-                        : soon != null
-                            ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet."
-                            : pack.isNotEmpty
-                                ? 'No $kind of just this book, but it may be in ${pack.length == 1 ? 'a series pack' : 'one of ${pack.length} series packs'}.'
-                                : 'Your sources don\'t have ${audio ? 'an audiobook' : 'an ebook'} of this right now.',
-                    style: const TextStyle(color: C.muted, height: 1.4)),
-                if (f.unreachable && f.canRetry)
-                  Padding(padding: const EdgeInsets.only(top: 12), child: PillButton('Try again', icon: Icons.refresh, onTap: f.retry))
-                else if (pack.isNotEmpty && !packs)
-                  Padding(padding: const EdgeInsets.only(top: 12), child: PillButton('See series packs', icon: Icons.library_books_outlined, onTap: () => _set(() => packs = true)))
-                else if (elsewhere.isNotEmpty && !widget.audioOnly && !widget.settled)
-                  Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: PillButton('See ${elsewhere.length} ${audio ? 'ebook' : 'audiobook'} ${elsewhere.length == 1 ? 'copy' : 'copies'}', onTap: () => _kind(!audio))),
-              ]),
-            );
-          }
-          final ebooksN = of(CopyFit.exact, false).length, audioN = of(CopyFit.exact, true).length;
+          final nothing = total == 0 && !waiting;
+          final soon = widget.notOutUntil;
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (!widget.audioOnly && !widget.settled) ...[
-              Segments(
-                // No number until there's something to count: a 0 while it's still looking reads as "nothing found".
-                ['Ebook${ebooksN > 0 || !waiting ? '  $ebooksN' : ''}', f.audioAsked || audioN > 0 ? 'Audiobook${audioN > 0 || !waiting ? '  $audioN' : ''}' : 'Audiobook'],
-                audio ? 1 : 0,
-                (i) => _kind(i == 1),
-                icons: const [Icons.menu_book, Icons.headphones],
-                busy: [waiting && ebooksN == 0, waiting && audioN == 0 && f.audioAsked],
+            if (waiting || f.health.total > 0 || total > 0) SearchStatus(f, title: widget.title, found: total),
+            if (f.pastNote.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2, bottom: 2),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Padding(padding: EdgeInsets.only(top: 1), child: Icon(Icons.history, size: 17, color: C.amber)),
+                  const SizedBox(width: 9),
+                  Expanded(child: Text(f.pastNote, style: const TextStyle(color: C.amber, fontSize: 13, height: 1.35))),
+                ]),
               ),
-              const SizedBox(height: 10),
-            ],
-            if (waiting || f.health.total > 0 || exact.isNotEmpty) SearchStatus(f, title: widget.title, found: exact.length, kind: kind),
-            if (chips.isNotEmpty) ...[const SizedBox(height: 6), Wrap(spacing: 8, runSpacing: 8, children: chips)],
-            body,
-            if (other.isNotEmpty && !packs) ...[
+            if (nothing) ...[
+              if (mine != null) ...cards,
+              Padding(
+                padding: const EdgeInsets.only(top: 12, bottom: 6),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(
+                      f.unreachable
+                          ? "Couldn't reach your addon. Check that your PC is on, the addon is running, and this phone is on the same Wi-Fi."
+                          : soon != null
+                              ? "This book isn't out until ${AppleBooks.niceDate(soon)}, so there are no copies yet."
+                              : widget.packsOnly
+                                  ? 'No packs of this series right now. You can still get its books one at a time.'
+                                  : 'Your sources don\'t have ${_both ? 'this book' : (audio ? 'an audiobook of this' : 'an ebook of this')} right now.',
+                      style: const TextStyle(color: C.muted, height: 1.4)),
+                  if (f.canRetry && soon == null) Padding(padding: const EdgeInsets.only(top: 12), child: PillButton('Try again', icon: Icons.refresh, onTap: f.retry)),
+                ]),
+              ),
+            ] else
+              ...cards,
+            if (total > 1 || other.isNotEmpty) ...[
               const SizedBox(height: 6),
               TextButton.icon(
-                style: TextButton.styleFrom(foregroundColor: C.muted),
-                onPressed: () => setState(() => others = !others),
-                icon: Icon(others ? Icons.expand_less : Icons.expand_more, size: 18),
-                label: Text('Other matches (${other.length})'),
+                style: TextButton.styleFrom(foregroundColor: all ? C.muted : C.accent, minimumSize: const Size(0, 46)),
+                onPressed: () => _set(() => all = !all),
+                icon: Icon(all ? Icons.expand_less : Icons.expand_more, size: 20),
+                label: Text(all ? 'Hide the full list' : (total > 1 ? (widget.packsOnly ? 'All packs ($total)' : 'All copies ($total)') : 'Other matches (${other.length})'), style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
               ),
-              if (others) ...[
-                const Text("Their names don't make it clear they're this book, so check before you get one.", style: TextStyle(color: C.muted, fontSize: 13)),
-                for (final g in groupCopies(other.take(30).toList())) _group(g),
-              ],
             ],
+            if (all) ..._list(exact, pack, other, exactOf, waiting),
             if (widget.settled && !widget.audioOnly)
               TextButton(
                 onPressed: () => _kind(!audio),
-                child: Text(audio
-                    ? 'See ebooks${ebooksN > 0 ? ' ($ebooksN)' : ''} instead'
-                    : 'See audiobooks${audioN > 0 ? ' ($audioN)' : ''} instead'),
+                child: Text(audio ? 'See ebooks instead' : 'See audiobooks instead'),
               ),
           ]);
         },
       );
+
+  /// Everything that was found, with the filters.
+  List<Widget> _list(List<RankedSource> exact, List<RankedSource> pack, List<RankedSource> other, Map<bool, List<RankedSource>> exactOf, bool waiting) {
+    final base = packs ? pack : exact;
+    final list = groupCopies(base.where(_passes).toList());
+    final filtered = via != 0 || ready || source.isNotEmpty || format.isNotEmpty;
+    final formats = <String, int>{};
+    for (final r in base) {
+      for (final x in _formats(r)) {
+        formats[x] = (formats[x] ?? 0) + 1;
+      }
+    }
+    final readyN = base.where(_isReady).length;
+    final more = (via != 0 ? 1 : 0) + (source.isNotEmpty ? 1 : 0);
+    final canFilter = {for (final r in base) ...r.from}.length > 1 || (base.any((r) => r.src.usenet) && base.any((r) => r.src.toTorBox));
+    final chips = <Widget>[
+      if (ready || (readyN > 0 && readyN < base.length)) _chip('Ready now', ready, () => _set(() => ready = !ready), icon: Icons.bolt),
+      if (format.isNotEmpty || formats.length > 1)
+        PopupMenuButton<String>(
+          tooltip: 'Format',
+          onSelected: (v) => _set(() => format = v),
+          itemBuilder: (_) => [
+            for (final (v, t) in [('', 'Any format'), for (final k in formats.keys) (k, '$k  (${formats[k]})')])
+              PopupMenuItem(
+                value: v,
+                child: Row(children: [
+                  Expanded(child: Text(t, style: TextStyle(color: v == format ? C.accent : C.text))),
+                  if (v == format) const Icon(Icons.check, size: 18, color: C.accent),
+                ]),
+              ),
+          ],
+          child: IgnorePointer(child: _chip(format.isEmpty ? 'Format' : format, format.isNotEmpty, () {}, end: Icons.expand_more)),
+        ),
+      if (more > 0 || canFilter) _chip(more > 0 ? 'Filters ($more)' : 'Filters', more > 0, () => _filters(base), icon: Icons.tune),
+      if (pack.isNotEmpty && !widget.packsOnly) _chip('Series packs (${pack.length})', packs, () => _set(() => packs = !packs), icon: Icons.library_books_outlined),
+      if (filtered) _chip('Clear', false, _clear, icon: Icons.close),
+    ];
+    final e = exactOf[false]!.length, a = exactOf[true]!.length;
+    return [
+      if (_both) ...[
+        Segments(widget.packsOnly ? const ['Ebooks', 'Audiobooks'] : ['Ebook  $e', 'Audiobook  $a'], audio ? 1 : 0, (i) => _kind(i == 1), icons: const [Icons.menu_book, Icons.headphones], busy: [waiting && e == 0, waiting && a == 0]),
+        const SizedBox(height: 10),
+      ],
+      if (chips.isNotEmpty) Wrap(spacing: 8, runSpacing: 8, children: chips),
+      if (list.isEmpty)
+        Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Text(
+                filtered && base.isNotEmpty
+                    ? 'No copies match these filters.'
+                    : pack.isNotEmpty && !packs
+                        ? 'No ${audio ? 'audiobook' : 'ebook'} of just this book, but there ${pack.length == 1 ? 'is a series pack' : 'are ${pack.length} series packs'}.'
+                        : 'Nothing here${waiting ? ' yet' : ''}.',
+                style: const TextStyle(color: C.muted))),
+      for (final g in list.take(show)) _group(g, pack: packs),
+      if (list.length > show) Padding(padding: const EdgeInsets.only(top: 10), child: PillButton('Show more (${list.length - show} remaining)', onTap: () => setState(() => show += 12))),
+      if (other.isNotEmpty && !packs) ...[
+        const SizedBox(height: 6),
+        TextButton.icon(
+          style: TextButton.styleFrom(foregroundColor: C.muted),
+          onPressed: () => setState(() => others = !others),
+          icon: Icon(others ? Icons.expand_less : Icons.expand_more, size: 18),
+          label: Text('Not sure about these (${other.length})'),
+        ),
+        if (others) ...[
+          const Text("Their names don't make it clear they're this book, so check before you get one.", style: TextStyle(color: C.muted, fontSize: 13)),
+          for (final g in groupCopies(other.take(30).toList())) _group(g),
+        ],
+      ],
+    ];
+  }
 }
 
 /// What the search is doing, in words: looking (with a clock, so it's plainly alive), then what it found.
-/// Tapping it lists the sources when the addon says how they're doing.
+/// Tapping it lists every source with how many copies it had, and a button to ask the ones that failed again.
 class SearchStatus extends StatefulWidget {
   final SourceFeed feed;
-  final String title, kind;
+  final String title;
   final int found;
-  const SearchStatus(this.feed, {super.key, required this.title, required this.found, required this.kind});
+  const SearchStatus(this.feed, {super.key, required this.title, required this.found});
   @override
   State<SearchStatus> createState() => _SearchStatusState();
 }
@@ -611,17 +894,15 @@ class _SearchStatusState extends State<SearchStatus> {
     super.dispose();
   }
 
-  Widget _line(String what, List<String> names, Color c) => names.isEmpty
-      ? const SizedBox.shrink()
-      : Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Container(margin: const EdgeInsets.only(top: 5, right: 8), width: 7, height: 7, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-            Expanded(
-                child: Text('$what: ${names.map((n) => n.replaceFirst(RegExp(r'^(Prowlarr|Jackett)( \u00b7)? '), '')).join(', ')}',
-                    style: const TextStyle(color: C.muted, fontSize: 12.5, height: 1.4))),
-          ]),
-        );
+  Widget _line(String name, String what, Color c) => Padding(
+        padding: const EdgeInsets.only(top: 7),
+        child: Row(children: [
+          Container(margin: const EdgeInsets.only(right: 9), width: 7, height: 7, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+          Expanded(child: Text(name.replaceFirst(RegExp(r'^(Prowlarr|Jackett)( \u00b7)? '), ''), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13))),
+          const SizedBox(width: 10),
+          Text(what, style: TextStyle(color: c == C.accent ? C.accent : C.muted, fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ]),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -630,7 +911,7 @@ class _SearchStatusState extends State<SearchStatus> {
     final busy = f.pending > 0;
     final secs = DateTime.now().difference(f.started).inSeconds;
     final n = widget.found;
-    final copies = '$n ${widget.kind} ${n == 1 ? 'copy' : 'copies'}';
+    final copies = '$n ${n == 1 ? 'copy' : 'copies'}';
     final String head, sub;
     if (busy) {
       head = n == 0 ? 'Searching for \u201c${widget.title}\u201d\u2026' : '$copies so far, still searching\u2026';
@@ -639,9 +920,10 @@ class _SearchStatusState extends State<SearchStatus> {
         '${secs}s',
       ].join('  \u00b7  ');
     } else {
-      head = n == 0 ? 'No ${widget.kind} copies found' : '$copies found';
+      head = n == 0 ? 'No copies found' : '$copies found';
       sub = h.total > 0 ? '${h.total} sources${h.unavailable > 0 ? '  \u00b7  ${h.unavailable} unavailable' : ''}' : '';
     }
+    final answered = h.answered.toList()..sort((a, b) => (h.foundBy(b) ?? 0).compareTo(h.foundBy(a) ?? 0));
     return Semantics(
       liveRegion: true,
       child: GestureDetector(
@@ -669,12 +951,18 @@ class _SearchStatusState extends State<SearchStatus> {
             ]),
             if (open)
               Padding(
-                padding: const EdgeInsets.only(left: 31, top: 2),
+                padding: const EdgeInsets.only(left: 31, top: 2, bottom: 4),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  _line('Answered', h.answered, C.accent),
-                  _line('Still looking', h.waiting, C.blue),
-                  _line('Too slow', h.slow, C.amber),
-                  _line('Not working', h.failed, C.red),
+                  for (final x in answered)
+                    _line(x, switch (h.foundBy(x)) { null => 'Answered', 0 => 'Nothing found', final k => '$k found' }, (h.foundBy(x) ?? 1) > 0 ? C.accent : const Color(0xFF4A5566)),
+                  for (final x in h.waiting) _line(x, 'Still searching', C.blue),
+                  for (final x in h.slow) _line(x, 'Too slow', C.amber),
+                  for (final x in h.failed) _line(x, 'Not working', C.red),
+                  if (!busy && h.unavailable > 0 && f.canRetry)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: PillButton('Try ${h.unavailable == 1 ? 'it' : 'those ${h.unavailable}'} again', height: 42, icon: Icons.refresh, onTap: f.retryFailed),
+                    ),
                 ]),
               ),
           ]),
@@ -708,22 +996,6 @@ class _CopyGroupState extends State<_CopyGroup> {
         if (open)
           for (final r in widget.g.skip(1)) widget.builder(r, false),
       ]);
-}
-
-class _CopySkeleton extends StatelessWidget {
-  const _CopySkeleton();
-  @override
-  Widget build(BuildContext context) {
-    Widget line(double w, double h) => Container(width: w, height: h, decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(6)));
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 14),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        line(230, 14),
-        const SizedBox(height: 10),
-        Row(children: [line(76, 22), const SizedBox(width: 6), line(56, 22), const SizedBox(width: 6), line(64, 22)]),
-      ]),
-    );
-  }
 }
 
 /// How soon a copy will be readable, in a word.
@@ -778,7 +1050,7 @@ String copySize(int? bytes) => bytes == null || bytes <= 0
             : '${math.max(1, (bytes / 1e3).round())} KB';
 
 /// The labels of a copy: how quick it is, its formats, and what kind of recording it is.
-Widget _tags(RankedSource r, bool audioPage, {bool pack = false}) {
+Widget _tags(RankedSource r, bool audioPage, {bool pack = false, String language = '', String title = '', PackLook? look}) {
   final s = r.src;
   final (isAudio, kind) = _kindOf(s, audioPage);
   final plain = _plainFormat(kind);
@@ -801,6 +1073,11 @@ Widget _tags(RankedSource r, bool audioPage, {bool pack = false}) {
     tag(speed, bg: bg, fg: fg, icon: icon),
     for (final f in formats) tag(f == 'Kindle' && ext != null ? 'Kindle · $ext' : f, bg: color(f), fg: Colors.white),
     if (pack) tag('Series pack', bg: const Color(0xFFE8A33D), fg: Colors.black, icon: Icons.library_books),
+    if (look != null && look.books.length > 1) tag('${look.books.length} books', fg: C.amber),
+    if (look?.name != null) tag('Has this book', bg: C.accentDim, fg: C.accent, icon: Icons.check),
+    if (language.isNotEmpty) tag(language, fg: language == 'English' ? C.blue : C.amber, icon: Icons.translate),
+    if (editionOf(s.release, title) case final e when e.isNotEmpty) tag(e),
+    if (isAudio && recordingOf(s.release) == 'Dramatized') tag('Dramatized', fg: C.pink),
     if (part.isNotEmpty) tag(part, fg: C.amber),
     if (length.isNotEmpty) tag(length, fg: length == 'Abridged' ? C.amber : C.muted),
     if (narrator.isNotEmpty) tag(narrator, fg: C.purple, icon: Icons.mic_none),
@@ -815,10 +1092,12 @@ String copyLink(AddonSource s) => s.infoHash.isNotEmpty ? 'magnet:?xt=urn:btih:$
 class CopyCard extends StatelessWidget {
   final RankedSource r;
   final String title, author, cover;
-  final bool best, audioPage, pack;
+  final bool audioPage, pack;
   final int pages;
-  final Pick? pick;
-  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.best = false, this.audioPage = false, this.pages = 0, this.pack = false, this.pick});
+  final Pick? pick, inside;
+  final PackLook? look;
+  final String language;
+  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.audioPage = false, this.pages = 0, this.pack = false, this.pick, this.inside, this.look, this.language = ''});
 
   @override
   Widget build(BuildContext context) {
@@ -829,12 +1108,12 @@ class CopyCard extends StatelessWidget {
       if (s.seeders != null) '${s.seeders} ${s.usenet ? (s.seeders == 1 ? 'grab' : 'grabs') : s.seeders == 1 ? 'seeder' : 'seeders'}',
       _via(s),
     ].where((x) => x.isNotEmpty).join('  \u00b7  ');
-    void open() => showSourceSheet(context, r, title, author, cover, audioPage, pages: pages, pack: pack, pick: pick);
+    void open() => showSourceSheet(context, r, title, author, cover, audioPage, pages: pages, pack: pack, pick: pick, look: look, language: language, inside: inside);
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Material(
-        color: best ? C.accentDim : C.bg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: best ? const Color(0xFF2A7D5E) : C.stroke)),
+        color: C.bg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: C.stroke)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: open,
@@ -843,7 +1122,7 @@ class CopyCard extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(s.release, style: const TextStyle(color: C.text, fontSize: 15, height: 1.35, fontWeight: FontWeight.w600)),
               const SizedBox(height: 9),
-              _tags(r, audioPage, pack: pack),
+              _tags(r, audioPage, pack: pack, language: language, title: title, look: look),
               const SizedBox(height: 9),
               Row(children: [
                 Expanded(
@@ -866,7 +1145,6 @@ class CopyCard extends StatelessWidget {
                 PillButton(
                   s.kind == 'audio' ? 'Play' : s.kind == 'html' ? 'Read' : (pack ? 'Choose' : 'Get'),
                   height: 40,
-                  primary: best,
                   icon: s.kind == 'audio' ? Icons.play_arrow : s.kind == 'html' ? Icons.menu_book : (pack ? Icons.checklist : Icons.download),
                   // One book: straight to the download. A series pack opens the details box first, so you pick the books.
                   onTap: pack ? open : () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, pick: pick),
@@ -882,7 +1160,7 @@ class CopyCard extends StatelessWidget {
 
 /// The box that opens when a copy is tapped: the full name and every detail, so you can tell if it's the right file
 /// before anything downloads.
-Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage, {int pages = 0, bool? pack, Pick? pick}) {
+Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage, {int pages = 0, bool? pack, Pick? pick, PackLook? look, String language = '', Pick? inside}) {
   final s = r.src;
   final kind = _kindOf(s, audioPage);
   final isPack = pack ?? kind.$2.contains('Pack');
@@ -911,7 +1189,7 @@ Future<void> showSourceSheet(BuildContext context, RankedSource r, String title,
         const SizedBox(height: 18),
         SelectableText(s.release, style: const TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.w700, height: 1.3)),
         const SizedBox(height: 12),
-        _tags(r, audioPage, pack: isPack),
+        _tags(r, audioPage, pack: isPack, language: language, title: title, look: look),
         const SizedBox(height: 14),
         Text(_note(r), style: const TextStyle(color: C.muted, fontSize: 14, height: 1.4)),
         if (isPack)
@@ -921,8 +1199,24 @@ Future<void> showSourceSheet(BuildContext context, RankedSource r, String title,
                 "This is a series pack. As soon as TorBox has its files, you'll get a list of the books inside and pick which ones to keep.",
                 style: TextStyle(color: C.amber, fontSize: 14, height: 1.4)),
           ),
+        if (isPack && look != null && look.known) ...[
+          const SizedBox(height: 14),
+          Text('Inside (${look.books.length})', style: const TextStyle(color: C.muted, fontSize: 13, fontWeight: FontWeight.w600)),
+          for (final b in look.books.take(40))
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(Meta.clean(b), maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: b == look.name ? C.accent : C.text, fontSize: 13.5, fontWeight: b == look.name ? FontWeight.w700 : FontWeight.w400)),
+            ),
+        ],
         const SizedBox(height: 16),
-        PillButton(isPack ? 'Choose books' : (s.kind == 'audio' ? 'Play' : s.kind == 'html' ? 'Read' : 'Get this copy'), primary: true, onTap: () {
+        if (inside != null) ...[
+          PillButton('Get just this book', primary: true, icon: Icons.download, onTap: () {
+            Navigator.pop(c);
+            useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, inside: inside);
+          }),
+          const SizedBox(height: 8),
+        ],
+        PillButton(isPack ? 'Choose books' : (s.kind == 'audio' ? 'Play' : s.kind == 'html' ? 'Read' : 'Get this copy'), primary: inside == null, onTap: () {
           Navigator.pop(c);
           useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, pick: pick);
         }),
@@ -931,6 +1225,8 @@ Future<void> showSourceSheet(BuildContext context, RankedSource r, String title,
         row('Looking for', author.isEmpty ? title : '$title by $author'),
         row('Type', kind.$1 ? 'Audiobook' : 'Ebook'),
         if (fmt.isEmpty && s.check.isNotEmpty) _FormatCheck(s) else row('Format', fmt.isNotEmpty ? fmt : "Unknown, the name doesn't say"),
+        row('Language', language),
+        row('Edition', editionOf(s.release, title)),
         row('Size', copySize(s.size)),
         row(s.usenet ? 'Grabs' : 'Seeders', s.seeders == null ? '' : '${s.seeders}'),
         row('Pages', pages > 0 && !kind.$1 && !isPack ? 'About $pages in the printed book' : ''),
@@ -1000,12 +1296,12 @@ int _stableId(String s) {
   return 1700000000 + h % 300000000;
 }
 
-Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId, Pick? pick}) async {
+Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId, Pick? pick, Pick? inside}) async {
   switch (s.kind) {
     case 'epub':
       return addAndOpen(context, () async {
-        final got = await Importer.importBytes(await Net.bytes(s.url), '$title.epub');
-        return pick?.use(got) ?? got;
+        final got = await _import(await Net.bytes(s.url), '$title.epub');
+        return pick == null ? got : (context.mounted ? await _checked(context, got, pick) : pick.use(got));
       }, 'Downloading…');
     case 'html':
       return openReader(context, Ebook(_stableId('html:${s.url}'), title, author, cover, s.url));
@@ -1019,11 +1315,11 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
     case 'torrent':
       if (ownedId != null) {
         Pick.note(pick, 'torrents', ownedId);
-        return _fromOwned(context, ownedId);
+        return _fromOwned(context, ownedId, inside);
       }
-      return _viaTorBox(context, s, title, pick);
+      return _viaTorBox(context, s, title, pick, inside);
     case 'nzb':
-      return _viaTorBoxUsenet(context, s, title, pick);
+      return _viaTorBoxUsenet(context, s, title, pick, inside);
     default:
       toast(context, "Bad Wolf doesn't know how to open a '${s.kind}' source");
   }
@@ -1031,7 +1327,7 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
 
 // ---------- magnet / torrent: TorBox, then this phone ----------
 
-Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick? pick) async {
+Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick? pick, [Pick? inside]) async {
   final key = Store.apiKey;
   if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox…');
@@ -1056,13 +1352,13 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick?
   if (!context.mounted) return;
   final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
-  await _openFromTorBox(context, id, files);
+  await _openFromTorBox(context, id, files, inside: inside);
 }
 
 // ---------- nzb: TorBox's Usenet downloader, then this phone ----------
 // The addon fetches the NZB on the user's computer (so their indexer key never leaves it); TorBox does the downloading.
 
-Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title, Pick? pick) async {
+Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title, Pick? pick, [Pick? inside]) async {
   final key = Store.apiKey;
   if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox Usenet…');
@@ -1102,7 +1398,7 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title,
   if (!context.mounted) return;
   final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet'));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
-  await _openFromTorBox(context, id, files, kind: 'usenet');
+  await _openFromTorBox(context, id, files, kind: 'usenet', inside: inside);
 }
 
 /// TorBox sometimes accepts a download without saying its id (it was queued, or already there). Find it in the list:
@@ -1126,13 +1422,114 @@ Future<int?> _findSent(String kind, String title) async {
 }
 
 // Already finished in the user's TorBox: skip adding it again and go straight to the files.
-Future<void> _fromOwned(BuildContext context, int id) async {
+Future<void> _fromOwned(BuildContext context, int id, [Pick? inside]) async {
   try {
     final t = await TorBox.torrent(Store.apiKey, id);
     if (!context.mounted) return;
-    await _openFromTorBox(context, id, t.$4);
+    await _openFromTorBox(context, id, t.$4, inside: inside);
   } catch (x) {
     if (context.mounted) toast(context, 'TorBox: ${x.toString().replaceFirst('Exception: ', '')}');
+  }
+}
+
+// ---------- is what came down any good? ----------
+
+Future<Ebook> _import(List<int> bytes, String name) async {
+  try {
+    return await Importer.importBytes(bytes, name);
+  } catch (x) {
+    throw Exception("this file won't open (${x.toString().replaceFirst('Exception: ', '')}). Try another copy");
+  }
+}
+
+/// The downloaded book under the name of the one you picked. When the file itself plainly says it's another book, asks first.
+Future<Ebook> _checked(BuildContext context, Ebook got, Pick pick) async {
+  if (!wrongBook(got.title, got.author, pick)) return pick.use(got);
+  final keep = await showDialog<int>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Is this the right book?'),
+      content: Text('You picked “${pick.title}”, but this file says it\'s “${got.title}” by ${got.author}.', style: const TextStyle(color: C.muted, height: 1.4)),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, 0), child: const Text('Remove it', style: TextStyle(color: C.red))),
+        TextButton(onPressed: () => Navigator.pop(ctx, 1), child: const Text('Keep its own name')),
+        TextButton(onPressed: () => Navigator.pop(ctx, 2), child: const Text('It\'s the right one')),
+      ],
+    ),
+  );
+  if (keep == 0) {
+    Store.removeEbook(got);
+    throw Exception('it was the wrong book, so it was removed. Try another copy');
+  }
+  return keep == 1 ? got : pick.use(got);
+}
+
+// ---------- a link you paste ----------
+
+/// 'magnet', 'torrent', 'nzb' or 'file' (a book to download straight away) when the text is a link, else null.
+String? linkKind(String text) {
+  final t = text.trim();
+  if (RegExp(r'^magnet:\?.*xt=urn:btih:', caseSensitive: false).hasMatch(t)) return 'magnet';
+  final u = Uri.tryParse(t);
+  if (u == null || !(u.isScheme('http') || u.isScheme('https')) || u.host.isEmpty || t.contains(' ')) return null;
+  final all = '${u.path}?${u.query}'.toLowerCase();
+  if (RegExp(r'\.torrent\b').hasMatch(all)) return 'torrent';
+  if (RegExp(r'\.nzb\b|[?&]t=get\b').hasMatch(all)) return 'nzb';
+  return 'file';
+}
+
+String linkName(String link) {
+  final u = Uri.tryParse(link.trim());
+  var n = '';
+  try {
+    n = (u?.queryParameters['dn'] ?? (u != null && u.pathSegments.isNotEmpty ? u.pathSegments.last : '')).trim();
+  } catch (_) {}
+  return Meta.clean(n.replaceAll(RegExp(r'\.(torrent|nzb)$', caseSensitive: false), '').replaceAll('+', ' '));
+}
+
+/// What a pasted link is, and the button that uses it. Nothing happens until it's tapped.
+class LinkCard extends StatelessWidget {
+  final String link;
+  final VoidCallback? onDone;
+  const LinkCard(this.link, {super.key, this.onDone});
+
+  Future<void> _go(BuildContext context, String kind) async {
+    final url = link.trim(), name = linkName(link);
+    onDone?.call();
+    if (kind == 'file') {
+      return addAndOpen(context, () async {
+        final file = Uri.decodeComponent(url.split('?').first.split('/').last);
+        return _import(await Net.bytes(url), file.isEmpty ? 'book' : file);
+      }, 'Downloading…');
+    }
+    await useSource(context, AddonSource(const Addon('', 'link', 'Pasted link', '', '', [], false, true), name, kind, url, '', const []), title: name.isEmpty ? 'Pasted link' : name, author: '', cover: '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kind = linkKind(link);
+    if (kind == null) return const SizedBox.shrink();
+    final name = linkName(link);
+    final (what, icon) = switch (kind) {
+      'magnet' => ('Magnet link', Icons.link),
+      'torrent' => ('Torrent file', Icons.link),
+      'nzb' => ('Usenet file', Icons.cloud_download_outlined),
+      _ => ('Link to a book file', Icons.insert_drive_file_outlined),
+    };
+    return Panel(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Icon(icon, size: 20, color: C.accent),
+          const SizedBox(width: 10),
+          Expanded(child: Text(what, style: const TextStyle(color: C.text, fontSize: 16.5, fontWeight: FontWeight.w800))),
+        ]),
+        if (name.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(name, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, height: 1.35))),
+        Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 14),
+            child: Text(kind == 'file' ? 'Downloads to this phone and opens.' : 'TorBox downloads it, then it comes to this phone. If it holds several books, you choose which to add.', style: const TextStyle(color: C.muted, fontSize: 13, height: 1.4))),
+        PillButton(kind == 'file' ? 'Download and add' : 'Send to TorBox', primary: true, icon: Icons.download, onTap: () => _go(context, kind)),
+      ]),
+    );
   }
 }
 
@@ -1147,7 +1544,7 @@ int _bookRank(String name) {
   return 4;
 }
 
-Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {String kind = 'torrents'}) async {
+Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {String kind = 'torrents', Pick? inside}) async {
   final key = Store.apiKey;
   final books = files.where((f) => _isBook(f.name)).toList()..sort((a, b) => _bookRank(a.name).compareTo(_bookRank(b.name)));
   final audio = files.where((f) => isAudio(f.name)).toList();
@@ -1157,6 +1554,18 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
     // A download with several audiobooks in it: show them, let the user pick, and add each as its own audiobook.
     final groups = TorBox.groupAudio(audio);
     if (groups.length >= 2) {
+      // Only one book of the pack was asked for: add that one, when it's clear which it is.
+      final own = inside == null ? <int>[] : [for (var i = 0; i < groups.length; i++) if (fitOf(inside.title, inside.author, groups[i].name, series: inside.series) == CopyFit.exact) i];
+      if (own.length == 1) {
+        final b = Book('tbx:$kind:$id:f${own.first}', inside!.title, inside.author.isEmpty ? 'In your TorBox' : inside.author);
+        if (!Store.library().any((x) => x.id == b.id)) Store.addBook(b);
+        if (inside.cover.isNotEmpty) Store.p.setString('acover_${b.id}', inside.cover);
+        fileAudioSeries(b, series: inside.series, number: inside.number);
+        refreshApp();
+        toast(context, 'Added ${b.title}');
+        openItem(context, Item.a(b));
+        return;
+      }
       final have = {for (final b in Store.library()) b.id};
       final items = [
         for (var i = 0; i < groups.length; i++)
@@ -1193,6 +1602,16 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   }
 
   // Anything that holds more than one book (separate files, versions, or whole-series files): one picker, split properly.
+  final own = inside == null
+      ? <PackBook>[]
+      : splitPack(books).where((x) => fitOf(inside.title, inside.author, x.file.name.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), ''), series: inside.series) == CopyFit.exact).toList();
+  if (own.length == 1) {
+    await addAndOpen(context, () async {
+      final got = await _import(await Net.bytes(TorBox.fileUrl(key, kind, id, own.first.file.fileId)), own.first.file.name);
+      return context.mounted ? await _checked(context, got, inside!) : inside!.use(got);
+    }, 'Downloading from TorBox…');
+    return;
+  }
   if (isPackDownload(books, files.first.downloadName)) {
     await addSmartPack(context, kind, id, books, files.first.downloadName);
     return;
@@ -1200,8 +1619,9 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   final pick = splitPack(books).isNotEmpty ? splitPack(books).first.file : books.first;
   if (!context.mounted) return;
   await addAndOpen(context, () async {
-    final got = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name);
-    return Pick.of(kind, id)?.use(got) ?? got; // under the name and series of the book you picked, not what the file says
+    final got = await _import(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name);
+    final p = Pick.of(kind, id);
+    return p == null ? got : (context.mounted ? await _checked(context, got, p) : p.use(got)); // under the name and series of the book you picked, not what the file says
   },
       'Downloading from TorBox…');
 }

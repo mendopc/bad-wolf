@@ -376,6 +376,10 @@ class Store {
       p.setStringList('recent_searches', [q, ...recentSearches().where((x) => x.toLowerCase() != q.toLowerCase())].take(10).toList());
   static void clearSearches() => p.remove('recent_searches');
 
+  /// The order you put Home's rows in, by key. Rows that aren't in it keep their usual place at the end.
+  static List<String> homeOrder() => p.getStringList('home_order') ?? [];
+  static set homeOrder(List<String> v) => p.setStringList('home_order', v);
+
   /// Search in: 0 both, 1 ebooks, 2 audiobooks.
   static int get searchIn => p.getInt('search_in') ?? 0;
   static set searchIn(int v) => p.setInt('search_in', v);
@@ -758,19 +762,19 @@ class Addons {
   /// shows each indexer's copies right away; any other addon gives one batch with everything.
   /// Titles with a curly apostrophe ("Carl’s") miss most indexer results. Ask with the plain one first; if few copies
   /// turn up, ask once more with the apostrophe left out ("Carls"), and merge what comes back.
-  static Stream<List<AddonSource>> sources(Addon a, String type, String id, String title, String author, {SourceHealth? health}) async* {
+  static Stream<List<AddonSource>> sources(Addon a, String type, String id, String title, String author, {SourceHealth? health, List<String> only = const []}) async* {
     final plain = title.replaceAll('\u2019', "'").replaceAll('\u2018', "'");
     final seen = <String>{};
     var count = 0;
-    await for (final batch in _sourcesOne(a, type, id, plain, author, health)) {
+    await for (final batch in _sourcesOne(a, type, id, plain, author, health, only)) {
       final fresh = [for (final x in batch) if (seen.add(x.url)) x];
       count += fresh.length;
       yield fresh; // also when empty: the addon may have said how its indexers are doing
     }
     final bare = plain.replaceAll("'", '');
-    if (bare != plain && count < 5) {
+    if (bare != plain && count < 5 && only.isEmpty) {
       try {
-        await for (final batch in _sourcesOne(a, type, id, bare, author, health)) {
+        await for (final batch in _sourcesOne(a, type, id, bare, author, health, only)) {
           final fresh = [for (final x in batch) if (seen.add(x.url)) x];
           if (fresh.isNotEmpty) yield fresh;
         }
@@ -778,9 +782,9 @@ class Addons {
     }
   }
 
-  static Stream<List<AddonSource>> _sourcesOne(Addon a, String type, String id, String title, String author, SourceHealth? health) async* {
+  static Stream<List<AddonSource>> _sourcesOne(Addon a, String type, String id, String title, String author, SourceHealth? health, List<String> only) async* {
     final u = Uri.parse('${a.base}sources/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}.json')
-        .replace(queryParameters: {'title': title, 'author': author, 'stream': '1'});
+        .replace(queryParameters: {'title': title, 'author': author, 'stream': '1', if (only.isNotEmpty) 'only': only.join('|')});
     final r = await Net.client.send(http.Request('GET', u)..headers.addAll(Net.ua)).timeout(const Duration(seconds: 30));
     if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
     final text = r.stream.transform(const Utf8Decoder(allowMalformed: true));
@@ -789,7 +793,7 @@ class Addons {
         if (line.trim().isEmpty) continue;
         try {
           final j = jsonDecode(line);
-          if (j is Map && j['status'] is Map) health?.update('${a.id}/$type', j['status'] as Map);
+          if (j is Map && j['status'] is Map) health?.update('${a.id}/$type${only.isEmpty ? '' : '/again'}', j['status'] as Map);
           yield _parseSources(a, j);
         } catch (_) {} // one bad line doesn't lose the rest
       }
@@ -821,6 +825,8 @@ class Addons {
           seeders: n(o['seeders'])?.toInt(),
           size: n(o['size'])?.toInt(),
           format: (o['format'] ?? '').toString(),
+          language: (o['language'] ?? '').toString(),
+          files: o['files'] is List ? [for (final f in o['files'] as List) '$f'] : const [],
           formats: [for (final f in (o['formats'] is List ? o['formats'] as List : const [])) '$f'],
           pack: o['pack'] == true,
           check: (o['check'] ?? '').toString(),
@@ -832,8 +838,8 @@ class Addons {
   }
 
   /// One stream per addon with sources, so each batch of copies can be shown the moment it arrives.
-  static List<Stream<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author, {SourceHealth? health}) => [
-        for (final a in enabled().where((a) => a.sources)) sources(a, type, idFor(a), title, author, health: health),
+  static List<Stream<List<AddonSource>>> sourceJobs(String type, String Function(Addon) idFor, String title, String author, {SourceHealth? health, List<String> only = const []}) => [
+        for (final a in enabled().where((a) => a.sources)) sources(a, type, idFor(a), title, author, health: health, only: only),
       ];
 
   /// Whether an addon answers right now (null while it isn't known).
@@ -870,6 +876,16 @@ class SourceHealth {
   List<String> get waiting => _but('waiting');
   List<String> get failed => _but('failed').where((n) => !waiting.contains(n)).toList();
   List<String> get slow => _but('slow').where((n) => !waiting.contains(n) && !failed.contains(n)).toList();
+  /// How many copies a place had, when the addon counts them.
+  int? foundBy(String name) {
+    int? n;
+    for (final m in _by.values) {
+      final f = m['found'];
+      if (f is Map && f[name] is num) n = math.max(n ?? 0, (f[name] as num).toInt());
+    }
+    return n;
+  }
+
   int get total => answered.length + waiting.length + failed.length + slow.length;
   int get unavailable => failed.length + slow.length;
 }
@@ -880,6 +896,12 @@ class AddonSource {
   final List<Chapter> chapters;
   // Optional extras an addon can send so the app can rank copies by how soon they'll be ready.
   final String infoHash, format, _release, _indexer;
+
+  /// The language the source itself gives, '' when it doesn't.
+  final String language;
+
+  /// The names of the files inside, when the addon could look.
+  final List<String> files;
 
   /// Every format found among its files, best first (empty when nobody has looked inside).
   final List<String> formats;
@@ -892,12 +914,21 @@ class AddonSource {
   final int? seeders, size;
   final double? score;
   const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters,
-      {this.infoHash = '', this.format = '', this.formats = const [], this.pack = false, this.check = '', String release = '', String indexer = '', this.seeders, this.size, this.score})
+      {this.infoHash = '', this.format = '', this.formats = const [], this.pack = false, this.check = '', this.language = '', this.files = const [], String release = '', String indexer = '', this.seeders, this.size, this.score})
       : _release = release,
         _indexer = indexer;
 
   AddonSource withFormats(List<String> f) => AddonSource(addon, name, kind, url, detail, chapters,
-      infoHash: infoHash, format: f.first, formats: f, pack: pack, check: check, release: _release, indexer: _indexer, seeders: seeders, size: size);
+      infoHash: infoHash, format: f.first, formats: f, pack: pack, check: check, release: _release, indexer: _indexer, seeders: seeders, size: size, language: language, files: files);
+
+  Map<String, dynamic> toJson() => {
+        'n': name, 'k': kind, 'u': url, 'd': detail, 'h': infoHash, 'f': format, 'fs': formats, 'p': pack, 'r': _release, 'i': _indexer, 's': seeders, 'z': size, 'l': language, //
+        if (files.isNotEmpty) 'in': files.take(80).toList(),
+      };
+
+  static AddonSource fromJson(Map j) => AddonSource(const Addon('', 'past', 'An earlier search', '', '', [], false, true), '${j['n']}', '${j['k']}', '${j['u']}', '${j['d']}', const [],
+      infoHash: '${j['h']}', format: '${j['f']}', formats: [for (final f in (j['fs'] ?? []) as List) '$f'], pack: j['p'] == true, release: '${j['r']}', indexer: '${j['i']}',
+      seeders: j['s'] as int?, size: j['z'] as int?, language: '${j['l'] ?? ''}', files: [for (final f in (j['in'] ?? []) as List) '$f']);
 
   /// The copy's own full name. Addons that don't send it put it last in their details line.
   String get release {
@@ -2173,6 +2204,15 @@ class TorBox {
     final id = await _send(req);
     if (id != null) remember('usenet', id);
     return id;
+  }
+
+  /// The account behind a key: its plan and when it runs out. Throws when TorBox doesn't accept the key.
+  static Future<(String, DateTime?)> account(String key) async {
+    final j = jsonDecode(await Net.text('$base/user/me?settings=false', auth: key).timeout(const Duration(seconds: 15)));
+    final d = j is Map ? j['data'] : null;
+    if (d is! Map) throw Exception('TorBox did not accept this key');
+    const plans = {0: 'Free', 1: 'Essential', 2: 'Pro', 3: 'Standard'};
+    return (plans[d['plan']] ?? '', DateTime.tryParse('${d['premium_expires_at'] ?? ''}')?.toLocal());
   }
 
   static Future<int?> _send(http.MultipartRequest req) async {

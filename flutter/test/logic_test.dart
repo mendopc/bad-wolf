@@ -285,4 +285,42 @@ void main() {
     expect(good[1].src.release, 'Dune by Frank Herbert EPUB');
     expect(copyLink(good[1].src), startsWith('magnet:?xt=urn:btih:$a'));
   });
+
+  test('language, edition and recording come from the name or the source, never a guess', () {
+    expect(languageOf('Dune by Frank Herbert EPUB'), '');
+    expect(languageOf('Dune by Frank Herbert EPUB', given: 'English'), 'English');
+    expect(languageOf('Sarah J. Maas - Dwor Mgiel i Furii [PL]'), 'Polish');
+    expect(languageOf('Der Wüstenplanet German EPUB'), 'German');
+    expect(languageOf('The Spanish Love Deception - Elena Armas EPUB', known: 'The Spanish Love Deception Elena Armas'), '');
+    expect(languageOf('It by Stephen King (1986)', known: 'It Stephen King'), '');
+    expect(editionOf('Dune (Illustrated Deluxe Edition)', 'Dune'), 'Illustrated');
+    expect(editionOf('Fury 10th Anniversary Recording', 'Fury'), '10th anniversary');
+    expect(recordingOf('A Court of Mist and Fury (Graphic Audio)'), 'Dramatized');
+    expect(recordingOf('A Court of Mist and Fury (10th Anniversary Recording).m4b'), 'Anniversary');
+    expect(recordingOf('A Court of Mist and Fury'), 'Regular');
+  });
+
+  test('what is inside a pack', () {
+    final l = booksInside(['x/Dune.epub', 'x/Dune.mobi', 'x/Dune Messiah.epub', 'x/cover.jpg']);
+    expect(l.length, 2);
+    expect(insidePack('Dune Messiah', 'Frank Herbert', l), 'Dune Messiah');
+    expect(insidePack('Children of Dune', 'Frank Herbert', l), isNull);
+    expect(booksInside(['P/01 - Wool/a.mp3', 'P/01 - Wool/b.mp3', 'P/02 - Shift/a.mp3']).length, 2);
+  });
+
+  test('a file that says it is another book', () {
+    const p = Pick('A Court of Mist and Fury', 'Sarah J. Maas', '', series: 'A Court of Thorns and Roses');
+    expect(wrongBook('A Court of Wings and Ruin', 'Sarah J. Maas', p), isTrue);
+    expect(wrongBook('A Court of Mist and Fury', 'Sarah J. Maas', p), isFalse);
+    expect(wrongBook('Unknown', '', p), isFalse);
+    expect(wrongBook('acomaf_retail.epub', 'x', p), isFalse);
+  });
+
+  test('links', () {
+    expect(linkKind('dune messiah'), isNull);
+    expect(linkKind('magnet:?xt=urn:btih:abc&dn=Dune'), 'magnet');
+    expect(linkKind('https://x.org/a.torrent'), 'torrent');
+    expect(linkKind('https://x.org/a.nzb?key=1'), 'nzb');
+    expect(linkKind('https://x.org/a.epub'), 'file');
+  });
 }

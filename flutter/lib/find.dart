@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'catalog.dart';
 import 'data.dart';
+import 'library.dart';
+import 'pages.dart';
 import 'screens.dart';
 import 'sources.dart';
 import 'ui.dart';
@@ -57,6 +59,7 @@ class BookRow extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(top: 7),
                         child: Wrap(spacing: 6, runSpacing: 6, children: [
+                          if (ownedWork(b) != null) tag('You have it', bg: C.accentDim, fg: C.accent, icon: Icons.check),
                           if (b.series.isNotEmpty) tag(place != null ? '${b.series}  #$place' : b.series, bg: const Color(0xFF16243A), fg: C.blue),
                           if (b.kind.isNotEmpty) tag(b.kind, bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.brush_outlined),
                           if (b.text) tag('Ebook', fg: C.teal, icon: Icons.menu_book),
@@ -196,7 +199,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (text != null) input.text = text;
     final q = input.text.trim();
     focus.unfocus();
-    if (q.isEmpty) return;
+    if (q.isEmpty || linkKind(q) != null) return;
     Store.addSearch(q);
     cat?.dispose();
     final gen = ++_gen;
@@ -274,7 +277,7 @@ class _SearchScreenState extends State<SearchScreen> {
             autocorrect: false,
             onSubmitted: (_) => _go(),
             decoration: InputDecoration(
-              hintText: 'Title, author or series',
+              hintText: 'Title, author, series or a link',
               prefixIcon: const Icon(Icons.search, color: C.muted),
               suffixIcon: input.text.isEmpty ? null : IconButton(tooltip: 'Clear', icon: const Icon(Icons.close, color: C.muted), onPressed: _clear),
             ),
@@ -289,7 +292,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         const SizedBox(height: 10),
         if (cat != null && cat!.pending > 0) const LinearProgressIndicator(minHeight: 2, backgroundColor: Colors.transparent) else const SizedBox(height: 2),
-        Expanded(child: cat == null ? _start() : _results()),
+        Expanded(child: linkKind(input.text) != null ? _pasted() : (cat == null ? _start() : _results())),
       ]);
 
   Widget _start() {
@@ -310,6 +313,13 @@ class _SearchScreenState extends State<SearchScreen> {
     ]);
   }
 
+  /// Something typed that is really a link: say what it is and offer to use it.
+  Widget _pasted() => ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+        LinkCard(input.text, onDone: _clear),
+        const Padding(
+            padding: EdgeInsets.fromLTRB(20, 14, 20, 0), child: Text('Only add books you have the right to.', textAlign: TextAlign.center, style: TextStyle(color: C.muted, fontSize: 12.5))),
+      ]);
+
   Widget _results() {
     final c = cat!;
     final mode = Store.searchIn;
@@ -317,13 +327,15 @@ class _SearchScreenState extends State<SearchScreen> {
     final series = c.series, authors = c.authors;
     final mine = _mine(c.q, mode);
     final busy = c.pending > 0;
-    Widget row(CatBook b) => BookRow(b, key: ValueKey(b.key), mode: mode, open: open == b.key, onToggle: () => setState(() => open = open == b.key ? null : b.key));
+    void toggle(CatBook b) => setState(() => open = open == b.key ? null : b.key);
+    Widget row(CatBook b) => BookRow(b, key: ValueKey(b.key), mode: mode, open: open == b.key, onToggle: () => toggle(b));
 
+    final sorted = sortResults(c.q, books, series);
     final rows = <Widget Function()>[
       () => Padding(
-            padding: const EdgeInsets.only(top: 6, bottom: 4),
+            padding: const EdgeInsets.only(top: 6, bottom: 8),
             child: chipRow([
-              pickChip('All', tab == 0, () => setState(() => tab = 0)),
+              pickChip('Best results', tab == 0, () => setState(() => tab = 0)),
               pickChip('Books (${books.length})', tab == 1, () => setState(() => tab = 1)),
               // An empty tab is only worth showing while something may still turn up in it.
               if (series.isNotEmpty || tab == 2) pickChip('Series (${series.length})', tab == 2, () => setState(() => tab = 2)),
@@ -331,50 +343,55 @@ class _SearchScreenState extends State<SearchScreen> {
             ]),
           ),
     ];
-    if (tab == 0 && mine.isNotEmpty) {
-      rows.add(() => sectionTitle('In your library'));
-      rows.add(() => coverRow(context, mine.take(12).toList(), note: readLabel));
-    }
-    if (tab <= 1) {
-      if (books.isNotEmpty) {
-        rows.add(() => sectionTitle(tab == 0 ? 'Top books' : '${books.length} books'));
-        final n = tab == 0 && open == null ? 8 : books.length;
-        for (final b in books.take(n)) {
-          rows.add(() => row(b));
-        }
-        if (books.length > n) {
-          rows.add(() => Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 0), child: PillButton('Show all ${books.length} books', onTap: () => setState(() => tab = 1))));
-        }
-      } else if (busy) {
-        rows.add(() => Padding(padding: const EdgeInsets.only(top: 16), child: _bookSkeletons()));
+    void none() {
+      if (busy) {
+        rows.add(() => Padding(padding: const EdgeInsets.only(top: 10), child: _bookSkeletons()));
       } else {
         rows.add(() => EmptyNote(Icons.search_off, 'No book by that name',
             c.failed.length >= 2 ? "The book catalogs didn't answer. Check your connection and try again." : "The catalogs don't know it. You can still look for files with that name.",
             action: PillButton('Find files by title', primary: true, icon: Icons.travel_explore, onTap: _files)));
       }
     }
-    if (tab == 2 || (tab == 0 && series.isNotEmpty)) {
-      if (tab == 0) rows.add(() => sectionTitle('Series'));
-      if (series.isEmpty) rows.add(() => EmptyNote(Icons.collections_bookmark_outlined, busy ? 'Looking up series\u2026' : 'No series found', busy ? 'This can take a few seconds.' : 'These books don\'t say they belong to one.'));
-      for (final s in series.take(tab == 0 ? 3 : 40)) {
-        rows.add(() => _SeriesTile(s));
-      }
-    }
-    if (tab == 3 || (tab == 0 && authors.isNotEmpty)) {
-      if (tab == 0) {
-        rows.add(() => sectionTitle('Authors', action: authors.length > 4 ? 'See all' : null, onAction: () => setState(() => tab = 3)));
-      }
-      if (authors.isEmpty) rows.add(() => EmptyNote(Icons.person_outline, busy ? 'Looking up authors\u2026' : 'No authors found', ''));
-      rows.add(() => _authorGrid(context, authors.take(tab == 0 ? 4 : 24).toList()));
-    }
+
     if (tab == 0) {
+      final top = sorted.top;
+      if (top == null) {
+        none();
+        if (mine.isNotEmpty) {
+          rows.add(() => sectionTitle('In your library'));
+          rows.add(() => coverRow(context, mine.take(12).toList(), note: readLabel));
+        }
+      } else {
+        rows.add(() => TopMatch(top, key: ValueKey('top${top.key}'), mode: mode, open: open == top.key, onToggle: () => toggle(top)));
+        final s = sorted.series;
+        if (s != null) rows.add(() => SeriesCard(s, key: ValueKey('s${s.name}'), current: top));
+        if (sorted.more.isNotEmpty) {
+          rows.add(() => sectionTitle('Also matching'));
+          for (final b in sorted.more.take(4)) {
+            rows.add(() => row(b));
+          }
+        }
+        if (books.length > 1) {
+          rows.add(() => Padding(padding: const EdgeInsets.fromLTRB(12, 4, 12, 0), child: PillButton('All ${books.length} books', onTap: () => setState(() => tab = 1))));
+        }
+        final others = mine.where((i) => titleKey(i.title) != titleKey(top.title)).toList();
+        if (others.isNotEmpty) {
+          rows.add(() => sectionTitle('In your library'));
+          rows.add(() => coverRow(context, others.take(12).toList(), note: readLabel));
+        }
+        if (authors.isNotEmpty) {
+          rows.add(() => sectionTitle(authors.length == 1 ? 'Author' : 'Authors', action: authors.length > 2 ? 'See all' : null, onAction: () => setState(() => tab = 3)));
+          rows.add(() => _authorGrid(context, authors.take(2).toList()));
+        }
+      }
       for (final name in const ['In your TorBox', 'Free ebooks', 'Free audiobooks']) {
-        final l = _extra[name]?.where((i) => mode == 0 || isAudiobook(i) == (mode == 2)).toList() ?? const <Item>[];
+        // Only ones that really are what was typed.
+        final l = _extra[name]?.where((i) => (mode == 0 || isAudiobook(i) == (mode == 2)) && TorBox.matches(c.q, '${i.title} ${i.author}')).toList() ?? const <Item>[];
         if (l.isEmpty) continue;
         rows.add(() => sectionTitle(name));
-        rows.add(() => coverRow(context, l.take(30).toList()));
+        rows.add(() => coverRow(context, l.take(20).toList()));
       }
-      if (books.isNotEmpty) {
+      if (top != null) {
         rows.add(() => Padding(
               padding: const EdgeInsets.fromLTRB(16, 26, 16, 0),
               child: Column(children: [
@@ -389,6 +406,19 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
             child: Text("${c.failed.join(' and ')} didn't answer this time.", textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 13))));
       }
+    } else if (tab == 1) {
+      if (books.isEmpty) none();
+      for (final b in books) {
+        rows.add(() => row(b));
+      }
+    } else if (tab == 2) {
+      if (series.isEmpty) rows.add(() => EmptyNote(Icons.collections_bookmark_outlined, busy ? 'Looking up series\u2026' : 'No series found', busy ? 'This can take a few seconds.' : 'These books don\'t say they belong to one.'));
+      for (final s in series.take(40)) {
+        rows.add(() => _SeriesTile(s));
+      }
+    } else {
+      if (authors.isEmpty) rows.add(() => EmptyNote(Icons.person_outline, busy ? 'Looking up authors\u2026' : 'No authors found', ''));
+      rows.add(() => _authorGrid(context, authors.take(24).toList()));
     }
     return ListView.builder(
         controller: scroll,
@@ -397,6 +427,228 @@ class _SearchScreenState extends State<SearchScreen> {
         itemCount: rows.length,
         itemBuilder: (_, k) => rows[k]());
   }
+}
+
+/// Results sorted into what to show first: the one book that was most likely meant, its series, and a few others that
+/// really fit. Study guides, other languages, box sets and unrelated books are left for the full list.
+({CatBook? top, CatSeries? series, List<CatBook> more}) sortResults(String q, List<CatBook> books, List<CatSeries> all) {
+  final top = books.firstOrNull;
+  if (top == null) return (top: null, series: null, more: const []);
+  final s = all.where((s) => s.books.length > 1 && s.books.any((b) => b.key == top.key)).firstOrNull;
+  final inSeries = {for (final b in s?.books ?? const <CatBook>[]) b.key};
+  final more = [
+    for (final b in books.skip(1))
+      if (!inSeries.contains(b.key) && b.english && !isAboutBook(b.title) && !isBoxSet(b.title) && b.kind.isEmpty && fit(b, q) >= 0.85) b,
+  ];
+  return (top: top, series: s, more: more);
+}
+
+/// The copy of a catalog book that's in your library, if any.
+Work? ownedWork(CatBook b, [List<Work>? works]) {
+  final k = titleKey(b.title);
+  return (works ?? shelfWorks(0)).where((w) => titleKey(w.title) == k && sameWriter(w.author, b.author)).firstOrNull;
+}
+
+/// The best match, big: what it is, whether you have it, and one button to get it.
+class TopMatch extends StatelessWidget {
+  final CatBook b;
+  final int mode;
+  final bool open;
+  final VoidCallback onToggle;
+  const TopMatch(this.b, {super.key, required this.mode, required this.open, required this.onToggle});
+
+  @override
+  Widget build(BuildContext context) {
+    final item = Item.e(mode == 2 && b.audio != null ? b.audio! : b.e);
+    final mine = ownedWork(b);
+    final facts = [if (b.year > 0) '${b.year}', if (b.pages > 0 && mode != 2) 'about ${b.pages} pages'].join('  \u00b7  ');
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 2, 12, 12),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0x4434D399)),
+        gradient: const LinearGradient(colors: [Color(0xFF12291F), Color(0xFF10141B), Color(0xFF131A2A)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              GestureDetector(
+                onTap: () => openItem(context, item),
+                onLongPress: () => bookMenu(context, item),
+                child: DecoratedBox(
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), boxShadow: const [BoxShadow(color: Color(0x88000000), blurRadius: 18, offset: Offset(0, 8))]),
+                    child: Cover(item.cover, width: 112, height: 168)),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('BEST MATCH', style: TextStyle(color: C.accent, fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 1.4)),
+                  const SizedBox(height: 6),
+                  Text(b.title, maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 21, height: 1.18, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+                  if (b.author.isNotEmpty)
+                    GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => openAuthor(context, mainAuthor(b.author)),
+                        child: Padding(padding: const EdgeInsets.only(top: 5), child: Text(b.author, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 14.5)))),
+                  if (facts.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 3), child: Text(facts, style: const TextStyle(color: C.muted, fontSize: 13))),
+                  const SizedBox(height: 10),
+                  Wrap(spacing: 6, runSpacing: 6, children: [
+                    if (b.series.isNotEmpty) tag(b.number != null ? '${b.series}  #${b.number}' : b.series, bg: const Color(0xFF16243A), fg: C.blue),
+                    if (b.kind.isNotEmpty) tag(b.kind, bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.brush_outlined),
+                    if (mine != null) tag(mine.both ? 'You have both' : (mine.e != null ? 'You have the ebook' : 'You have the audiobook'), bg: C.accentDim, fg: C.accent, icon: Icons.check),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Row(children: [
+              if (mine?.e != null && mode != 2) ...[
+                Expanded(child: PillButton('Read', primary: true, icon: Icons.menu_book, onTap: () => resumeWork(context, Item.e(mine!.e!)))),
+                const SizedBox(width: 8),
+              ],
+              if (mine?.b != null && mode != 1) ...[
+                Expanded(child: PillButton('Listen', primary: mine?.e == null || mode == 2, icon: Icons.headphones, onTap: () => resumeWork(context, Item.a(mine!.b!)))),
+                const SizedBox(width: 8),
+              ],
+              if (!(mine?.both ?? false) || open)
+                Expanded(child: PillButton(open ? 'Hide copies' : (mine == null ? 'Get this book' : 'Get'), primary: mine == null && !open, icon: open ? Icons.expand_less : Icons.download, onTap: onToggle))
+              else
+                IconBox(Icons.download, tip: 'Get another copy', onTap: onToggle),
+            ]),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: open ? _Opened(b, mode) : const SizedBox(width: double.infinity),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A series as one card: its books in reading order in a row you swipe, with the ones you have marked.
+class SeriesCard extends StatelessWidget {
+  final CatSeries s;
+  final CatBook? current;
+  const SeriesCard(this.s, {super.key, this.current});
+
+  @override
+  Widget build(BuildContext context) {
+    final works = shelfWorks(0);
+    final books = s.books.toList();
+    if (books.every((b) => b.number != null)) books.sort((a, b) => a.number!.compareTo(b.number!));
+    final own = {for (final b in books) b.key: ownedWork(b, works)};
+    final n = own.values.where((w) => w != null).length;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      padding: const EdgeInsets.fromLTRB(0, 14, 0, 14),
+      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(24), border: Border.all(color: C.stroke)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SeriesPage(s))),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 12, 12),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(s.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.3)),
+                  const SizedBox(height: 2),
+                  Text(['${books.length} books', if (n > 0) 'you have $n'].join('  \u00b7  '), style: const TextStyle(color: C.muted, fontSize: 13)),
+                ]),
+              ),
+              const Icon(Icons.chevron_right, color: C.muted),
+            ]),
+          ),
+        ),
+        SizedBox(
+          height: 128 + 8 + MediaQuery.textScalerOf(context).scale(34),
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: books.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 10),
+            itemBuilder: (context, i) {
+              final b = books[i], w = own[b.key];
+              return Pressable(
+                onTap: () => w != null && w.item.ebook != null
+                    ? openItem(context, w.item)
+                    : Navigator.of(context).push(MaterialPageRoute(builder: (_) => EbookDetail(b.e, series: s.name, number: b.number?.toDouble()))),
+                child: SizedBox(
+                  width: 85,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Stack(children: [
+                      Container(
+                        foregroundDecoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: b.key == current?.key ? Border.all(color: C.accent, width: 2) : null),
+                        child: Cover(b.e.cover, width: 85, height: 128, radius: 10),
+                      ),
+                      if (b.number != null)
+                        Positioned(
+                          top: 5,
+                          left: 5,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(color: const Color(0xD90A0D12), borderRadius: BorderRadius.circular(7)),
+                            child: Text('#${b.number}', textScaler: TextScaler.noScaling, style: const TextStyle(color: C.text, fontSize: 11.5, fontWeight: FontWeight.w800)),
+                          ),
+                        ),
+                      if (w != null)
+                        const Positioned(bottom: 5, right: 5, child: DecoratedBox(decoration: BoxDecoration(color: C.accent, shape: BoxShape.circle), child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.check, size: 13, color: Colors.black)))),
+                    ]),
+                    const SizedBox(height: 6),
+                    Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 12, height: 1.2, fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              );
+            },
+          ),
+        ),
+        if (_hasSources)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: PillButton('Get several at once', height: 46, icon: Icons.checklist, onTap: () => _openPacks(context, s)),
+          ),
+      ]),
+    );
+  }
+}
+
+void _openPacks(BuildContext context, CatSeries s) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SeriesPacksPage(s)));
+
+/// Packs of a whole series: pick one, then choose which of its books to add.
+class SeriesPacksPage extends StatefulWidget {
+  final CatSeries s;
+  const SeriesPacksPage(this.s, {super.key});
+  @override
+  State<SeriesPacksPage> createState() => _SeriesPacksPageState();
+}
+
+class _SeriesPacksPageState extends State<SeriesPacksPage> {
+  late final CatBook first = (widget.s.books.toList()..sort((a, b) => (a.number ?? 99).compareTo(b.number ?? 99))).first;
+  late final feed = SourceFeed.cachedFor(first.key, first.e, audioToo: true);
+
+  @override
+  Widget build(BuildContext context) => glow(Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(backgroundColor: Colors.transparent),
+        body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 40), children: [
+          Center(child: coverFan([for (final b in widget.s.books) b.e.cover], height: 120)),
+          const SizedBox(height: 16),
+          Text(widget.s.name, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+          const SizedBox(height: 6),
+          const Text('One download with several books in it. You choose which ones to add.', textAlign: TextAlign.center, style: TextStyle(color: C.muted, height: 1.4)),
+          const SizedBox(height: 18),
+          CopiesPanel(feed, title: first.title, author: first.author, cover: first.e.cover, series: widget.s.name, number: first.number, packsOnly: true),
+        ]),
+      ));
 }
 
 // ---------- browse by genre ----------
@@ -642,6 +894,8 @@ class _SeriesPageState extends State<SeriesPage> {
             TextButton(onPressed: () => openAuthor(context, widget.s.author), child: Text(widget.s.author, style: const TextStyle(fontSize: 15))),
           Text(busy ? 'Finding the reading order\u2026' : '${books.length} books${ordered ? ' in reading order' : ''}', textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
           const SizedBox(height: 18),
+          if (!busy && _hasSources && books.length > 1)
+            Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 14), child: PillButton('Get several at once', icon: Icons.checklist, onTap: () => _openPacks(context, CatSeries(widget.s.name, widget.s.author, books)))),
           BookRows(books, numbered: ordered, mode: Store.searchIn),
         ]),
       );

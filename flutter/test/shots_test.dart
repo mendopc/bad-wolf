@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:bad_wolf/catalog.dart';
 import 'package:bad_wolf/data.dart';
+import 'package:bad_wolf/find.dart';
+import 'package:bad_wolf/sources.dart';
 import 'package:bad_wolf/library.dart';
 import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/pages.dart';
@@ -137,6 +140,29 @@ void main() {
     ]) {
       await shot(n, w);
     }
+    final cat = [for (var i = 0; i < 5; i++) CatBook(listed[i].book, year: 2015 + i, pages: 412, series: 'The Tidebound Saga', number: i + 1)];
+    final saga = CatSeries('The Tidebound Saga', 'Mara Quill', cat);
+    final top = cat[3];
+    AddonSource src(String r, {String kind = 'torrent', int seeds = 40, int size = 2900000, List<String> files = const [], String lang = ''}) => AddonSource(const Addon('http://x/', 'x', 'X', '', '', [], false, true, sources: true), 'X', kind, 'http://x/$r', '', const [],
+        release: r, seeders: seeds, size: size, files: files, pack: files.isNotEmpty, language: lang, indexer: 'Knaben', infoHash: r.hashCode.toRadixString(16).padLeft(40, '0'));
+    SourceFeed feed() => SourceFeed([
+          Stream.value([
+            src('Saltwater Saints by Mara Quill (Retail) EPUB', lang: 'English'), src('Saltwater Saints - Mara Quill PDF', size: 9000000), src('Mara Quill - Saltwater Saints AZW3', seeds: 1), //
+            src('Saltwater Saints by Mara Quill (Unabridged) read by Ana Reyes M4B', size: 612000000), src('Saltwater Saints (Graphic Audio) Mara Quill M4B', size: 480000000),
+            src('The Tidebound Saga by Mara Quill', files: [for (var i = 0; i < 5; i++) 'p/0${i + 1} - ${names[i]}.epub'], size: 15000000),
+          ])
+        ], health: SourceHealth()..update('x', {'answered': ['Prowlarr Knaben', 'Jackett torrentscsv', 'Prowlarr 1337x'], 'waiting': [], 'failed': ['Prowlarr kickasstorrents.to'], 'slow': ['Jackett audiobookbay'], 'found': {'Prowlarr Knaben': 6, 'Jackett torrentscsv': 2, 'Prowlarr 1337x': 0}}));
+    Widget page(List<Widget> l) => Stack(fit: StackFit.expand, children: [const ColoredBox(color: C.bg), Scaffold(backgroundColor: Colors.transparent, body: SafeArea(child: ListView(children: l)))]);
+    await shot('results', page([TopMatch(top, mode: 0, open: false, onToggle: () {}), SeriesCard(saga, current: top), BookRows([CatBook(Ebook(77, 'Salt and Other Saints', 'P. Winters', listed[0].book.cover, 'ol:x'), year: 2011, pages: 288)])]));
+    CopiesPanel panel(SourceFeed f) => CopiesPanel(f, title: 'Saltwater Saints', author: 'Mara Quill', cover: '', series: 'The Tidebound Saga', number: 4);
+    await shot('copies', page([Padding(padding: const EdgeInsets.all(12), child: panel(feed()))]));
+    await shot('allcopies', page([Padding(padding: const EdgeInsets.all(12), child: panel(feed()))]), then: () async {
+      await t.tap(find.textContaining('unavailable'));
+      await t.tap(find.textContaining('All copies'));
+      await t.pump(const Duration(milliseconds: 300));
+      t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(420);
+    });
+    await shot('linkcard', page(const [LinkCard('magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=Dune+by+Frank+Herbert')]));
     Audio.chapters = [for (var i = 1; i <= 20; i++) Chapter('Chapter $i', 'http://x/$i.mp3')];
     Audio.current.value = Store.library().firstWhere((b) => b.id == 'addon:y:0');
     await shot('player', const PlayerScreen());

@@ -675,7 +675,14 @@ List<RowSpec> homeRows() {
   if (Store.apiKey.isNotEmpty) {
     rows.add(RowSpec('In your TorBox', 't:', () async => torboxItems()));
   }
-  return rows;
+  final order = Store.homeOrder;
+  if (order.isEmpty) return rows;
+  int at(RowSpec r) => switch (order.indexOf(r.key)) { -1 => order.length, final i => i };
+  return [
+    for (var i = 0; i <= order.length; i++)
+      for (final r in rows)
+        if (at(r) == i) r,
+  ];
 }
 
 Future<List<Item>> torboxItems() async {

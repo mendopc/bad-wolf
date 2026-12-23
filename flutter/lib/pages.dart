@@ -1,9 +1,9 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
-import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
 import 'catalog.dart';
@@ -28,125 +28,166 @@ class AddBooksScreen extends StatefulWidget {
 }
 
 class _AddBooksScreenState extends State<AddBooksScreen> {
-  final fileLink = TextEditingController();
-  final torLink = TextEditingController();
+  final link = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    link.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    link.dispose();
+    super.dispose();
+  }
 
   Future<void> _import() async {
     final f = await openFile();
     if (f == null || !mounted) return;
-    await addAndOpen(context, () async => Importer.importBytes(await f.readAsBytes(), f.name), 'Importing…');
+    await addAndOpen(context, () async => Importer.importBytes(await f.readAsBytes(), f.name), 'Importing\u2026');
   }
 
-  Future<void> _download() async {
-    final url = fileLink.text.trim();
-    if (!url.startsWith('http')) {
-      toast(context, 'Paste a link that starts with http');
-      return;
-    }
-    await addAndOpen(context, () async {
-      final dir = await Directory.systemTemp.createTemp('dl');
-      try {
-        final name = Uri.decodeComponent(url.split('?').first.split('/').last);
-        final f = File(p.join(dir.path, name.isEmpty ? 'book' : name.replaceAll('/', '_')));
-        await Net.download(url, f);
-        return await Importer.importFile(f.path);
-      } finally {
-        dir.delete(recursive: true);
-      }
-    }, 'Downloading…');
+  Future<void> _paste() async {
+    final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (linkKind(t) == null) return toast(context, 'There is no link on the clipboard');
+    link.text = t;
   }
 
-  Future<void> _sendToTorBox() async {
-    final link = torLink.text.trim();
-    if (Store.apiKey.isEmpty) {
-      toast(context, 'Add your TorBox key first: open the menu, then TorBox');
-      return;
-    }
-    if (link.isEmpty) return;
-    toast(context, 'Sending to TorBox…');
-    try {
-      if (link.startsWith('magnet:')) {
-        await TorBox.addMagnet(Store.apiKey, link);
-      } else {
-        final name = link.split('/').last.split('?').first.replaceAll('.torrent', '');
-        await TorBox.addTorrentFile(Store.apiKey, await Net.bytes(link), name.isEmpty ? 'link' : name);
-      }
-      if (mounted) toast(context, 'Sent. You can watch it in Downloads.');
-      torLink.clear();
-      refreshApp();
-    } catch (x) {
-      if (mounted) toast(context, 'TorBox: ${x.toString().replaceFirst('Exception: ', '')}');
-    }
-  }
+  Widget _way(IconData icon, Color color, String title, String sub, VoidCallback onTap) => InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Row(children: [
+            iconTile(icon, color, size: 44),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: const TextStyle(color: C.text, fontSize: 16, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 2),
+                Text(sub, style: const TextStyle(color: C.muted, fontSize: 13, height: 1.35)),
+              ]),
+            ),
+            const Icon(Icons.chevron_right, color: C.muted),
+          ]),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
-    const h = TextStyle(color: C.text, fontSize: 20, fontWeight: FontWeight.bold);
-    const m = TextStyle(color: C.muted, fontSize: 14);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Add books')),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        const Text('Import from this phone', style: h),
-        const Text('Pick an EPUB, Kindle (MOBI/AZW3), PDF, CBZ, TXT or HTML file you own.', style: m),
-        const SizedBox(height: 8),
-        PillButton('Import book', primary: true, onTap: _import),
-        const SizedBox(height: 28),
-        const Text('Download from a link', style: h),
-        const Text('Paste a direct link to an EPUB, Kindle, PDF, CBZ, TXT or HTML file.', style: m),
-        TextField(controller: fileLink, decoration: const InputDecoration(hintText: 'https://.../book.pdf')),
-        const SizedBox(height: 8),
-        PillButton('Download and import', primary: true, onTap: _download),
-        const SizedBox(height: 28),
-        const Text('Send a link to TorBox', style: h),
-        const Text('Paste a magnet or .torrent link you have. It downloads in your TorBox account and shows up in Downloads.', style: m),
-        TextField(controller: torLink, decoration: const InputDecoration(hintText: 'magnet:?xt=... or https://...torrent')),
-        const SizedBox(height: 8),
-        PillButton('Send to TorBox', primary: true, onTap: _sendToTorBox),
+    final bad = link.text.trim().isNotEmpty && linkKind(link.text) == null;
+    return _page('Add books', [
+      _head('Where from'),
+      _way(Icons.search, C.accent, 'Search', 'Find a book and get the best copy', () => goTab(context, 1)),
+      const Divider(),
+      _way(Icons.phone_iphone, C.blue, 'This phone', 'EPUB, Kindle (MOBI, AZW3), PDF, CBZ, TXT or HTML', _import),
+      const Divider(),
+      _way(Icons.cloud_download_outlined, C.purple, 'Your TorBox', 'Pick from what is already downloaded there', () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DownloadsPage()))),
+      _head('Paste a link', 'A magnet, .torrent or .nzb link goes to your TorBox. A link to a book file comes straight to this phone.'),
+      Row(children: [
+        Expanded(child: TextField(controller: link, keyboardType: TextInputType.url, autocorrect: false, decoration: const InputDecoration(hintText: 'magnet:?\u2026 or https://\u2026'))),
+        const SizedBox(width: 8),
+        IconBox(Icons.content_paste, tip: 'Paste', onTap: _paste),
       ]),
-    );
+      if (bad) const Padding(padding: EdgeInsets.only(top: 8), child: Text("That doesn't look like a whole link yet.", style: TextStyle(color: C.amber, fontSize: 13))),
+      if (linkKind(link.text) != null) _Loose(LinkCard(link.text, onDone: link.clear)),
+    ], icon: Icons.add, color: C.accent);
   }
 }
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.6.1';
+const appVersion = '0.7.0';
 
-Widget _head(String t, [String sub = '']) => Padding(
-      padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(t, style: const TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
-        if (sub.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 3), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13.5, height: 1.4))),
+/// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
+class _Head extends StatelessWidget {
+  final String t, sub;
+  const _Head(this.t, this.sub);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 26, 4, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(t, style: const TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
+          if (sub.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 3), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13.5, height: 1.4))),
+        ]),
+      );
+}
+
+/// Something on a settings page that has its own card already.
+class _Loose extends StatelessWidget {
+  final Widget child;
+  const _Loose(this.child);
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+_Head _head(String t, [String sub = '']) => _Head(t, sub);
+
+/// A setting that's on or off.
+Widget _toggle(String title, String sub, bool value, ValueChanged<bool> onChanged) => SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(title, style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
+      subtitle: sub.isEmpty ? null : Padding(padding: const EdgeInsets.only(top: 3), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13, height: 1.35))),
+      value: value,
+      onChanged: onChanged,
+    );
+
+// One of a few choices: a switch when there are two or three short ones, chips otherwise.
+Widget _choices(List<String> names, int picked, ValueChanged<int> onPick) => names.length <= 3 && names.every((n) => n.length <= 12)
+    ? Segments(names, picked, onPick)
+    : Wrap(spacing: 8, runSpacing: 8, children: [for (var i = 0; i < names.length; i++) pickChip(names[i], i == picked, () => onPick(i))]);
+
+/// A settings page: a big title with its icon, and groups in cards.
+Widget _page(String title, List<Widget> children, {IconData? icon, Color color = C.accent}) {
+  final out = <Widget>[];
+  var group = <Widget>[];
+  var inGroup = false;
+  void close() {
+    if (group.isEmpty) return;
+    out.add(Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(color: const Color(0xD910141B), borderRadius: BorderRadius.circular(20), border: Border.all(color: C.stroke)),
+      child: Material(type: MaterialType.transparency, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: group)),
+    ));
+    group = [];
+  }
+
+  for (final w in children) {
+    if (w is _Head || w is _Loose) {
+      close();
+      inGroup = w is _Head;
+      out.add(w);
+    } else {
+      (inGroup ? group : out).add(w);
+    }
+  }
+  close();
+  return glow(Scaffold(
+    backgroundColor: Colors.transparent,
+    appBar: AppBar(backgroundColor: Colors.transparent),
+    body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 48), children: [
+      Row(children: [
+        if (icon != null) ...[iconTile(icon, color, size: 42), const SizedBox(width: 13)],
+        Expanded(child: Text(title, style: const TextStyle(color: C.text, fontSize: 30, height: 1.15, fontWeight: FontWeight.w800, letterSpacing: -0.8))),
       ]),
-    );
+      ...out,
+    ]),
+  ));
+}
 
-/// A setting that's on or off, in its own card.
-Widget _toggle(String title, String sub, bool value, ValueChanged<bool> onChanged) => Container(
-      margin: const EdgeInsets.only(top: 12),
-      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
-      clipBehavior: Clip.antiAlias,
-      child: Material(
-        type: MaterialType.transparency,
-        child: SwitchListTile(
-          contentPadding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
-          title: Text(title, style: const TextStyle(color: C.text, fontWeight: FontWeight.w600)),
-          subtitle: sub.isEmpty ? null : Padding(padding: const EdgeInsets.only(top: 3), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13, height: 1.35))),
-          value: value,
-          onChanged: onChanged,
-        ),
-      ),
-    );
-
-// A row of choices where one is picked.
-Widget _choices(List<String> names, int picked, ValueChanged<int> onPick) =>
-    Wrap(spacing: 8, runSpacing: 8, children: [for (var i = 0; i < names.length; i++) pickChip(names[i], i == picked, () => onPick(i))]);
-
-Scaffold _page(String title, List<Widget> children) => Scaffold(
-      appBar: AppBar(),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 40), children: [
-        Text(title, style: const TextStyle(color: C.text, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
-        ...children,
-      ]),
-    );
+/// Turns the battery saver on or off; it brings the Black theme with it and gives your own back afterwards.
+void setBatterySaver(bool v) {
+  if (v) {
+    Store.p.setInt('bs_prev_theme', Store.theme);
+    Store.theme = 3;
+  } else {
+    final prev = Store.p.getInt('bs_prev_theme');
+    if (prev != null) Store.theme = prev;
+    Store.p.remove('bs_prev_theme');
+  }
+  Store.batterySaver = v;
+}
 
 // ---------- Reading ----------
 
@@ -205,7 +246,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
       _head('Turning pages'),
       const Text('Swipe, or tap the right side for the next page and the left side to go back. Tap the top or middle for the menu.',
           style: TextStyle(color: C.muted, fontSize: 13)),
-    ]);
+    ], icon: Icons.text_fields, color: C.accent);
   }
 }
 
@@ -239,11 +280,6 @@ class _DisplaySettingsState extends State<DisplaySettings> {
   void _changed() {
     if (mounted) setState(() {});
   }
-
-  Widget _card(Widget child) => Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 14, 12),
-      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
-      child: Material(type: MaterialType.transparency, child: child));
 
   @override
   Widget build(BuildContext context) {
@@ -296,24 +332,14 @@ class _DisplaySettingsState extends State<DisplaySettings> {
         Expanded(child: Slider(value: b < 0 ? 0.5 : b, min: 0.02, onChanged: (v) => setState(() => Store.brightness = v))),
         TextButton(
           onPressed: () => setState(() => Store.brightness = -1),
-          child: Text(b < 0 ? 'Auto ✓' : 'Auto', style: const TextStyle(color: C.text)),
+          child: Text('Auto', style: TextStyle(color: b < 0 ? C.accent : C.muted, fontWeight: FontWeight.w700)),
         ),
       ]),
       _head('Night', 'Warmer pages have less blue light. Only pages inside Bad Wolf change; your phone\u2019s own night mode covers everything.'),
-      _card(const NightControls()),
+      const NightControls(),
       _head('Battery', Power.auto ? 'Saving right now${Power.level >= 0 ? ', at ${Power.level}%' : ''}' : 'The screen uses the most while you read, so dimming and sleep save the most.'),
-      _card(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        _line('Battery saver', 'Instant page turns, the screen sleeps after 2 minutes at most, the Black theme and fewer effects.', Store.batterySaver, (v) => _set(() {
-              if (v) {
-                Store.p.setInt('bs_prev_theme', Store.theme);
-                Store.theme = 3;
-              } else {
-                final prev = Store.p.getInt('bs_prev_theme');
-                if (prev != null) Store.theme = prev;
-                Store.p.remove('bs_prev_theme');
-              }
-              Store.batterySaver = v;
-            })),
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _line('Battery saver', 'Instant page turns, the screen sleeps after 2 minutes at most, the Black theme and fewer effects.', Store.batterySaver, (v) => _set(() => setBatterySaver(v))),
         _line('Turn it on by itself', 'When the battery is low, or your phone is in Low Power Mode. Off again once you charge.', Store.autoSaver, (v) {
           setState(() => Store.autoSaver = v);
           Power.check();
@@ -337,8 +363,8 @@ class _DisplaySettingsState extends State<DisplaySettings> {
         const Padding(padding: EdgeInsets.only(top: 14, bottom: 8), child: Text('Dim the screen when idle for', style: TextStyle(color: C.muted, fontSize: 13.5))),
         _choices([for (final x in dims) x == 0 ? 'Never' : (x < 60 ? '$x sec' : '${x ~/ 60} min')], dims.indexOf(Store.dimAfter), (i) => setState(() => Store.dimAfter = dims[i])),
         const Padding(padding: EdgeInsets.only(top: 7), child: Text('A tap brings it back without turning the page. If you read slowly, pick a longer time.', style: TextStyle(color: C.muted, fontSize: 13))),
-      ])),
-    ]);
+      ]),
+    ], icon: Icons.brightness_6_outlined, color: C.amber);
   }
 
   Widget _line(String t, String sub, bool v, ValueChanged<bool> f) => SwitchListTile(
@@ -377,11 +403,12 @@ class _AudioSettingsState extends State<AudioSettings> {
       _head('Sleep timer', 'Starts on its own whenever you press play'),
       _choices([for (final s in sleeps) s == 0 ? 'Off' : '$s min'], sleeps.indexOf(Store.sleepDefault).clamp(0, sleeps.length - 1).toInt(),
           (i) => setState(() => Store.sleepDefault = sleeps[i])),
-      _toggle('Delete saved audio when finished', 'When you finish an audiobook that is saved on this phone, its audio file is deleted to free space. The book stays in your Library.', Store.autoClean, (v) => setState(() => Store.autoClean = v)),
+      _head('Saved audio'),
+      _toggle('Delete when finished', 'When you finish an audiobook that is saved on this phone, its audio file is deleted to free space. The book stays in your Library.', Store.autoClean, (v) => setState(() => Store.autoClean = v)),
       const SizedBox(height: 8),
       const Text('When you press play after a break, the audio starts a few seconds before where you stopped, so you never lose the thread.',
           style: TextStyle(color: C.muted, fontSize: 13)),
-    ]);
+    ], icon: Icons.graphic_eq, color: C.purple);
   }
 }
 
@@ -545,15 +572,48 @@ class _HomeRowSettingsState extends State<HomeRowSettings> {
   Widget build(BuildContext context) {
     final hidden = Store.hiddenRows();
     final seen = <String>{};
+    final rows = [for (final r in homeRows()) if (seen.add(r.key)) r];
     return _page('Home screen', [
-      _head('Rows', 'Choose which rows show on Home.'),
-      for (final r in homeRows())
-        if (seen.add(r.key))
-          _toggle(r.key == 'e:author:' ? 'Because you read…' : r.title, '', !hidden.contains(r.key), (v) {
-            setState(() => Store.setRowHidden(r.key, !v));
+      _head('Rows', 'Turn rows on or off. Hold the handle and drag to change their order.'),
+      ReorderableListView(
+        shrinkWrap: true,
+        primary: false,
+        physics: const NeverScrollableScrollPhysics(),
+        buildDefaultDragHandles: false,
+        proxyDecorator: (child, _, __) => Material(color: C.card, borderRadius: BorderRadius.circular(14), child: child),
+        onReorder: (from, to) {
+          final keys = [for (final r in rows) r.key];
+          keys.insert(to > from ? to - 1 : to, keys.removeAt(from));
+          setState(() => Store.homeOrder = keys);
+          refreshApp();
+        },
+        children: [
+          for (final (i, r) in rows.indexed)
+            Row(key: ValueKey(r.key), children: [
+              ReorderableDragStartListener(index: i, child: const Padding(padding: EdgeInsets.fromLTRB(0, 14, 14, 14), child: Icon(Icons.drag_indicator, color: C.muted, size: 21))),
+              Expanded(
+                child: Text(r.key == 'e:author:' ? 'Because you read\u2026' : r.title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: hidden.contains(r.key) ? C.muted : C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
+              ),
+              Switch(
+                value: !hidden.contains(r.key),
+                onChanged: (v) {
+                  setState(() => Store.setRowHidden(r.key, !v));
+                  refreshApp();
+                },
+              ),
+            ]),
+        ],
+      ),
+      if (Store.homeOrder.isNotEmpty)
+        TextButton(
+          onPressed: () {
+            setState(() => Store.p.remove('home_order'));
             refreshApp();
-          }),
-    ]);
+          },
+          child: const Text('Back to the usual order'),
+        ),
+    ], icon: Icons.view_agenda_outlined);
   }
 }
 
@@ -683,11 +743,11 @@ class _AddonSettingsState extends State<AddonSettings> {
         if (!busy) _install();
       }),
       _head('Installed', list.isEmpty ? 'Nothing yet.' : 'Turn addons on or off, and move them to change the order of their rows on Home.'),
-      for (var i = 0; i < list.length; i++) _card(list[i], i, list.length),
+      for (var i = 0; i < list.length; i++) _Loose(_card(list[i], i, list.length)),
       const SizedBox(height: 8),
       const Text('Addons add catalogs, search results and sources. Addons with sources list extra copies on every book\'s page; nothing downloads until you tap one.',
           style: TextStyle(color: C.muted, fontSize: 13)),
-    ]);
+    ], icon: Icons.extension_outlined, color: C.blue);
   }
 }
 
@@ -701,21 +761,51 @@ class TorBoxSettings extends StatefulWidget {
 
 class _TorBoxSettingsState extends State<TorBoxSettings> {
   final keyCtl = TextEditingController(text: Store.apiKey);
+  late Future<(String, DateTime?)>? account = Store.apiKey.isEmpty ? null : TorBox.account(Store.apiKey);
+
+  static const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+  Widget _status(IconData icon, Color c, String t, String sub) => Row(children: [
+        iconTile(icon, c, size: 44),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(t, style: const TextStyle(color: C.text, fontSize: 16.5, fontWeight: FontWeight.w700)),
+            if (sub.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 2), child: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13.5, height: 1.35))),
+          ]),
+        ),
+      ]);
 
   @override
   Widget build(BuildContext context) {
     return _page('TorBox', [
-      _head('API key', 'Paste your TorBox API key (torbox.app, Settings, API). It is only stored on this phone and is never put in backups.'),
-      TextField(controller: keyCtl, obscureText: true, decoration: const InputDecoration(hintText: 'API key')),
+      _head('Your account'),
+      if (account == null)
+        _status(Icons.cloud_off_outlined, C.amber, 'Not connected', 'Add your key below to download books and audiobooks.')
+      else
+        FutureBuilder<(String, DateTime?)>(
+          future: account,
+          builder: (context, s) {
+            if (s.hasError) return _status(Icons.error_outline, C.red, "Couldn't check your key", 'TorBox may be down, or the key was changed on its site.');
+            final d = s.data;
+            if (d == null) return _status(Icons.cloud_outlined, C.muted, 'Checking\u2026', '');
+            final until = d.$2;
+            return _status(Icons.cloud_done, C.accent, 'Connected',
+                [if (d.$1.isNotEmpty) '${d.$1} plan', if (until != null && until.isAfter(DateTime.now())) 'until ${_months[until.month - 1]} ${until.day}, ${until.year}'].join(' '));
+          },
+        ),
+      _head('API key', 'Find it on torbox.app under Settings. It stays on this phone and is never put in backups.'),
+      TextField(controller: keyCtl, obscureText: true, autocorrect: false, enableSuggestions: false, decoration: const InputDecoration(hintText: 'API key')),
       const SizedBox(height: 10),
       PillButton('Save', primary: true, onTap: () {
         Store.apiKey = keyCtl.text.trim();
         FocusScope.of(context).unfocus();
         rowCache.clear();
+        setState(() => account = Store.apiKey.isEmpty ? null : TorBox.account(Store.apiKey));
         toast(context, 'Saved');
         refreshApp();
       }),
-    ]);
+    ], icon: Icons.cloud_outlined, color: C.blue);
   }
 }
 
@@ -762,6 +852,37 @@ class _StorageSettingsState extends State<StorageSettings> {
   Widget build(BuildContext context) {
     final onDevice = Store.ebooks().where((e) => e.isLocal).length;
     return _page('Library & storage', [
+      _head('Space used'),
+      FutureBuilder<List<int>>(
+        future: Future.wait([used, saved.then((l) => l.fold<int>(0, (n, x) => n + x.$3))]),
+        builder: (_, s) {
+          final b = s.data?[0] ?? 0, a = s.data?[1] ?? 0;
+          Widget key(Color c, String t) => Row(mainAxisSize: MainAxisSize.min, children: [
+                Container(width: 9, height: 9, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+                const SizedBox(width: 7),
+                Text(t, style: const TextStyle(color: C.muted, fontSize: 13)),
+              ]);
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(s.hasData ? sizeLabel(a + b) : '\u2026', style: const TextStyle(color: C.text, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                height: 12,
+                child: a + b == 0
+                    ? const ColoredBox(color: C.card, child: SizedBox.expand())
+                    : Row(children: [
+                        if (b > 0) Expanded(flex: math.max(1, b * 1000 ~/ (a + b)), child: const ColoredBox(color: C.accent, child: SizedBox.expand())),
+                        if (a > 0 && b > 0) const SizedBox(width: 2),
+                        if (a > 0) Expanded(flex: math.max(1, a * 1000 ~/ (a + b)), child: const ColoredBox(color: C.purple, child: SizedBox.expand())),
+                      ]),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(spacing: 18, runSpacing: 6, children: [key(C.accent, 'Books ${sizeLabel(b)}'), key(C.purple, 'Audiobooks ${sizeLabel(a)}')]),
+          ]);
+        },
+      ),
       _head('Books on this phone'),
       FutureBuilder<int>(
         future: used,
@@ -804,7 +925,7 @@ class _StorageSettingsState extends State<StorageSettings> {
           if (mounted) toast(context, 'Reading history cleared');
         }
       }),
-    ]);
+    ], icon: Icons.folder_outlined, color: C.blue);
   }
 }
 
@@ -851,7 +972,7 @@ class BackupSettings extends StatelessWidget {
         const SizedBox(height: 16),
         const Text('Book files themselves are not in the backup, and neither is your TorBox key. Re-add books from Library afterwards.',
             style: TextStyle(color: C.muted, fontSize: 13)),
-      ]);
+      ], icon: Icons.save_alt, color: C.teal);
 }
 
 // ---------- Find the audiobook that matches an ebook ----------
@@ -932,7 +1053,7 @@ class _ProblemsPageState extends State<ProblemsPage> {
           setState(() {});
         }),
       ],
-    ]);
+    ], icon: Icons.bug_report_outlined, color: C.red);
   }
 }
 
@@ -943,14 +1064,31 @@ class AboutPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _page('About', [
-        const SizedBox(height: 16),
-        const Text('Bad Wolf', style: TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.bold)),
-        const Text('Version $appVersion', style: TextStyle(color: C.muted)),
+        _head('Bad Wolf'),
+        const Text('Version $appVersion', style: TextStyle(color: C.text, fontSize: 16, fontWeight: FontWeight.w700)),
+        _head("What's new"),
+        for (final (icon, t) in const [
+          (Icons.star_outline, 'Search shows one best match, its series, and little else'),
+          (Icons.download_outlined, 'One best ebook and one best audiobook, with the reason why'),
+          (Icons.checklist, 'Choose which books to take from a series pack'),
+          (Icons.history, 'Earlier searches show right away, also when your PC is off'),
+          (Icons.link, 'Paste a magnet, torrent or NZB link into Search'),
+          (Icons.tune, 'New settings pages, and Home rows you can drag around'),
+        ])
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(children: [iconTile(icon, C.accent), const SizedBox(width: 12), Expanded(child: Text(t, style: const TextStyle(color: C.text, fontSize: 14, height: 1.35)))]),
+          ),
         _head('Where books come from'),
-        const Text(
-            'Book details, covers and page counts: Open Library\nFree ebooks: Project Gutenberg\nFree audiobooks: LibriVox (Internet Archive)\nYour own files: this phone and your TorBox',
-            style: TextStyle(color: C.muted, height: 1.6)),
-      ]);
+        for (final (k, v) in const [('Details and covers', 'Apple Books, Open Library'), ('Free ebooks', 'Project Gutenberg'), ('Free audiobooks', 'LibriVox'), ('Your own', 'This phone, your TorBox, your addons')])
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              SizedBox(width: 132, child: Text(k, style: const TextStyle(color: C.muted, fontSize: 14))),
+              Expanded(child: Text(v, style: const TextStyle(color: C.text, fontSize: 14))),
+            ]),
+          ),
+      ], icon: Icons.info_outline, color: C.blue);
 }
 
 // ---------- book pages ----------

@@ -288,6 +288,19 @@ class Pick {
   }
 }
 
+const _small = {'the', 'and', 'of', 'a', 'an', 'by', 'in', 'to', 'for', 'or', 'book', 'novel', 'part', 'volume', 'vol', 'series', 'edition'};
+
+/// True when a file's own title plainly names another book: most of the picked title is missing from it, and it has
+/// words that belong to neither the title, the series nor the author. A file that doesn't say is never held against it.
+bool wrongBook(String title, String author, Pick pick) {
+  Set<String> w(String s) => Meta.words(s).where((x) => x.length > 1 && !_small.contains(x) && int.tryParse(x) == null).toSet();
+  if (author.trim().isEmpty || author == 'In your TorBox' || !looksClean(title, author)) return false;
+  final got = w(title), want = w(Series.shortTitle(pick.title));
+  if (got.isEmpty || want.isEmpty) return false;
+  final own = {...want, ...w(pick.title), ...w(pick.series), ...w(pick.author)};
+  return want.where(got.contains).length < want.length * 0.5 && got.any((x) => !own.contains(x));
+}
+
 String _squareCover(String c) => c.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x400bb.');
 
 /// Files an audiobook under its series, with its place in the order. What isn't given is looked up.

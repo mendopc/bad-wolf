@@ -442,6 +442,85 @@ String abridgedOf(String release) {
   return RegExp(r'\babridged\b').hasMatch(t) ? 'Abridged' : '';
 }
 
+const _languages = {
+  'German': ['german', 'deutsch', 'ger', 'deu', 'de'], 'French': ['french', 'francais', 'français', 'fre', 'fra', 'fr'], 'Spanish': ['spanish', 'espanol', 'español', 'castellano', 'spa', 'esp', 'es'], //
+  'Italian': ['italian', 'italiano', 'ita', 'it'], 'Portuguese': ['portuguese', 'portugues', 'português', 'por', 'pt', 'ptbr'], 'Dutch': ['dutch', 'nederlands', 'nld', 'nl'], 'Polish': ['polish', 'polski', 'pol', 'pl'],
+  'Russian': ['russian', 'rus', 'ru'], 'Swedish': ['swedish', 'swe', 'sv'], 'Danish': ['danish', 'dan', 'dk'], 'Norwegian': ['norwegian', 'nor'], 'Finnish': ['finnish', 'fin', 'fi'], 'Czech': ['czech', 'cze', 'cz'],
+  'Hungarian': ['hungarian', 'magyar', 'hun', 'hu'], 'Turkish': ['turkish', 'tur', 'tr'], 'Greek': ['greek', 'gre'], 'Romanian': ['romanian', 'rom', 'ro'], 'Ukrainian': ['ukrainian', 'ukr'], 'Hindi': ['hindi', 'hin'],
+  'Japanese': ['japanese', 'jpn'], 'Chinese': ['chinese', 'chi'], 'Korean': ['korean', 'kor'], 'Arabic': ['arabic', 'ara'], 'English': ['english', 'eng', 'en'],
+};
+
+/// The language a copy says it's in: what the source gives, else a word or a code in brackets in its name. '' when nothing
+/// says. [known] is the book's own title, author and series, so "The Spanish Love Deception" isn't Spanish.
+String languageOf(String release, {String given = '', String known = ''}) {
+  String? find(String w, bool codes) {
+    for (final e in _languages.entries) {
+      final i = e.value.indexOf(w);
+      if (i >= 0 && (codes || w.length > 4)) return e.key;
+    }
+    return null;
+  }
+
+  final g = given.trim().toLowerCase().split(RegExp(r'[^a-zà-ÿ]+')).where((x) => x.isNotEmpty).firstOrNull;
+  if (g != null) return find(g, true) ?? '';
+  final own = _tokens(known).toSet();
+  for (final m in RegExp(r'[\[(]([^\])]{2,24})[\])]').allMatches(release)) {
+    for (final w in m[1]!.toLowerCase().split(RegExp(r'[^a-zà-ÿ]+'))) {
+      final l = own.contains(w) ? null : find(w, RegExp('^[A-Z]{2,4}\$').hasMatch(m[1]!.trim()) || w.length > 4);
+      if (l != null) return l;
+    }
+  }
+  for (final w in release.toLowerCase().split(RegExp(r'[^a-zà-ÿ]+'))) {
+    final l = own.contains(w) ? null : find(w, false);
+    if (l != null) return l;
+  }
+  return '';
+}
+
+/// 'Illustrated', '10th anniversary', 'Deluxe'… when the copy's name says so and the book's own title doesn't.
+String editionOf(String release, String title) {
+  final m = RegExp(r"\b(\d+(?:st|nd|rd|th)[\s._-]+anniversary|anniversary|illustrated|deluxe|collector'?s|revised|expanded|annotated|special[\s._-]+edition|\d+(?:st|nd|rd|th)[\s._-]+edition)\b", caseSensitive: false).firstMatch(release);
+  if (m == null || title.toLowerCase().contains(m[1]!.toLowerCase())) return '';
+  final t = m[1]!.toLowerCase().replaceAll(RegExp(r'[\s._-]+'), ' ').replaceAll('collectors', "collector's");
+  return t[0].toUpperCase() + t.substring(1);
+}
+
+/// Which recording an audiobook copy is, from its name.
+String recordingOf(String release) {
+  final t = release.toLowerCase().replaceAll(RegExp(r'[_.]+'), ' ');
+  if (RegExp(r'graphic ?audio|dramati[sz]|full[ -]cast').hasMatch(t)) return 'Dramatized';
+  return RegExp(r'\banniversary\b').hasMatch(t) ? 'Anniversary' : 'Regular';
+}
+
+final _bookRe = RegExp(r'\.(epub|pdf|mobi|azw3?|kfx|cbz|cbr)$', caseSensitive: false);
+final _soundRe = RegExp(r'\.(m4b|mp3|m4a|aac|flac|ogg|opus)$', caseSensitive: false);
+
+/// The books in a pack, by the names of its files: one per ebook, one per .m4b or folder of audio.
+List<String> booksInside(List<String> files) {
+  String base(String f) => f.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), '');
+  final text = {for (final f in files) if (_bookRe.hasMatch(f)) base(f)};
+  if (text.isNotEmpty) {
+    // The same book as EPUB and MOBI has the same name; "… (retail)" and "… v5" don't matter for counting.
+    final by = <String, String>{};
+    for (final t in text) {
+      by.putIfAbsent((_tokens(t).where((w) => !_noise.contains(w)).toList()..sort()).join(' '), () => t);
+    }
+    return by.values.toList();
+  }
+  final sound = files.where(_soundRe.hasMatch).toList();
+  final whole = sound.where((f) => f.toLowerCase().endsWith('.m4b')).map(base).toSet();
+  if (whole.length > 1) return whole.toList();
+  return {
+    for (final f in sound)
+      if (f.split('/') case final p when p.length > 1)
+        RegExp(r'^(cd|disc|disk|part)\s*\d+$', caseSensitive: false).hasMatch(p[p.length - 2]) && p.length > 2 ? p[p.length - 3] : p[p.length - 2],
+  }.toList();
+}
+
+/// The name in a pack that is this book, or null.
+String? insidePack(String title, String author, List<String> names, {String series = ''}) =>
+    names.where((n) => fitOf(title, author, n, series: series) == CopyFit.exact).firstOrNull;
+
 final _partRe = RegExp(r'\b(?:part|pt)s?[\s._]*(\d{1,2})(?:[\s._]*(-|&|of)[\s._]*\d{1,2})?\b', caseSensitive: false);
 
 /// 'Part 1' when the name says it's one part of a longer recording; '' for whole books and for "Part 1-2".

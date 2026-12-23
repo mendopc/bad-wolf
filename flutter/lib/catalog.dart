@@ -128,6 +128,37 @@ void addTo(List<CatBook> list, CatBook n) {
   list.add(n);
 }
 
+/// Series the catalogs don't name, read from the titles: when a book's whole title starts two or more others by the same
+/// author ("The Last Kids on Earth", "The Last Kids on Earth and the Zombie Parade"), they belong together.
+/// Only the name is taken from this, never a number. Also drops page counts that can't be right (a boxed set's).
+void nameFamilies(List<CatBook> all) {
+  final real = all.where((b) => b.author.isNotEmpty && b.kind.isEmpty && !isBoxSet(b.title) && !isAboutBook(b.title)).toList();
+  for (final b in real) {
+    final start = _tokens(editionless(b.title));
+    if (start.length < 3) continue; // "Dune" starts too many unrelated titles
+    final kin = [
+      for (final x in real)
+        if (!identical(x, b) && sameWriter(mainAuthor(x.author), mainAuthor(b.author)))
+          if (_tokens(x.title) case final t when t.length > start.length && listEquals(t.sublist(0, start.length), start)) x,
+    ];
+    if (kin.length < 2) continue;
+    final known = [b, ...kin].map((x) => x.series).where((s) => s.isNotEmpty).firstOrNull;
+    for (final x in [b, ...kin]) {
+      if (x.series.isEmpty) x.series = known ?? editionless(b.title);
+    }
+  }
+  final groups = <String, List<CatBook>>{};
+  for (final b in real) {
+    if (b.series.isNotEmpty && b.pages > 0) groups.putIfAbsent(_tokens(b.series).join(' '), () => []).add(b);
+  }
+  for (final g in groups.values.where((g) => g.length >= 4)) {
+    for (final b in g.toList()) {
+      final rest = [for (final x in g) if (!identical(x, b) && x.pages > 0) x.pages]..sort();
+      if (rest.length >= 3 && b.pages > rest[rest.length ~/ 2] * 2.5) b.pages = 0;
+    }
+  }
+}
+
 /// How well a book fits what was typed: 0 (not at all) to 1.
 double fit(CatBook b, String q) {
   final want = _tokens(q).where((w) => !_stop.contains(w)).toSet();
@@ -256,6 +287,7 @@ class CatalogSearch extends ChangeNotifier {
 
   void _changed() {
     if (_gone) return;
+    nameFamilies(_all);
     books = orderBooks(_all, q, info: _info, infoFor: _infoFor);
     notifyListeners();
   }
@@ -447,7 +479,7 @@ CopyFit fitOf(String title, String author, String release, {bool pack = false}) 
   bool near(Set<String> s, String x) => s.contains(x) || s.contains('${x}s') || (x.endsWith('s') && s.contains(x.substring(0, x.length - 1)));
   if (!want.every((x) => near(got.toSet(), x))) return CopyFit.other;
   final a = w(author);
-  final names = {...a, a.where((x) => x.length == 1).join()}..remove('');
+  final names = {...a, a.where((x) => x.length == 1).join(), for (final x in a) x[0]}..remove(''); // "M. Brallier" too
   final own = w(title).toSet();
   bool extra(String x) => !near(own, x) && !near(names, x) && !_noise.contains(x) && !RegExp(r'^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit|mb|gb)?$').hasMatch(x);
   if (!got.any(extra)) return CopyFit.exact;

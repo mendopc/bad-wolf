@@ -1037,6 +1037,7 @@ class OL {
 
   /// How many pages the printed book has, from Open Library (0 when unknown).
   static Future<int> printedPages(String title, String author) async {
+    author = mainAuthor(author);
     final params = {'title': title, 'fields': 'number_of_pages_median', 'limit': '5'};
     if (author.isNotEmpty) params['author'] = author;
     final j = jsonDecode(await Net.text(Uri.https('openlibrary.org', '/search.json', params).toString())) as Map<String, dynamic>;
@@ -1049,6 +1050,7 @@ class OL {
 
   /// The Open Library work for a title and author ("" when not found).
   static Future<String> findWork(String title, String author) async {
+    author = mainAuthor(author);
     final params = {'title': title, 'fields': 'key', 'limit': '1'};
     if (author.isNotEmpty) params['author'] = author;
     final j = jsonDecode(await Net.text(Uri.https('openlibrary.org', '/search.json', params).toString())) as Map<String, dynamic>;
@@ -1233,6 +1235,14 @@ class SeriesHint {
   }
 }
 
+/// The main author of a book credited to several people ("Max Brallier & Douglas Holgate" -> "Max Brallier"): catalogs
+/// and file names often list only them. "Herbert, Frank" is one person and stays as it is.
+String mainAuthor(String author) {
+  final a = author.split(RegExp(r'\s*[&;]\s*|\s+(?:and|with)\s+', caseSensitive: false)).first.trim();
+  final parts = a.split(RegExp(r'\s*,\s*'));
+  return parts.length > 1 && parts.first.contains(' ') ? parts.first : a;
+}
+
 class SeriesBook {
   final Ebook book;
   final int year;
@@ -1287,6 +1297,7 @@ class Series {
 
   /// Wikidata: the series and its books with their numbers ("Silo": Wool, Shift...). Null if it doesn't know.
   static Future<(String, List<(String, double?, int, String)>)?> _wikidata(String title, String author) async {
+    author = mainAuthor(author);
     final t = _short(title).replaceAll('"', '\\"');
     final ln = Meta.words(author).where((w) => w.length > 2).toList();
     if (t.isEmpty || ln.isEmpty) return null;
@@ -1340,6 +1351,7 @@ class Series {
   }
 
   static Future<String> _olName(String title, String author) async {
+    author = mainAuthor(author);
     final u = Uri.https('openlibrary.org', '/search.json', {'title': _short(title), if (author.isNotEmpty) 'author': author, 'limit': '5', 'fields': _fields});
     final j = jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 12))) as Map<String, dynamic>;
     for (final d in ((j['docs'] ?? []) as List).cast<Map<String, dynamic>>()) {
@@ -1382,6 +1394,7 @@ class Series {
 
   /// Looks for the book's series in listing titles on Open Library and Apple Books, only where the title is clearly this book.
   static Future<SeriesHint?> _hintOnline(String title, String author) async {
+    author = mainAuthor(author);
     final mine = Meta.words(_short(title));
     if (mine.isEmpty) return null;
     final aw = Meta.words(author);
@@ -1419,11 +1432,11 @@ class Series {
   static void _migrate() {
     if (_migrated) return;
     _migrated = true;
-    if (Store.p.getBool('series_fix3') == true) return;
+    if (Store.p.getBool('series_fix4') == true) return;
     for (final k in Store.p.getKeys().toList()) {
       if (k.startsWith('sernone_') || (k.startsWith('series_') && Store.p.getString(k) == '')) Store.p.remove(k);
     }
-    Store.p.setBool('series_fix3', true);
+    Store.p.setBool('series_fix4', true);
   }
 
   /// Background lookups go one at a time with a pause, so they don't flood Open Library and Wikidata.
@@ -1531,7 +1544,7 @@ class Series {
     }
 
     // The author's books on Open Library: covers and pages to open, and Open Library's own series names.
-    final u = Uri.https('openlibrary.org', '/search.json', {'author': author, 'limit': '100', 'fields': _fields});
+    final u = Uri.https('openlibrary.org', '/search.json', {'author': mainAuthor(author), 'limit': '100', 'fields': _fields});
     final docs = ((jsonDecode(await Net.text(u.toString()).timeout(const Duration(seconds: 15)))['docs'] ?? []) as List)
         .cast<Map<String, dynamic>>();
     Ebook? toBook(Map<String, dynamic> d, String t) {

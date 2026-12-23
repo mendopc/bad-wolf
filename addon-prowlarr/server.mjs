@@ -512,6 +512,14 @@ function lastName(author) {
   return parts[parts.length - 1];
 }
 
+// The main author of a book credited to several people: release names rarely carry the others.
+// "Max Brallier & Douglas Holgate" -> "Max Brallier". "Herbert, Frank" is one person and stays as it is.
+function mainAuthor(author) {
+  const a = (author ?? '').split(/\s*[&;]\s*|\s+(?:and|with)\s+/i)[0].trim();
+  const parts = a.split(/\s*,\s*/);
+  return parts.length > 1 && /\s/.test(parts[0]) ? parts[0] : a;
+}
+
 function titleMatches(title, releaseName) {
   const t = words(shortTitle(title));
   if (!t.length) return false;
@@ -541,7 +549,8 @@ function sameBook(title, author, releaseName) {
   const titleWords = new Set(words(title)); // subtitle words are fine too ("... A Novel")
   const a = words(author);
   const initials = a.filter((w) => w.length === 1).join('');
-  const authorWords = new Set([...a, initials].filter(Boolean));
+  // First letters too: "M. Brallier" for Max Brallier.
+  const authorWords = new Set([...a, initials, ...a.map((w) => w[0])].filter(Boolean));
   const isExtra = (w) => !near(titleWords, w) && !near(authorWords, w) && !BOOK_NOISE.has(w) && !PACK_WORDS.has(w) &&
     !/^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit)?$/.test(w);
   if (!got.some(isExtra)) return true;
@@ -904,19 +913,25 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
       ]);
     })();
   };
-  const olSeries = seriesOf(short, author).then((s) => startPacks(s)).catch(quiet);
+  const olSeries = seriesOf(short, mainAuthor(author)).then((s) => startPacks(s)).catch(quiet);
 
   await searchAll(q, type, deadline, onBatch, false, mainOpts).catch(quiet);
   // Nothing matched: ask again in any category (some indexers file books under "Other"), then the title alone.
   if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true, extraOpts).catch(quiet);
   if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch, false, extraOpts).catch(quiet);
+  // A long title with one word written differently ("The Last Kids on Earth .. the Zombie Parade") finds nothing:
+  // ask for its last two words, which is usually the part that names this book.
+  const tail = words(short).slice(-2);
+  if (!count && ln && words(short).length >= 4 && alive()) {
+    await searchAll(tail.join(' ') + ' ' + ln, type, Date.now() + SEARCH_TIMEOUT_MS, onBatch, false, extraOpts).catch(quiet);
+  }
   await olSeries;
   if (packRun) await packRun;
   // Still nothing: indexers often only match a series name ("Dungeon Crawler Carl"), not the book's own title.
   // Search the author's name alone and keep only releases that are this book (sameBook), whatever series they sit in.
   if ((!count || type === 'audiobook') && author && alive()) {
-    console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, (count ? 'also trying' : 'nothing yet, trying') + ' the author alone:', JSON.stringify(author));
-    await searchAll(author, type, Date.now() + SEARCH_TIMEOUT_MS, onBatch, false, extraOpts).catch(quiet);
+    console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, (count ? 'also trying' : 'nothing yet, trying') + ' the author alone:', JSON.stringify(mainAuthor(author)));
+    await searchAll(mainAuthor(author), type, Date.now() + SEARCH_TIMEOUT_MS, onBatch, false, extraOpts).catch(quiet);
   }
   // Slow indexers: their copies are written the moment they answer; keep the line open until they're done.
   for (let n = -1; n !== late.length + writes.length;) {
@@ -1043,7 +1058,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.9.0',
+  version: '1.9.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

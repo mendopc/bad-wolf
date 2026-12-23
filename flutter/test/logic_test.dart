@@ -104,6 +104,29 @@ void main() {
     expect((m.length, m.first.e.cover), (1, 'n'));
   });
 
+  test('books credited to two people', () {
+    expect(mainAuthor('Max Brallier & Douglas Holgate'), 'Max Brallier');
+    expect(mainAuthor('Max Brallier, Douglas Holgate'), 'Max Brallier');
+    expect(mainAuthor('Herbert, Frank'), 'Herbert, Frank');
+    expect(mainAuthor('Andy Weir'), 'Andy Weir');
+    const w = 'Max Brallier & Douglas Holgate';
+    const z = 'The Last Kids on Earth and the Zombie Parade';
+    expect(fitOf(z, w, 'The Last Kids on Earth .. the Zombie Parade by Max Brallier EPUB'), CopyFit.exact);
+    expect(fitOf('The Last Kids on Earth and the Skeleton Road', w, 'The Last Kids on Earth and the Skeleton Road by M. Brallier EPUB'), CopyFit.exact);
+    expect(fitOf('The Last Kids on Earth', w, 'The Last Kids on Earth .. the Zombie Parade by Max Brallier EPUB'), CopyFit.other);
+    final l = [
+      book('The Last Kids on Earth', w, year: 2015, pages: 816),
+      book(z, w, year: 2016, pages: 300),
+      book('The Last Kids on Earth and the Nightmare King', 'Max Brallier', year: 2017, pages: 272),
+      book('The Last Kids on Earth and the Cosmic Beyond', w, year: 2018, pages: 288),
+      book('Something Else Entirely', w),
+    ];
+    nameFamilies(l);
+    expect([for (final b in l) b.series], [for (var i = 0; i < 4; i++) 'The Last Kids on Earth', '']);
+    expect([for (final b in l) b.pages], [0, 300, 272, 288, 0]);
+    expect(l.every((b) => b.number == null), isTrue);
+  });
+
   test('authors: whoever wrote the top book, then name matches', () {
     final l = [book('Dune', 'Frank Herbert'), book('Dune Messiah', 'Frank Herbert'), book('Dune: House Atreides', 'Brian Herbert'), book('Dune: House Harkonnen', 'Brian Herbert'), book('Dune Buggies', 'Bob Smith')];
     expect([for (final a in orderAuthors('dune', l, [CatAuthor('Kyra Dune', works: 39)])) a.name], ['Frank Herbert', 'Brian Herbert', 'Kyra Dune']);

@@ -114,7 +114,7 @@ async function prowlarrSearch(query, type, indexerId, deadline, withCategories =
   const out = (Array.isArray(list) ? list : [])
     .filter((x) => ['torrent', 'usenet'].includes(x.protocol ?? 'torrent'))
     .filter((x) => x.magnetUrl || x.infoHash || x.downloadUrl)
-    .map((x) => ({ ...x, source: 'Prowlarr', viaProwlarr: true, usenet: x.protocol === 'usenet' }));
+    .map((x) => ({ ...x, source: 'Prowlarr', viaProwlarr: true, usenet: x.protocol === 'usenet', loose: !withCategories }));
   out.raw = Array.isArray(list) ? list.length : 0; // how full the page was, before filtering
   return out;
 }
@@ -181,6 +181,7 @@ function torznabItem(block, feed) {
     size: num(attr.size) ?? num(xmlTag(block, 'size')) ?? num(enc.length),
     indexer: indexer && indexer !== feed.name ? indexer : '',
     source: feed.name,
+    language: attr.language || xmlTag(block, 'language'),
   };
 }
 
@@ -211,7 +212,12 @@ async function feedsOf(feed) {
   }
 }
 
+// These file books under "Other", so asking them for book categories finds nothing. They're asked for everything, and
+// what comes back has to say (or its size has to show) that it's an ebook or an audiobook: see rightKind().
+const ANY_CATEGORY = new RegExp(env('ANY_CATEGORY', 'torrentscsv|torrents-csv|limetorrents'), 'i');
+
 async function torznabSearch(feed, query, type, deadline, withCategories = true) {
+  if (ANY_CATEGORY.test(feed.part || feed.name)) withCategories = false;
   const u = new URL(feed.url);
   u.searchParams.set('t', 'search');
   u.searchParams.set('q', query);
@@ -233,7 +239,8 @@ async function torznabSearch(feed, query, type, deadline, withCategories = true)
   if (!/<rss\b|<channel\b/i.test(xml)) throw new Error(feed.name + " didn't answer with a Torznab feed");
   return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)]
     .map((m) => torznabItem(m[1], feed))
-    .filter((x) => x && x.title && (x.magnetUrl || x.infoHash || x.downloadUrl));
+    .filter((x) => x && x.title && (x.magnetUrl || x.infoHash || x.downloadUrl))
+    .map((x) => (withCategories ? x : { ...x, loose: true }));
 }
 
 // ---------- every backend at once ----------
@@ -247,6 +254,7 @@ const backends = () => [...(PROWLARR_API_KEY ? ['Prowlarr'] : []), ...FEEDS.map(
 // anyCategory: ask without the book categories too, for indexers that file books under "Other" (LimeTorrents does).
 // opts.late (an array, streaming only): return at the deadline, but let slow indexers finish; what's still running is
 // pushed there so the caller can wait for it. opts.lateBy: when those have to be done. opts.skip(name): leave one out.
+// opts.got(name, releases): everything an indexer sent, also what another one sent first.
 // opts.note(name, state): told as each indexer is 'waiting', 'answered', 'failed' or 'slow' (never answered).
 async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS, onBatch = null, anyCategory = false, opts = {}) {
   const hard = opts.late ? Math.max(deadline, Math.min(Date.now() + LATE_TIMEOUT_MS, opts.lateBy ?? Infinity)) : deadline;
@@ -299,6 +307,7 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
         console.error(new Date().toISOString(), 'batch', e.message);
       }
     }
+    opts.got?.(j.name, rels ?? []);
     note(j.name, 'answered');
     const took = Date.now() - began;
     if (took > SEARCH_TIMEOUT_MS) {
@@ -602,6 +611,19 @@ const BOOK_NOISE = new Set(['epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 
 const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
   'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'audiobook', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
 
+// Is a release from an indexer that doesn't sort its books the right kind? Its name decides; without a clue the author
+// has to be named and the size has to fit, because films and albums share titles with books.
+function rightKind(rel, type, author) {
+  const n = String(rel.title ?? '').replace(/[_.]+/g, ' ');
+  if (/\b(2160p|1080p|720p|480p|x26[45]|h ?26[45]|hevc|blu-?ray|bdrip|brrip|dvdrip|web-?dl|webrip|hdtv|s\d{2}(e\d{2})?|soundtrack|ost)\b/i.test(n)) return false;
+  const audio = /\b(m4b|mp3|m4a|aac|flac|ogg|opus|audio ?books?|unabridged|narrated|read by|graphic ?audio|dramati[sz](ed|ation))\b/i.test(n);
+  const text = /\b(epub|pdf|mobi|azw3?|kfx|cbz|cbr|djvu|e-?books?)\b/i.test(n);
+  if (audio !== text) return type === 'audiobook' ? audio : text;
+  const ln = words(lastName(author)), got = new Set(words(n));
+  if (!ln.length || !ln.every((w) => got.has(w)) || !rel.size) return false;
+  return type === 'audiobook' ? rel.size > 60e6 && rel.size < 6e9 : rel.size < 60e6;
+}
+
 function format(name) {
   const n = name.toLowerCase();
   if (/\bepub\b/.test(n)) return 'EPUB';
@@ -812,6 +834,9 @@ async function toSource(rel, type, base) {
     format: f,
     formats: inside.length ? inside : undefined,
     pack: rel.packOf ? true : undefined,
+    // What's inside, so the app can tell whether a pack holds the book you picked.
+    files: (got.files ?? []).length > 1 ? got.files.slice(0, 300) : undefined,
+    language: typeof rel.language === 'string' && rel.language.trim() ? rel.language.trim().slice(0, 40) : undefined,
     title: decodeEntities(rel.title ?? ''),
     indexer: rel.indexer || (rel.usenet ? 'Usenet' : rel.source || 'Prowlarr'),
     score: Math.round(speedScore(rel, f, type)),
@@ -851,7 +876,8 @@ async function sourcesFor(type, id, title, author, base) {
 // Like sourcesFor, but hands each indexer's copies to write() as soon as that indexer answers,
 // instead of waiting for the slowest one. Used when the app asks with ?stream=1.
 // writeStatus gets { answered, waiting, failed, slow } (indexer names) as that changes; alive() is false once the app hung up.
-async function streamSources(type, id, title, author, base, write, writeStatus = () => {}, alive = () => true) {
+// only: indexer names to ask, when the app is trying the ones that failed once more.
+async function streamSources(type, id, title, author, base, write, writeStatus = () => {}, alive = () => true, only = null) {
   if (id.startsWith('r_') || !title) {
     const s = await sourcesFor(type, id, title, author, base);
     if (s.length) write(s);
@@ -863,11 +889,34 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
   const late = []; // searches still waiting for a slow indexer
   const states = new Map();
   let statusTimer = null;
+  let series = '';
+  const kindOk = (r) => !r.loose || rightKind(r, type, author);
+  const isBook = (r) => kindOk(r) && sameBook(title, author, r.title, series);
+  const isPack = (r) => kindOk(r) && series !== '' && samePack(series, author, r.title);
+  // How many copies of this book each indexer had, whoever sent them first. Counted again only when something changed.
+  const sentBy = new Map(); // name -> { rels: Map(key -> rel), at, n }
+  const got = (name, rels) => {
+    const x = sentBy.get(name) ?? { rels: new Map(), at: '', n: 0 };
+    for (const r of rels) if (x.rels.size < 600) x.rels.set(keyOf(r), r);
+    sentBy.set(name, x);
+  };
+  const counts = () => {
+    const out = {};
+    for (const [name, x] of sentBy) {
+      const at = x.rels.size + '|' + series;
+      if (x.at !== at) {
+        x.at = at;
+        x.n = [...x.rels.values()].filter((r) => isBook(r) || isPack(r)).length;
+      }
+      out[name] = x.n;
+    }
+    return out;
+  };
   const sendStatus = () => {
     clearTimeout(statusTimer);
     statusTimer = null;
     const by = (x) => [...states].filter(([, v]) => v === x).map(([k]) => k);
-    writeStatus({ answered: by('answered'), waiting: by('waiting'), failed: by('failed'), slow: by('slow') });
+    writeStatus({ answered: by('answered'), waiting: by('waiting'), failed: by('failed'), slow: by('slow'), found: counts() });
   };
   // One indexer is asked several times (title, series, author): an answer to any of them counts as answered.
   const note = (name, state) => {
@@ -877,10 +926,10 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
     statusTimer ??= setTimeout(sendStatus, 250);
   };
   const mainBusy = new Set(); // indexers still working on the main search
-  const opts = { late, lateBy: Date.now() + STREAM_MAX_MS, note, skip: null };
+  const opts = { late, lateBy: Date.now() + STREAM_MAX_MS, note, got, skip: only ? (n) => !only.has(n) : null };
   const mainOpts = { ...opts, note: (n, st) => { st === 'waiting' ? mainBusy.add(n) : mainBusy.delete(n); note(n, st); } };
   // Extra searches leave out an indexer that is known to be slow and still busy: asking it more only slows it down.
-  const extraOpts = { ...opts, skip: (n) => knownSlow.has(n + '|' + type) && mainBusy.has(n) };
+  const extraOpts = { ...opts, skip: (n) => (only !== null && !only.has(n)) || (knownSlow.has(n + '|' + type) && mainBusy.has(n)) };
   let count = 0;
   const sentKeys = new Set(); // across every round, so a copy is never sent twice
   const writes = [];
@@ -894,17 +943,16 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
     }));
   };
   // Each indexer gets its own MAX_SOURCES: a cap shared by all would be used up by whichever indexers answer first.
-  let series = '';
   const refused = []; // turned down before the series was known
   const seriesKnown = (s) => {
     if (series || !s) return;
     series = s;
-    const back = refused.filter((r) => sameBook(title, author, r.title, series));
+    const back = refused.filter(isBook);
     if (back.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'now fit, being in', JSON.stringify(series) + ':', JSON.stringify(back.slice(0, 6).map((r) => String(r.title).slice(0, 90))));
     send(rank(back, type));
   };
   const onBatch = (rels) => {
-    const keep = rels.filter((r) => sameBook(title, author, r.title, series));
+    const keep = rels.filter(isBook);
     if (!series) refused.push(...rels.filter((r) => !keep.includes(r)).slice(0, 300));
     // So a search that finds nothing can be diagnosed from addon.log: how many came back, and what was turned down.
     const dropped = rels.filter((r) => !keep.includes(r)).slice(0, 6).map((r) => String(r.title).slice(0, 90));
@@ -933,8 +981,8 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
       const onPack = (rels) => {
         // The series search also turns up this very book when it is filed under the series name first:
         // those are plain copies of it, not packs.
-        const same = rels.filter((r) => sameBook(title, author, r.title, series));
-        const ok = rels.filter((r) => samePack(series, author, r.title) && !same.includes(r));
+        const same = rels.filter(isBook);
+        const ok = rels.filter((r) => isPack(r) && !same.includes(r));
         for (const r of ok) r.packOf = series;
         if (rels.length) {
           console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
@@ -1098,7 +1146,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.9.3',
+  version: '1.10.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -1150,7 +1198,7 @@ const server = http.createServer(async (req, res) => {
         try {
           await streamSources(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base, write,
             (status) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ sources: [], status }) + '\n'); },
-            () => !res.destroyed);
+            () => !res.destroyed, u.searchParams.get('only') ? new Set(u.searchParams.get('only').split('|')) : null);
         } catch (e) {
           console.error(new Date().toISOString(), u.pathname, e.message);
         }

@@ -7,6 +7,7 @@ import 'package:bad_wolf/library.dart';
 import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/pages.dart';
 import 'package:bad_wolf/player.dart';
+import 'package:bad_wolf/screens.dart';
 import 'package:bad_wolf/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -125,6 +126,21 @@ void main() {
     await shot('listen', const ListeningScreen());
     shellTab.value = 0;
     await shot('home', const Shell());
+    await shot('home2', const Shell(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -640)));
+    await shot('menu', const Shell(), then: () async => t.tap(find.byIcon(Icons.menu).first));
+    shellTab.value = 1;
+    await shot('search', const Shell());
+    for (final (n, w) in <(String, Widget)>[
+      ('reading', const ReadingSettings()), ('audio', const AudioSettings()), ('stats', const StatsScreen()), ('homerows', const HomeRowSettings()), ('addons', const AddonSettings()), //
+      ('torbox', const TorBoxSettings()), ('storage', const StorageSettings()), ('backup', const BackupSettings()), ('about', const AboutPage()), ('addbooks', const AddBooksScreen()),
+      ('downloads', const DownloadsPage()), ('detail', EbookDetail(Store.ebooks().firstWhere((e) => e.id == 2))), ('adetail', AudioDetail(Store.library().firstWhere((b) => b.id == 'addon:y:0'))),
+    ]) {
+      await shot(n, w);
+    }
+    Audio.chapters = [for (var i = 1; i <= 20; i++) Chapter('Chapter $i', 'http://x/$i.mp3')];
+    Audio.current.value = Store.library().firstWhere((b) => b.id == 'addon:y:0');
+    await shot('player', const PlayerScreen());
+    Audio.current.value = null;
     await t.pumpWidget(const SizedBox());
     for (var i = 0; i < 14; i++) {
       await t.pump(const Duration(seconds: 10));

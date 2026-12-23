@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:bad_wolf/catalog.dart';
 import 'package:bad_wolf/data.dart';
+import 'package:bad_wolf/packs.dart';
 import 'package:bad_wolf/pdftoc.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:flutter_test/flutter_test.dart';

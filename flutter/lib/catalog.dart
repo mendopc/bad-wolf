@@ -503,7 +503,7 @@ BookMatch? matchAudio(String name, String author, List<Ebook> hits) {
       }
       if (!want.every((w) => near(have, w))) continue;
       if (have.any((w) => !near(known, w) && !_noise.contains(w) && !RegExp(r'^\d+(kbps|kbs|k|khz|bit|mb|gb)?$').hasMatch(w))) continue;
-      final score = want.length + (by.any(have.contains) ? 1 : 0) - (odd.hasMatch(h.title) && !odd.hasMatch(name) ? 0.5 : 0);
+      final score = want.length.toDouble() + (by.any(have.contains) ? 1 : 0) - (odd.hasMatch(h.title) && !odd.hasMatch(name) ? 0.5 : 0);
       if (score > top) {
         top = score;
         best = BookMatch(title, h.author, h.cover);

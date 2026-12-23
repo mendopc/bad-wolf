@@ -62,7 +62,7 @@ class RankedSource {
 const minSeeders = 3;
 
 double _formatPenalty(AddonSource s) {
-  final f = s.format.isNotEmpty ? s.format : _guessFormat('${s.detail} ${s.name}');
+  final f = s.format.isNotEmpty ? s.format : _guessFormat('${s.detail} ${s.name} ${s.release}');
   if (RegExp(r'\[pack\]|\b\d+\s*(books|epubs|novels)\b', caseSensitive: false).hasMatch('${s.detail} ${s.name}')) return 12.0;
   if (f == 'Kindle') return 10.0; // opens fine (converted to EPUB on the phone), but EPUB and PDF come first
   if ((s.size ?? 0) > 150e6 && f != 'M4B' && f != 'MP3') return 20.0; // packs
@@ -1057,7 +1057,7 @@ Widget _tags(RankedSource r, bool audioPage, {bool pack = false, String language
   final formats = s.formats.isNotEmpty ? s.formats.take(3).toList() : [if (plain.isNotEmpty) plain];
   final (speed, bg, fg, icon) = _speedLabel(r);
   // Kindle files go by several extensions: show the one the name gives.
-  final ext = RegExp(r'\b(azw3|azw|mobi|kfx|prc)\b').firstMatch('${s.detail} ${s.name}'.toLowerCase())?.group(1)?.toUpperCase();
+  final ext = RegExp(r'\b(azw3|azw|mobi|kfx|prc)\b').firstMatch('${s.detail} ${s.name} ${s.release}'.toLowerCase())?.group(1)?.toUpperCase();
   Color color(String f) => switch (f) {
         'EPUB' => const Color(0xFF1F6B45),
         'PDF' => const Color(0xFF8A3B2E),

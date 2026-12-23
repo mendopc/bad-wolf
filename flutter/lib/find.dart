@@ -703,10 +703,9 @@ class _GenrePageState extends State<GenrePage> {
       (await appleFirst(() => AppleBooks.chart(genre: widget.genre), () => OL.subject(widget.subject))).where(englishEdition).toList();
 
   @override
-  Widget build(BuildContext context) => glow(Scaffold(
-        backgroundColor: Colors.transparent,
+  Widget build(BuildContext context) => Scaffold(
         extendBodyBehindAppBar: true,
-        appBar: AppBar(backgroundColor: Colors.transparent, backgroundColor: Colors.transparent),
+        appBar: AppBar(backgroundColor: Colors.transparent),
         body: FutureBuilder<List<Ebook>>(
           future: books,
           builder: (context, s) {
@@ -744,7 +743,7 @@ class _GenrePageState extends State<GenrePage> {
             ]);
           },
         ),
-      ));
+      );
 }
 
 /// A stack of covers fanned out, the way books sit in a hand.

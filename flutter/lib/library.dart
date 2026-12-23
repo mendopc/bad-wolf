@@ -1334,7 +1334,7 @@ class ShelfPage extends StatelessWidget {
           final next = s.next, nw = next?.work;
           return Scaffold(
             extendBodyBehindAppBar: true,
-            appBar: AppBar(backgroundColor: Colors.transparent, actions: [
+            appBar: AppBar(backgroundColor: overPicture, actions: [
               IconButton(tooltip: 'More', icon: const Icon(Icons.more_horiz), onPressed: () => seriesMenu(context, name)),
             ]),
             body: ListView(padding: EdgeInsets.only(bottom: 32 + MediaQuery.paddingOf(context).bottom), children: [

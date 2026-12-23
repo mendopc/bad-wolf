@@ -692,7 +692,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
+        backgroundColor: overPicture,
         leading: IconButton(tooltip: 'Close', icon: const Icon(Icons.keyboard_arrow_down, size: 32), onPressed: () => Navigator.of(context).maybePop()),
         title: const Text('Now playing'),
         actions: [IconButton(tooltip: 'Listening mode', icon: const Icon(Icons.dark_mode_outlined), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ListeningScreen())))],

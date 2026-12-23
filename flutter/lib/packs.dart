@@ -540,13 +540,42 @@ List<Ebook> groupNumbered(List<Ebook> books, {Map<int, String> files = const {},
 /// give it afterwards stays. True when anything changed.
 bool fixNumbered() {
   final done = (Store.p.getStringList('numbered_done') ?? const <String>[]).toSet();
+  final tidied = _tidySeries();
   final all = Store.ebooks();
-  if (all.every((e) => done.contains('${e.id}'))) return false;
+  if (all.every((e) => done.contains('${e.id}'))) return tidied;
   String state() => [for (final e in Store.ebooks()) '${e.title}|${Store.p.getString('ownser_${e.id}')}'].join('\n');
   final before = state();
   groupNumbered(all, skip: (e) => done.contains('${e.id}'));
   Store.p.setStringList('numbered_done', [for (final e in all) '${e.id}']);
-  return state() != before;
+  _tidySeries();
+  return tidied || state() != before;
+}
+
+/// In a series: "Strange Dogs (Expanse)" is "Strange Dogs", and "Corey, James S.A." is written like on the other books.
+bool _tidySeries() {
+  var changed = false;
+  String who(Ebook e) => (Meta.words(e.author).toList()..sort()).join(' ');
+  final by = <String, List<Ebook>>{};
+  for (final e in Store.ebooks()) {
+    final s = Store.ownSeries(e.id)?.$1;
+    if (s != null && who(e).isNotEmpty) (by['${seriesKey(s)}|${who(e)}'] ??= []).add(e);
+  }
+  for (final g in by.entries) {
+    final n = <String, int>{};
+    for (final e in g.value) {
+      if (!e.author.contains(',')) n[e.author] = (n[e.author] ?? 0) + 1;
+    }
+    final author = n.isEmpty ? null : (n.keys.toList()..sort((a, b) => n[b]!.compareTo(n[a]!))).first;
+    for (final e in g.value) {
+      final m = RegExp(r'^(.+?)\s*\(([^()]+)\)$').firstMatch(e.title.trim());
+      final title = m != null && seriesKey(m[2]!) == g.key.split('|').first ? m[1]! : e.title;
+      final a = author != null && e.author.contains(',') ? author : e.author;
+      if (title == e.title && a == e.author) continue;
+      Store.updateEbook(e.copyWith(title: title, author: a));
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /// Two editions of one book, not two books that only start alike ("The Expanse: Drive", "The Expanse: The Churn").
@@ -580,7 +609,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
     status.value = 'Adding ${i + 1} of ${files.length}: ${Meta.clean(_fileBase(f.name))}';
     try {
       final isPart = f.fileId >= _partBase;
-      var b = isPart ? parts[f.fileId - _partBase] : await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, f.fileId)), f.name.split('/').last);
+      var b = isPart ? parts[f.fileId - _partBase] : await _fetch(key, kind, id, f);
       // The same book twice (another format of it) is only added once.
       final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
       if (dupe) {
@@ -598,12 +627,52 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       from[b.id] = _fileBase(f.name);
       if (numberedName(b.title, author: b.author) == null) b = await tidyEbook(b);
       added.add(b);
-    } catch (_) {
-      failed.add(Meta.clean(_fileBase(f.name)));
+    } catch (x) {
+      final name = Meta.clean(_fileBase(f.name)), why = plainWhy(x);
+      Problems.add('Pack', "Couldn't add $name: $x");
+      failed.add('$name\n$why');
     }
   }
-  if (parts.isEmpty) added = groupNumbered(added, files: from);
+  if (parts.isEmpty) {
+    added = groupNumbered(added, files: from);
+    _tidySeries();
+    final now = {for (final e in Store.ebooks()) e.id: e};
+    added = [for (final e in added) now[e.id] ?? e];
+  }
   await _finishPack(context, status, added, failed, hint: hint, hintAuthor: hintAuthor, had: had);
+}
+
+/// One book of a pack. A file that won't download or open gets one more try, then the pack's other formats of that book.
+Future<Ebook> _fetch(String key, String kind, int id, TbFile f) async {
+  Future<Ebook> get(TbFile x) async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, x.fileId)), x.name.split('/').last);
+  try {
+    return await get(f);
+  } catch (first) {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    try {
+      return await get(f);
+    } catch (_) {}
+    final all = await TorBox.files(key).catchError((_) => <TbFile>[]);
+    final rest = all.where((x) => x.kind == kind && x.downloadId == id && x.fileId != f.fileId && _rank(x.name) < 4 && _key(x.name) == _key(f.name)).toList()..sort((a, b) => _rank(a.name).compareTo(_rank(b.name)));
+    for (final x in rest) {
+      try {
+        final b = await get(x);
+        Problems.add('Pack', "${f.name} wouldn't open ($first), so ${x.name} was used");
+        return b;
+      } catch (_) {}
+    }
+    rethrow;
+  }
+}
+
+/// What went wrong with a file, in a few plain words.
+String plainWhy(Object x) {
+  final s = '$x'.replaceFirst('Exception: ', '');
+  if (x is TimeoutException) return 'The download took too long';
+  if (RegExp(r'^HTTP \d+').hasMatch(s)) return 'TorBox answered with an error ($s)';
+  if (RegExp(r'SocketException|ClientException|HandshakeException|Connection').hasMatch('${x.runtimeType} $s')) return 'The connection dropped';
+  final short = s.split('\n').first;
+  return "The file won't open: ${short.length > 90 ? '${short.substring(0, 90)}\u2026' : short}";
 }
 
 /// Series, covers and the summary sheet for books just added from a pack.
@@ -714,7 +783,7 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
                 ListTile(
                   leading: coverWithCheck(Item.e(b), width: 40, height: 58, radius: 6),
                   title: Text(b.title, style: const TextStyle(color: Colors.white)),
-                  subtitle: Text((Series.position(b.title) ?? 0) >= 1000 ? 'Extra  ·  ${b.author}' : b.author, style: const TextStyle(color: C.muted)),
+                  subtitle: Text(Store.ownNumber(b.id) == null && (Series.position(b.title) ?? 0) >= 1000 ? 'Extra  ·  ${b.author}' : [if (Store.ownNumber(b.id) case final n?) '#${n == n.roundToDouble() ? n.round() : n}', b.author].join('  ·  '), style: const TextStyle(color: C.muted)),
                   onTap: () {
                     Navigator.pop(ctx);
                     openReader(context, b);
@@ -725,7 +794,7 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
                     leading: const Icon(Icons.check_circle_outline, color: C.muted),
                     title: Text(n, style: const TextStyle(color: C.muted)),
                     subtitle: const Text('Skipped: already in your library', style: TextStyle(color: C.muted))),
-              for (final n in failed) ListTile(leading: const Icon(Icons.error_outline, color: C.red), title: Text("Couldn't add $n", style: const TextStyle(color: C.red))),
+              for (final n in failed) ListTile(leading: const Icon(Icons.error_outline, color: C.red), title: Text("Couldn't add ${n.split('\n').first}", style: const TextStyle(color: C.red)), subtitle: Text(n.split('\n').skip(1).join(), style: const TextStyle(color: C.muted))),
             ]),
           ),
         ]),

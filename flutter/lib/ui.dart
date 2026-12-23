@@ -417,6 +417,9 @@ class Aurora extends StatelessWidget {
 /// A page with the tabs' soft colours behind its top. The scaffold given has to be see-through.
 Widget glow(Widget scaffold) => ColoredBox(color: C.bg, child: Stack(fit: StackFit.expand, children: [const Align(alignment: Alignment.topCenter, child: Aurora()), scaffold]));
 
+/// For a bar over a picture at the top of a page: see-through there, solid as soon as the page moves under it.
+final overPicture = WidgetStateColor.resolveWith((s) => s.contains(WidgetState.scrolledUnder) ? C.bg : const Color(0x0007090D));
+
 /// A small rounded tile with an icon in it.
 Widget iconTile(IconData icon, Color color, {double size = 34}) => Container(
       width: size,

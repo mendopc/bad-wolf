@@ -10,6 +10,49 @@ import 'package:xml/xml.dart';
 import 'data.dart';
 import 'mobi.dart';
 
+/// "Chapter%201.xhtml" -> "Chapter 1.xhtml". A stray % that isn't a code ("100%.jpg") is left alone.
+String plainPath(String s) {
+  try {
+    return Uri.decodeFull(s);
+  } catch (_) {
+    return s;
+  }
+}
+
+/// Reads a book's own XML, also when it isn't quite right: a bare "&" ("Orbit & Co"), web page codes like &nbsp;, or
+/// something before the first tag.
+XmlDocument looseXml(String s) {
+  try {
+    return XmlDocument.parse(s);
+  } catch (_) {
+    var t = s.replaceAll('\u0000', '');
+    final from = t.indexOf('<');
+    if (from > 0) t = t.substring(from);
+    t = t.replaceAll(RegExp(r'<!DOCTYPE[^>\[]*(\[[\s\S]*?\])?\s*>', caseSensitive: false), '');
+    t = t.replaceAll(RegExp(r'&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)'), '&amp;');
+    t = t.replaceAll(RegExp(r'[\u0001-\u0008\u000b\u000c\u000e-\u001f]'), '');
+    try {
+      return XmlDocument.parse(t);
+    } catch (_) {
+      // Still broken somewhere: keep the parts that matter, one tag at a time.
+      final out = StringBuffer('<package>');
+      for (final m in RegExp(r'<(?:\w+:)?(item|itemref|rootfile|meta)\b[^<>]*?/?>|<(?:\w+:)?(title|creator)\b[^<>]*>([^<]*)</', caseSensitive: false).allMatches(t)) {
+        if (m[2] != null) {
+          out.write('<${m[2]!.toLowerCase()}>${m[3]}</${m[2]!.toLowerCase()}>');
+          continue;
+        }
+        final had = <String>{};
+        out.write('<${m[1]!.toLowerCase()}');
+        for (final a in RegExp(r'''\s([\w-]+)\s*=\s*("[^"<]*"|'[^'<]*')''').allMatches(m[0]!)) {
+          if (had.add(a[1]!)) out.write(' ${a[1]}=${a[2]}');
+        }
+        out.write('/>');
+      }
+      return XmlDocument.parse('$out</package>');
+    }
+  }
+}
+
 // Turns a file the user owns (EPUB, PDF, CBZ, Kindle MOBI/AZW3, TXT or HTML) into a book on the shelf.
 // Everything is stored under imports/bookN inside the app's own folder.
 class Importer {
@@ -137,16 +180,28 @@ class Importer {
         if (FileSystemEntity.typeSync(up.path) == FileSystemEntityType.file) File(up.path).deleteSync(); // a stray file where a folder belongs
         up = up.parent;
       }
-      await out.parent.create(recursive: true);
-      await out.writeAsBytes(f.content as List<int>);
+      try {
+        await out.parent.create(recursive: true);
+        await out.writeAsBytes(f.content as List<int>);
+      } catch (x) {
+        // One damaged picture or font doesn't cost you the book. A damaged chapter is left out, and said so.
+        Problems.add('Import', '${f.name} in $fallbackName is damaged and was left out: $x');
+      }
     }
+    // Files are looked up the way the book writes them, else ignoring capitals: some books get those wrong.
+    final byLower = {for (final n in names) p.normalize(n).toLowerCase(): p.normalize(n)};
+    String at(String r) => File(p.join(dir.path, r)).existsSync() ? r : (byLower[r.toLowerCase()] ?? r);
     String read(String r) => utf8.decode(File(p.join(dir.path, r)).readAsBytesSync(), allowMalformed: true);
 
-    final container = XmlDocument.parse(read('META-INF/container.xml'));
-    final opfPath = container.descendants.whereType<XmlElement>().firstWhere((e) => e.name.local == 'rootfile').getAttribute('full-path');
+    String? opfPath;
+    try {
+      opfPath = looseXml(read(at('META-INF/container.xml'))).descendants.whereType<XmlElement>().where((e) => e.name.local == 'rootfile').firstOrNull?.getAttribute('full-path');
+    } catch (_) {}
+    if (opfPath != null) opfPath = at(p.normalize(plainPath(opfPath)));
+    if (opfPath == null || !File(p.join(dir.path, opfPath)).existsSync()) opfPath = names.where((n) => n.toLowerCase().endsWith('.opf')).map(p.normalize).firstOrNull;
     if (opfPath == null) throw Exception('Broken EPUB (no package file)');
     final opfDir = p.dirname(opfPath) == '.' ? '' : p.dirname(opfPath);
-    final opf = XmlDocument.parse(read(opfPath));
+    final opf = looseXml(read(opfPath));
     final els = opf.descendants.whereType<XmlElement>().toList();
     final manifest = <String, (String, String)>{};
     final spine = <String>[];
@@ -181,10 +236,11 @@ class Importer {
     final scriptRe = RegExp(r'<script[\s\S]*?</script>', caseSensitive: false);
     final attrRe = RegExp(r'(src|xlink:href)="([^"]*)"');
     final sb = StringBuffer("<!DOCTYPE html><html><head><meta charset='utf-8'><title>${_esc(title)}</title></head><body>");
+    var chapters = 0;
     for (final idref in spine) {
       final href = manifest[idref]?.$1;
       if (href == null) continue;
-      final chapterRel = p.normalize(p.join(opfDir, Uri.decodeFull(href.split('#').first)));
+      final chapterRel = at(p.normalize(p.join(opfDir, plainPath(href.split('#').first))));
       if (!File(p.join(dir.path, chapterRel)).existsSync()) continue;
       final html = read(chapterRel);
       final body = (bodyRe.firstMatch(html)?.group(1) ?? html).replaceAll(scriptRe, '');
@@ -192,11 +248,13 @@ class Importer {
       final fixed = body.replaceAllMapped(attrRe, (m) {
         final v = m.group(2)!;
         if (v.isEmpty || v.startsWith('#') || v.contains(':')) return m.group(0)!;
-        final target = p.normalize(p.join(chapterDir, Uri.decodeFull(v)));
+        final target = p.normalize(p.join(chapterDir, plainPath(v)));
         return '${m.group(1)}="${target.split('/').map(Uri.encodeComponent).join('/')}"';
       });
       sb.write("<section class='bw-chapter'>$fixed</section>");
+      chapters++;
     }
+    if (chapters == 0) throw Exception('none of its chapters could be read');
     sb.write('</body></html>');
     await File('${dir.path}/book.html').writeAsString(sb.toString());
 
@@ -205,7 +263,7 @@ class Importer {
       if (v.$2.contains('cover-image')) coverHref = v.$1;
     }
     coverHref ??= coverId != null ? manifest[coverId]?.$1 : null;
-    final cover = coverHref != null ? 'file:$rel/${p.normalize(p.join(opfDir, Uri.decodeFull(coverHref)))}' : '';
+    final cover = coverHref != null ? 'file:$rel/${p.normalize(p.join(opfDir, plainPath(coverHref)))}' : '';
     if (calSeries.isNotEmpty) Store.setOwnSeries(id, calSeries, null, exact: calIndex);
     return Ebook(id, title.isEmpty ? (fallbackName.isEmpty ? 'Untitled' : fallbackName) : title, author, cover, 'local:$rel/book.html');
   }

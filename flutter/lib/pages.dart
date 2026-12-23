@@ -98,7 +98,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.7.1';
+const appVersion = '0.7.2';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -1328,7 +1328,7 @@ class _EbookDetailState extends State<EbookDetail> {
     final freeAudioOpts = _audioOptions(_freeAudio ?? const [], _mineAudio ?? const []);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(backgroundColor: Colors.transparent, actions: [
+      appBar: AppBar(backgroundColor: overPicture, actions: [
         IconButton(tooltip: 'More', icon: const Icon(Icons.more_horiz), onPressed: () => bookMenu(context, Item.e(e))),
       ]),
       body: ListView(padding: const EdgeInsets.only(bottom: 40), children: [
@@ -1517,7 +1517,7 @@ class _AudioDetailState extends State<AudioDetail> {
     final pr = Store.audioProgress(b.id);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(backgroundColor: Colors.transparent, actions: [
+      appBar: AppBar(backgroundColor: overPicture, actions: [
         IconButton(tooltip: 'More', icon: const Icon(Icons.more_horiz), onPressed: () => bookMenu(context, Item.a(b))),
       ]),
       body: FutureBuilder<List<Chapter>>(

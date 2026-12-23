@@ -1,3 +1,6 @@
+import 'package:bad_wolf/importer.dart';
+import 'package:archive/archive.dart';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bad_wolf/catalog.dart';
@@ -362,5 +365,47 @@ void main() {
     expect(sameEdition(e('The Expanse: Drive'), e('The Expanse: The Churn')), isFalse);
     expect(sameEdition(e('Expanse 1'), e('Expanse 2')), isFalse);
     expect(sameEdition(e('Leviathan Wakes'), e('Leviathan Wakes: Book One of The Expanse')), isTrue);
+  });
+
+  test('an EPUB with mistakes in it still opens', () async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    Store.docs = Directory.systemTemp.createTempSync('epub').path;
+    Future<Ebook> make(String opf, {String chapter = '<html><body><p>Hello</p><img src="100%.jpg"/></body></html>'}) {
+      final z = Archive();
+      void add(String n, String t) => z.addFile(ArchiveFile(n, utf8.encode(t).length, utf8.encode(t)));
+      add('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>');
+      add('OEBPS/content.opf', opf);
+      add('OEBPS/Ch 1.xhtml', chapter);
+      return Importer.importBytes(ZipEncoder().encode(z)!, 'Expanse 07 - Persepolis Rising.epub');
+    }
+
+    const rest = '<manifest><item id="a" href="ch%201.xhtml"/><item id="b" href="50%off.png"/></manifest><spine><itemref idref="a"/></spine></package>';
+    // A bare % in a link, wrong capitals in a file name.
+    var e = await make('<package><metadata><title>Persepolis Rising</title><creator>James S. A. Corey</creator></metadata>$rest');
+    expect((e.title, e.author), ('Persepolis Rising', 'James S. A. Corey'));
+    expect(File(Store.path(e.url.substring(6))).readAsStringSync(), contains('Hello'));
+    // A bare & and a web page code.
+    e = await make('<package><metadata><title>Persepolis Rising</title><publisher>Orbit & Co&nbsp;</publisher></metadata>$rest');
+    expect(e.title, 'Persepolis Rising');
+    // A tag that is never closed.
+    e = await make('<package><metadata><title>Persepolis Rising</title><description><p>Oops</description></metadata>$rest');
+    expect(e.title, 'Persepolis Rising');
+    // Nothing readable at all is still an error.
+    expect(make('<package><metadata/><manifest/><spine><itemref idref="zz"/></spine></package>'), throwsException);
+  });
+
+  test('titles and authors inside a series are tidied', () async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    for (final (id, t, a) in [(1, 'Strange Dogs (Expanse)', 'James S. A. Corey'), (2, 'Gods of Risk', 'Corey, James S.A.'), (3, 'Drive (short)', 'James S. A. Corey')]) {
+      Store.addEbook(Ebook(id, t, a, '', 'local:$id'));
+      Store.setOwnSeries(id, 'The Expanse', id);
+    }
+    expect(fixNumbered(), isTrue);
+    Ebook at(int id) => Store.ebooks().firstWhere((e) => e.id == id);
+    expect(at(1).title, 'Strange Dogs');
+    expect(at(2).author, 'James S. A. Corey');
+    expect(at(3).title, 'Drive (short)');
   });
 }

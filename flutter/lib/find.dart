@@ -705,7 +705,7 @@ class _GenrePageState extends State<GenrePage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         extendBodyBehindAppBar: true,
-        appBar: AppBar(backgroundColor: Colors.transparent),
+        appBar: AppBar(backgroundColor: overPicture),
         body: FutureBuilder<List<Ebook>>(
           future: books,
           builder: (context, s) {

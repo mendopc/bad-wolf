@@ -76,14 +76,14 @@ jobs:
   # Another kind of Mac, only when the first one failed or GitHub had none free.
   ios-backup:
     needs: ios
-    if: always() && needs.ios.result != 'success' && !cancelled()
+    if: always() && needs.ios.result != 'success'
     uses: ./.github/workflows/ios.yml
     with:
       os: macos-15-intel
 
   release:
     needs: [android, ios, ios-backup]
-    if: always() && needs.android.result == 'success' && !cancelled()
+    if: always() && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:
       # Each build lands in its own folder. (Merging them wrote two BadWolf.ipa files over each other and corrupted it.)

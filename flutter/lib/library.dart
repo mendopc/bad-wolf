@@ -222,7 +222,7 @@ class Shelf {
   }
 
   int get finished => slots.where((s) => s.finished).length;
-  int get last => works.fold(0, (m, w) => math.max(m, w.last));
+  int get last => works.fold<int>(0, (m, w) => math.max(m, w.last));
   String get author => works.map((w) => w.author).where((a) => a.isNotEmpty).firstOrNull ?? '';
 
   /// The book to go on with: the one you're in, else the one after the last you finished.
@@ -309,7 +309,7 @@ int _byShelf(Shelf a, Shelf b) {
   final t = _sortTitle(a.name).compareTo(_sortTitle(b.name));
   final c = switch (_sort) {
     2 => _lastName(a.author).compareTo(_lastName(b.author)),
-    3 => b.works.fold(0, (int m, w) => math.max(m, w.added)).compareTo(a.works.fold(0, (int m, w) => math.max(m, w.added))),
+    3 => b.works.fold<int>(0, (m, w) => math.max(m, w.added)).compareTo(a.works.fold<int>(0, (m, w) => math.max(m, w.added))),
     4 => (b.finished / b.slots.length).compareTo(a.finished / a.slots.length),
     0 => b.last.compareTo(a.last),
     _ => t,

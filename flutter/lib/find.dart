@@ -548,7 +548,7 @@ class SeriesCard extends StatelessWidget {
     final own = {for (final b in books) b.key: ownedWork(b, works)};
     final n = own.values.where((w) => w != null).length;
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       padding: const EdgeInsets.fromLTRB(0, 14, 0, 14),
       decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(24), border: Border.all(color: C.stroke)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -703,9 +703,10 @@ class _GenrePageState extends State<GenrePage> {
       (await appleFirst(() => AppleBooks.chart(genre: widget.genre), () => OL.subject(widget.subject))).where(englishEdition).toList();
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => glow(Scaffold(
+        backgroundColor: Colors.transparent,
         extendBodyBehindAppBar: true,
-        appBar: AppBar(backgroundColor: Colors.transparent),
+        appBar: AppBar(backgroundColor: Colors.transparent, backgroundColor: Colors.transparent),
         body: FutureBuilder<List<Ebook>>(
           future: books,
           builder: (context, s) {
@@ -743,7 +744,7 @@ class _GenrePageState extends State<GenrePage> {
             ]);
           },
         ),
-      );
+      ));
 }
 
 /// A stack of covers fanned out, the way books sit in a hand.
@@ -884,8 +885,9 @@ class _SeriesPageState extends State<SeriesPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(),
+  Widget build(BuildContext context) => glow(Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(backgroundColor: Colors.transparent),
         body: ListView(padding: const EdgeInsets.only(bottom: 32), children: [
           Center(child: coverFan([for (final b in books) b.e.cover], height: 130)),
           const SizedBox(height: 18),
@@ -898,7 +900,7 @@ class _SeriesPageState extends State<SeriesPage> {
             Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 14), child: PillButton('Get several at once', icon: Icons.checklist, onTap: () => _openPacks(context, CatSeries(widget.s.name, widget.s.author, books)))),
           BookRows(books, numbered: ordered, mode: Store.searchIn),
         ]),
-      );
+      ));
 }
 
 // ---------- an author ----------
@@ -916,8 +918,9 @@ class _AuthorPageState extends State<AuthorPage> {
   int show = 20;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(),
+  Widget build(BuildContext context) => glow(Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(backgroundColor: Colors.transparent),
         body: FutureBuilder<List<CatBook>>(
           future: books,
           builder: (context, s) {
@@ -943,7 +946,7 @@ class _AuthorPageState extends State<AuthorPage> {
             ]);
           },
         ),
-      );
+      ));
 }
 
 // ---------- files by title ----------

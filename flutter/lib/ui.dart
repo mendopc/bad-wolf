@@ -406,6 +406,8 @@ class Aurora extends StatelessWidget {
             decoration: BoxDecoration(gradient: RadialGradient(center: Alignment(-0.9, -1.1), radius: 1.25, colors: [Color(0x3334D399), Color(0x0034D399)])),
             child: DecoratedBox(
               decoration: BoxDecoration(gradient: RadialGradient(center: Alignment(1.1, -1.0), radius: 1.15, colors: [Color(0x334F6BFF), Color(0x004F6BFF)])),
+              // Fades into the page, so there's no line where the colour ends.
+              child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x0007090D), C.bg], stops: [0.35, 1]))),
             ),
           ),
         ),

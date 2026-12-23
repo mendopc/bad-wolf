@@ -1018,7 +1018,7 @@ String _note(RankedSource r) => switch (r.speed) {
 /// Audiobook or ebook, plus the file type when it can be told (e.g. M4B, EPUB, Pack).
 /// Every copy gets one: with no clue in its name, its size decides, then what kind of book page this is.
 (bool, String) _kindOf(AddonSource s, bool audioPage) {
-  final text = '${s.detail} ${s.name}';
+  final text = '${s.detail} ${s.name} ${s.release}';
   final f = (s.format.isNotEmpty ? s.format : _guessFormat(text)).toUpperCase();
   final explicit = RegExp(r'\b(pack|box\s*set)\b|\b\d+\s*-\s*\d+\b|\bbooks?\s*\d+\s*(-|to)\s*\d+', caseSensitive: false).hasMatch(text);
   final tiny = !explicit && (s.size ?? 0) > 0 && (s.size ?? 0) < 1200000 && s.kind != 'audio'; // vague words ("collection") on a file too small to hold several books

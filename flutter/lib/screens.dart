@@ -1064,8 +1064,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
     final active = all?.where((x) => !x.finished).toList() ?? const <TbDownload>[];
     final done = all?.where((x) => x.finished).toList() ?? const <TbDownload>[];
     void add() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()));
-    return Scaffold(
-      appBar: AppBar(actions: [IconButton(tooltip: 'Add a link', icon: const Icon(Icons.add_link), onPressed: add)]),
+    return glow(Scaffold(
+        backgroundColor: Colors.transparent,
+      appBar: AppBar(backgroundColor: Colors.transparent, actions: [IconButton(tooltip: 'Add a link', icon: const Icon(Icons.add_link), onPressed: add)]),
       body: RefreshIndicator(
         color: C.accent,
         backgroundColor: C.card,
@@ -1104,7 +1105,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
           ],
         ]),
       ),
-    );
+    ));
   }
 }
 
@@ -1233,8 +1234,9 @@ class BookListPage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(title)),
+  Widget build(BuildContext context) => glow(Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(backgroundColor: Colors.transparent, title: Text(title)),
         body: ValueListenableBuilder<int>(
           valueListenable: appChanged,
           builder: (context, _, __) => FutureBuilder<List<(Item, String)>>(
@@ -1257,5 +1259,5 @@ class BookListPage extends StatelessWidget {
             },
           ),
         ),
-      );
+      ));
 }

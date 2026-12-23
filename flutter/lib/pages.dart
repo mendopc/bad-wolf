@@ -555,7 +555,7 @@ class _StatsScreenState extends State<StatsScreen> {
         },
         child: const Text('Reset stats', style: TextStyle(color: C.red)),
       ),
-    ]);
+    ], icon: Icons.bar_chart, color: C.purple);
   }
 }
 
@@ -999,8 +999,9 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
   @override
   Widget build(BuildContext context) {
     final e = widget.book;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Find the audiobook')),
+    return glow(Scaffold(
+        backgroundColor: Colors.transparent,
+      appBar: AppBar(backgroundColor: Colors.transparent, title: const Text('Find the audiobook')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Row(children: [
           Cover(e.cover, width: 56, height: 80, radius: 8),
@@ -1017,7 +1018,7 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
             style: TextStyle(color: C.muted, fontSize: 13)),
         addonSourcesSection(context, feed, title: e.title, author: e.author, cover: e.cover, audioOnly: true, series: Series.of(e.title, e.author)),
       ]),
-    );
+    ));
   }
 }
 

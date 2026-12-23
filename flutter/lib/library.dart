@@ -331,6 +331,7 @@ Future<void> showLibraryView(BuildContext context) => showModalBottomSheet<void>
 
           Widget head(String t) =>
               Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 9), child: Text(t, style: const TextStyle(color: C.muted, fontSize: 13, fontWeight: FontWeight.w700)));
+          Widget chips(List<Widget> l) => Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: Wrap(spacing: 8, runSpacing: 8, children: l));
           Widget toggle(String t, String sub, bool v, ValueChanged<bool> f) => SwitchListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                 title: Text(t, style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
@@ -357,13 +358,13 @@ Future<void> showLibraryView(BuildContext context) => showModalBottomSheet<void>
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   sheetHead('Library view'),
                   head('Show'),
-                  chipRow(padding: wide, [
+                  chips([
                     for (final (i, n) in const ['Everything', 'Not started', 'In progress', 'Finished'].indexed) pickChip(n, LibView.status == i, () => set(() => LibView.status = i)),
                   ]),
                   const SizedBox(height: 8),
-                  chipRow(padding: wide, [pickChip('Only on this phone', LibView.phone, () => set(() => LibView.phone = !LibView.phone), icon: Icons.phone_iphone)]),
+                  chips([pickChip('Only on this phone', LibView.phone, () => set(() => LibView.phone = !LibView.phone), icon: Icons.phone_iphone)]),
                   head('Sort by'),
-                  chipRow(padding: wide, [
+                  chips([
                     for (final (i, n) in _sorts.indexed) pickChip(n, _sort == i, () => set(() => Store.librarySort = i)),
                   ]),
                   head('Layout'),

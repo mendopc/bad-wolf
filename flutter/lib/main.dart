@@ -96,7 +96,7 @@ class _ShellState extends State<Shell> {
     ('Library', Icons.library_books_outlined, Icons.library_books),
   ];
   // A tab is built the first time it's opened and then kept, so it's exactly where you left it.
-  final _seen = <int>{0};
+  final _seen = <int>{0, shellTab.value};
   int _downloading = 0;
 
   @override

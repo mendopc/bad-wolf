@@ -852,7 +852,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 Widget _grid(BuildContext context, List<Work> l) => SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       sliver: SliverLayoutBuilder(builder: (context, box) {
-        final n = (box.crossAxisExtent / 125).floor().clamp(2, 7).toInt();
+        final n = (box.crossAxisExtent / 112).floor().clamp(2, 7).toInt();
         final w = (box.crossAxisExtent - 12 * (n - 1)) / n;
         return SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(

@@ -377,7 +377,7 @@ class Store {
   static void clearSearches() => p.remove('recent_searches');
 
   /// The order you put Home's rows in, by key. Rows that aren't in it keep their usual place at the end.
-  static List<String> homeOrder() => p.getStringList('home_order') ?? [];
+  static List<String> get homeOrder => p.getStringList('home_order') ?? [];
   static set homeOrder(List<String> v) => p.setStringList('home_order', v);
 
   /// Search in: 0 both, 1 ebooks, 2 audiobooks.

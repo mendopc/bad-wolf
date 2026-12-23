@@ -187,7 +187,7 @@ void main() {
       Store.addEbook(Ebook(i + 1, t, rr, '', 'local:$i'));
       Store.setOwnSeries(i + 1, pj, i + 1);
     }
-    List<(String, bool)> slots() => [for (final x in shelvesOf(shelfWorks(0)).$1.first.slots) (x.label, x.work != null)];
+    List<(String, bool)> slots() => [for (final x in shelvesOf(shelfWorks(0)).$1.firstWhere((s) => s.works.length > 1).slots) (x.label, x.work != null)];
     expect(slots(), [('#1', true), ('#2', true), ('#6', false)]);
     // Added before, under the file's own name and no series; then under some other series name.
     Store.addEbook(const Ebook(3, full, rr, '', 'local:3'));

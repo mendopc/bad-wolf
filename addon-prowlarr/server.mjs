@@ -343,7 +343,7 @@ async function resolve(rel) {
       if (r.ok) {
         const bytes = Buffer.from(await r.arrayBuffer());
         if (bytes.length > 0 && bytes[0] === 0x64 /* 'd', a bencoded .torrent */) {
-          return { kind: 'torrent', bytes, hash: hashFromTorrent(bytes) };
+          return { kind: 'torrent', bytes, hash: hashFromTorrent(bytes), files: filesInTorrent(bytes) };
         }
       }
       break;
@@ -402,6 +402,52 @@ function hashFromTorrent(buf) {
     }
   } catch (_) {}
   return '';
+}
+
+// The names of the files a .torrent holds (they say EPUB or PDF when the release name doesn't).
+function filesInTorrent(buf) {
+  let i = 0, steps = 0;
+  const read = () => {
+    if (++steps > 200000 || !(i < buf.length)) throw new Error('bad torrent');
+    const c = buf[i];
+    if (c === 0x69) { const e = buf.indexOf(0x65, i); const n = Number(buf.subarray(i + 1, e).toString()); i = e + 1; return n; }
+    if (c === 0x6c) { i++; const l = []; while (buf[i] !== 0x65) l.push(read()); i++; return l; }
+    if (c === 0x64) { i++; const d = new Map(); while (buf[i] !== 0x65) { const k = read().toString(); d.set(k, read()); } i++; return d; }
+    const colon = buf.indexOf(0x3a, i), len = Number(buf.subarray(i, colon).toString());
+    if (colon < 0 || !Number.isInteger(len) || len < 0) throw new Error('bad torrent');
+    i = colon + 1 + len;
+    return buf.subarray(colon + 1, i);
+  };
+  try {
+    const info = read().get('info');
+    const files = info.get('files');
+    if (!files) return [info.get('name').toString()];
+    return files.slice(0, 500).map((f) => (f.get('path.utf-8') ?? f.get('path')).map((x) => x.toString()).join('/'));
+  } catch (_) {
+    return [];
+  }
+}
+
+// The file names an NZB lists. Many are packed or scrambled; then nothing useful is in here.
+function filesInNzb(bytes) {
+  const out = new Set();
+  for (const m of bytes.toString('utf8').matchAll(/<file\b[^>]*\bsubject="([^"]*)"/gi)) {
+    const subject = decodeEntities(m[1]);
+    const name = /"([^"]+)"/.exec(subject)?.[1] ?? /([^\s\[\]()]+\.[a-z0-9]{2,5})\b/i.exec(subject)?.[1];
+    if (name) out.add(name);
+    if (out.size >= 300) break;
+  }
+  return [...out];
+}
+
+const KINDS = { epub: 'EPUB', pdf: 'PDF', azw: 'Kindle', azw3: 'Kindle', mobi: 'Kindle', kfx: 'Kindle', prc: 'Kindle', cbz: 'Comic', cbr: 'Comic',
+  m4b: 'M4B', mp3: 'MP3', m4a: 'M4A', aac: 'AAC', flac: 'FLAC', ogg: 'OGG', opus: 'OPUS' };
+
+// Every format among these files, best first.
+function formatsIn(files) {
+  const order = ['EPUB', 'PDF', 'Kindle', 'M4B', 'MP3', 'M4A', 'AAC', 'FLAC', 'OGG', 'OPUS', 'Comic'];
+  const got = new Set(files.map((f) => KINDS[/\.([a-z0-9]+)$/i.exec(f.trim())?.[1]?.toLowerCase()]).filter(Boolean));
+  return order.filter((f) => got.has(f));
 }
 
 // ---------- releases seen recently (so sources/{id} can find a search result) ----------
@@ -714,9 +760,10 @@ async function fetchNzb(k) {
 
 async function toSource(rel, type, base) {
   const k = remember(rel, type);
-  const f = format(rel.title ?? '');
   const got = await resolve(rel);
   if (!got) return null;
+  const inside = formatsIn(got.files ?? []);
+  const f = format(rel.title ?? '') || inside[0] || '';
   const out = {
     name: (rel.source || 'Prowlarr') + (rel.indexer ? ' · ' + rel.indexer : ''),
     kind: got.kind,
@@ -725,6 +772,8 @@ async function toSource(rel, type, base) {
     seeders: rel.seeders ?? null,
     size: rel.size ?? null,
     format: f,
+    formats: inside.length ? inside : undefined,
+    pack: rel.packOf ? true : undefined,
     title: decodeEntities(rel.title ?? ''),
     indexer: rel.indexer || (rel.usenet ? 'Usenet' : rel.source || 'Prowlarr'),
     score: Math.round(speedScore(rel, f, type)),
@@ -733,6 +782,7 @@ async function toSource(rel, type, base) {
   else if (got.kind === 'nzb') {
     out.name = 'Usenet' + (rel.indexer ? ' · ' + rel.indexer : '');
     out.url = base + 'nzb/' + k + '.nzb';
+    out.check = base + 'nzb/' + k + '.json'; // the file names inside, on request (it uses one of the indexer's downloads)
   } else {
     torrents.set(k, { bytes: got.bytes, at: Date.now() });
     while (torrents.size > 200) torrents.delete(torrents.keys().next().value);
@@ -993,7 +1043,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.8.0',
+  version: '1.9.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -1053,6 +1103,14 @@ const server = http.createServer(async (req, res) => {
       }
       const sources = await sourcesFor(type, id, u.searchParams.get('title') ?? '', u.searchParams.get('author') ?? '', base);
       return send(res, 200, { sources });
+    }
+
+    if (a === 'nzb' && b?.endsWith('.json')) {
+      // The same NZB is kept, so getting the book afterwards doesn't use another download.
+      const nzb = await fetchNzb(b.slice(0, -5));
+      if (!nzb) return send(res, 404, { error: 'expired or not found, open the book again' });
+      const files = filesInNzb(nzb);
+      return send(res, 200, { formats: formatsIn(files), files: files.slice(0, 50) });
     }
 
     if (a === 'nzb' && b?.endsWith('.nzb')) {

@@ -14,10 +14,20 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      # Straight from Flutter's own site: restoring GitHub's saved copy once hung for a quarter of an hour.
+      - name: Get Flutter
+        id: fl
+        timeout-minutes: 7
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
+      - name: Get Flutter (second try)
+        if: steps.fl.outcome != 'success'
+        timeout-minutes: 12
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
       - name: Create platform folders
         working-directory: flutter
         run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .

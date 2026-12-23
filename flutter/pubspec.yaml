@@ -28,6 +28,7 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  webview_flutter_platform_interface: any
   flutter_launcher_icons: ^0.14.1
 
 flutter:

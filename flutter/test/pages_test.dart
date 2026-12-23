@@ -11,10 +11,12 @@ import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/screens.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:bad_wolf/ui.dart';
+import 'package:bad_wolf/reader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 // Draws the pages at iPhone sizes. A row that doesn't fit its space, or a page that fails to build, fails the test.
 
@@ -44,6 +46,62 @@ Future<void> prefs({bool full = false}) async {
     Store.setChapterCount('addon:x:$i', 20);
     Store.saveAudioProgress('addon:x:$i', i, 5000);
   }
+}
+
+/// A web page that never loads: enough to draw the reader around it.
+class FakeWeb extends WebViewPlatform {
+  @override
+  PlatformWebViewController createPlatformWebViewController(PlatformWebViewControllerCreationParams p) => _FakeController(p);
+  @override
+  PlatformNavigationDelegate createPlatformNavigationDelegate(PlatformNavigationDelegateCreationParams p) => _FakeNav(p);
+  @override
+  PlatformWebViewWidget createPlatformWebViewWidget(PlatformWebViewWidgetCreationParams p) => _FakeWidget(p);
+}
+
+class _FakeController extends PlatformWebViewController {
+  _FakeController(super.params) : super.implementation();
+  @override
+  dynamic noSuchMethod(Invocation i) => Future<void>.value();
+  @override
+  Future<void> setJavaScriptMode(JavaScriptMode m) async {}
+  @override
+  Future<void> setBackgroundColor(Color c) async {}
+  @override
+  Future<void> addJavaScriptChannel(JavaScriptChannelParams p) async {}
+  @override
+  Future<void> setPlatformNavigationDelegate(PlatformNavigationDelegate h) async {}
+  @override
+  Future<void> loadFile(String f) async {}
+  @override
+  Future<void> loadRequest(LoadRequestParams p) async {}
+  @override
+  Future<void> runJavaScript(String s) async {}
+  @override
+  Future<void> enableZoom(bool e) async {}
+  @override
+  Future<void> setVerticalScrollBarEnabled(bool e) async {}
+  @override
+  Future<void> setHorizontalScrollBarEnabled(bool e) async {}
+}
+
+class _FakeNav extends PlatformNavigationDelegate {
+  _FakeNav(super.params) : super.implementation();
+  @override
+  Future<void> setOnPageFinished(PageEventCallback f) async {}
+  @override
+  Future<void> setOnPageStarted(PageEventCallback f) async {}
+  @override
+  Future<void> setOnNavigationRequest(NavigationRequestCallback f) async {}
+  @override
+  Future<void> setOnWebResourceError(WebResourceErrorCallback f) async {}
+  @override
+  Future<void> setOnProgress(ProgressCallback f) async {}
+}
+
+class _FakeWidget extends PlatformWebViewWidget {
+  _FakeWidget(super.params) : super.implementation();
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
 }
 
 Future<void> phone(WidgetTester t, Widget w, {Size size = const Size(375, 667)}) async {
@@ -287,6 +345,56 @@ void main() {
     await phone(t, const Scaffold(body: MiniPlayer()));
     expect(find.textContaining('An Audiobook With'), findsOneWidget);
     Audio.current.value = null;
+    await done(t);
+  });
+
+  testWidgets('every kind of book opens from Home, with an addon and a TorBox key', (t) async {
+    WebViewPlatform.instance = FakeWeb();
+    await prefs();
+    Store.apiKey = 'test';
+    Store.p.setString('addons', '[{"url":"http://10.0.0.9:7171/x/manifest.json","on":true,"manifest":{"id":"local.x","name":"X","search":true,"sources":true}}]');
+    expect(Addons.enabled().length, 1);
+    const cover = 'https://example.com/c.jpg';
+    AppleBooks.released['apple:5'] = DateTime(2020, 5, 5);
+    final ebooks = [
+      const Ebook(5, 'Dune', 'Frank Herbert', cover, 'apple:5'),
+      const Ebook(6, 'Dune Messiah', 'Frank Herbert', cover, 'ol:/works/OL2W'),
+      const Ebook(7, 'Children of Dune', 'Frank Herbert', cover, 'local:imports/book7/book.html'),
+      const Ebook(8, 'Heretics of Dune', '', 'file:imports/book8/c.png', 'pdf:imports/book8/book.pdf'),
+      const Ebook(9, 'God Emperor of Dune', 'In your TorBox', '', 'tbx:torrents:12:3'),
+      const Ebook(10, 'A Free Book', 'Jane Austen', cover, 'https://www.gutenberg.org/ebooks/1342.html.images'),
+      const Ebook(11, 'An Addon Book', 'Somebody', cover, 'addon:local.x:r_1'),
+    ];
+    final audio = [
+      const Book('tbx:torrents:44', 'An Audiobook', 'In your TorBox'),
+      const Book('tbx:usenet:45:f1', 'Part of a Pack', 'Somebody'),
+      const Book('dune_librivox', 'A Free Audiobook', 'Somebody'),
+    ];
+    for (final e in ebooks) {
+      Store.addEbook(e);
+      Store.setProgress(e.id, 0.3);
+      await phone(t, EbookDetail(e));
+      await scrollAll(t);
+      expect(t.takeException(), isNull, reason: 'page of ${e.url}');
+    }
+    for (final b in audio) {
+      Store.addBook(b);
+      Store.saveAudioProgress(b.id, 1, 5000);
+      await phone(t, AudioDetail(b));
+      await scrollAll(t);
+      expect(t.takeException(), isNull, reason: 'page of ${b.id}');
+    }
+    for (final e in ebooks.where((e) => e.url.startsWith('local:') || e.url.startsWith('http'))) {
+      await phone(t, EpubReader(e));
+      expect(t.takeException(), isNull, reason: 'reader of ${e.url}');
+    }
+    await phone(t, const Shell());
+    expect(t.takeException(), isNull, reason: 'Home');
+    // Tap the big card itself, then its Resume button.
+    await t.tap(find.textContaining('KEEP').first);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 700));
+    expect(t.takeException(), isNull, reason: 'after tapping the card');
     await done(t);
   });
 

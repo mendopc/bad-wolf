@@ -780,7 +780,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(children: [
                 DecoratedBox(
                   decoration: const BoxDecoration(borderRadius: BorderRadius.all(Radius.circular(14)), boxShadow: [BoxShadow(color: Color(0x88000000), blurRadius: 22, offset: Offset(0, 10))]),
-                  child: Cover(i.cover, width: 118, height: 176, radius: 14, audio: b != null),
+                  child: Cover(i.cover, width: 126, height: 190, radius: 14, audio: b != null),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -938,7 +938,7 @@ class _DeckState extends State<_Deck> {
     final n = widget.cards.length;
     return Column(children: [
       SizedBox(
-        height: 212,
+        height: 244,
         child: n == 1
             ? Padding(padding: const EdgeInsets.symmetric(horizontal: 11), child: widget.cards.first)
             : PageView(controller: _page, onPageChanged: (i) => setState(() => at = i), children: widget.cards),

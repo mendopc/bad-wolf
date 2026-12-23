@@ -348,6 +348,12 @@ class Store {
   static set searchIn(int v) => p.setInt('search_in', v);
 
   /// Library as a grid of covers (true) or a list.
+  /// Library: series as rows, and the books of a series you don't have.
+  static bool get librarySeries => p.getBool('lib_series') ?? true;
+  static set librarySeries(bool v) => p.setBool('lib_series', v);
+  static bool get libraryMissing => p.getBool('lib_missing') ?? true;
+  static set libraryMissing(bool v) => p.setBool('lib_missing', v);
+
   static bool get libraryGrid => p.getBool('lib_grid') ?? true;
   static set libraryGrid(bool v) => p.setBool('lib_grid', v);
 
@@ -1281,7 +1287,8 @@ class SeriesBook {
   final Ebook book;
   final int year;
   final bool current;
-  const SeriesBook(this.book, this.year, this.current);
+  final double? number; // its number in the series, when the catalog gives one
+  const SeriesBook(this.book, this.year, this.current, {this.number});
 }
 
 class SeriesInfo {
@@ -1622,7 +1629,7 @@ class Series {
         final e = d != null ? toBook(d, (d['title'] ?? t).toString()) : null;
         if (e == null && !isMine(t)) continue; // nothing to open for it
         final book = e ?? Ebook(OL._id(t), t, author, '', 'ol:');
-        list.add((SeriesBook(book, year, isMine(t)), ord ?? year.toDouble() + 10000, date));
+        list.add((SeriesBook(book, year, isMine(t), number: ord), ord ?? year.toDouble() + 10000, date));
       }
       // Books with no number that share a year with another (Wikidata often has only the year: Shift and Dust
       // are both "2013"): use Apple Books' exact release date to put them in order.

@@ -1,0 +1,52 @@
+name: iPhone build
+
+# Builds the unsigned iPhone app on one kind of Mac. Only used by flutter.yml.
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Create platform folders
+        working-directory: flutter
+        run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
+      - name: App icon
+        working-directory: flutter
+        run: dart run flutter_launcher_icons
+      - name: iPhone settings
+        working-directory: flutter
+        run: |
+          P=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Bad Wolf" $P
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" $P || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" $P
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" $P || true
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" $P || true
+          # Allow plain http so addons running on your own computer work (the Prowlarr addon).
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" $P || true
+          # iOS asks before an app can reach devices on your Wi-Fi (like the addon on your PC).
+          plutil -insert NSLocalNetworkUsageDescription -string "Bad Wolf connects to addons running on your own computer, like the Prowlarr addon." $P || true
+      - name: Build unsigned iPhone app
+        working-directory: flutter
+        run: |
+          flutter build ios --release --no-codesign
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr ../BadWolf.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa-${{ inputs.os }}
+          path: BadWolf.ipa

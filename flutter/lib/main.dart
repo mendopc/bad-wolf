@@ -6,6 +6,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 
 import 'data.dart';
 import 'find.dart';
+import 'library.dart';
 import 'menu.dart';
 import 'pages.dart';
 import 'player.dart';
@@ -151,10 +152,19 @@ class _ShellState extends State<Shell> {
               Expanded(
                   child: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 29, fontWeight: FontWeight.w800, letterSpacing: -0.9))),
               if (tab == 2) ...[
-                IconBox(Icons.add, tip: 'Add books', onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()))),
+                IconBox(Icons.search,
+                    tip: 'Find in your library',
+                    onTap: () {
+                      LibView.searching = !LibView.searching;
+                      LibView.changed();
+                    }),
                 const SizedBox(width: 8),
-              ],
-              IconBox(Icons.download_outlined,
+                ValueListenableBuilder<int>(
+                    valueListenable: libraryView, builder: (context, _, __) => IconBox(Icons.tune, tip: 'View and filters', badge: LibView.filters, onTap: () => showLibraryView(context))),
+                const SizedBox(width: 8),
+                IconBox(Icons.add, tip: 'Add books', onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()))),
+              ] else
+                IconBox(Icons.download_outlined,
                   tip: 'Downloads',
                   badge: _downloading,
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DownloadsPage())).then((_) => _count())),

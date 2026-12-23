@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -80,23 +81,37 @@ bool onDevice(Item i) {
   return _localIndex.contains(_bookKey(e.title, e.author)) || (e.author.isEmpty && _localIndex.contains(_bookKey(e.title, '')));
 }
 
-/// A cover with a small green check in the corner when the book is already on the phone.
+/// A cover with small marks: a green check when you've finished it, and a download mark when it's saved on this phone.
 Widget coverWithCheck(Item i, {double width = 110, double height = 160, double radius = 12}) {
-  final cover = Cover(i.cover, width: width, height: height, radius: radius, audio: i.audio != null);
-  if (!onDevice(i)) return cover;
-  final size = width < 80 ? 18.0 : 24.0;
+  final e = i.ebook, b = i.audio;
+  final cover = Cover(i.cover, width: width, height: height, radius: radius, audio: b != null);
+  final saved = onDevice(i), done = Stats.isFinished(e != null ? 'e${e.id}' : 'a${b!.id}');
+  if (!saved && !done) return cover;
+  final size = width < 80 ? 17.0 : 21.0;
   return Stack(children: [
     cover,
-    Positioned(
-      top: 4,
-      right: 4,
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(color: C.accent, shape: BoxShape.circle, border: Border.all(color: Colors.black, width: 1.5)),
-        child: Icon(Icons.check, size: size * 0.65, color: Colors.black),
+    if (done)
+      Positioned(
+        top: 5,
+        right: 5,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
+          child: Icon(Icons.check, size: size * 0.7, color: Colors.black),
+        ),
       ),
-    ),
+    if (saved)
+      Positioned(
+        bottom: 5,
+        right: 5,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(color: const Color(0xD90A0D12), borderRadius: BorderRadius.circular(7)),
+          child: Icon(Icons.download_done, size: size * 0.68, color: C.text),
+        ),
+      ),
   ]);
 }
 
@@ -106,7 +121,7 @@ void openItem(BuildContext context, Item i) {
 }
 
 /// How far along a book is, 0 to 1, or null when it hasn't been started.
-double? _along(Item i) {
+double? alongOf(Item i) {
   final e = i.ebook;
   if (e != null) {
     final p = Store.progress(e.id);
@@ -117,7 +132,7 @@ double? _along(Item i) {
 }
 
 Widget coverCard(BuildContext context, Item i, {String? note}) {
-  final along = note == null ? null : _along(i);
+  final along = note == null ? null : alongOf(i);
   return Padding(
     padding: const EdgeInsets.symmetric(horizontal: 6),
     child: Pressable(
@@ -138,9 +153,9 @@ Widget coverCard(BuildContext context, Item i, {String? note}) {
   );
 }
 
-/// A cover in the Library grid, as wide as its column.
+/// A cover in a grid, as wide as its column.
 Widget gridCover(BuildContext context, Item i, double w) {
-  final along = _along(i);
+  final along = alongOf(i);
   return Pressable(
     onTap: () => openItem(context, i),
     onLongPress: () => bookMenu(context, i),
@@ -191,7 +206,7 @@ Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? 
 bool isAudiobook(Item i) => i.audio != null || Addons.typeOf(i.ebook!) == 'audiobook';
 
 Widget listEntry(BuildContext context, Item i, String subtitle) {
-  final along = _along(i);
+  final along = alongOf(i);
   return InkWell(
     onTap: () => openItem(context, i),
     onLongPress: () => bookMenu(context, i),
@@ -217,7 +232,7 @@ Widget listEntry(BuildContext context, Item i, String subtitle) {
 
 // ---------- long-press menu ----------
 
-Future<void> bookMenu(BuildContext context, Item i) async {
+Future<void> bookMenu(BuildContext context, Item i, {VoidCallback? onSelect}) async {
   final opts = <(String, IconData, FutureOr<void> Function())>[];
   final e = i.ebook;
   final b = i.audio;
@@ -346,6 +361,7 @@ Future<void> bookMenu(BuildContext context, Item i) async {
       }));
     }
   }
+  if (onSelect != null) opts.insert(math.min(1, opts.length), ('Select', Icons.checklist, onSelect));
   final pick = await showModalBottomSheet<int>(
     context: context,
     isScrollControlled: true,

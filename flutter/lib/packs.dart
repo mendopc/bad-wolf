@@ -402,7 +402,7 @@ Future<void> matchAudioAfterRename(BuildContext context, Book b) async {
 
 /// Adds a book to the shelf without asking anything: uses Open Library's exact title, author and cover only
 /// when it's clearly the same book (same author, matching title).
-Future<Ebook> _tidy(Ebook e) async {
+Future<Ebook> tidyEbook(Ebook e) async {
   final weak = e.cover.isEmpty || e.url.startsWith('pdf:') || e.url.startsWith('cbz:');
   final clean = looksClean(e.title, e.author);
   if (clean && !weak) return e;
@@ -451,7 +451,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
         continue;
       }
       Store.addEbook(b);
-      b = await _tidy(b);
+      b = await tidyEbook(b);
       added.add(b);
     } catch (_) {
       failed.add(Meta.clean(_fileBase(f.name)));
@@ -775,7 +775,7 @@ Future<void> addOmnibus(BuildContext context, String kind, int id, TbFile f) asy
     var b = parts[c.fileId];
     Store.addEbook(b);
     s2.value = 'Finding the cover for ${b.title}…';
-    b = await _tidy(b);
+    b = await tidyEbook(b);
     added.add(b);
   }
   await _finishPack(context, s2, added, <String>[]);

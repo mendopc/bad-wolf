@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:bad_wolf/catalog.dart';
 import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/find.dart';
+import 'package:bad_wolf/library.dart';
 import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/menu.dart';
 import 'package:bad_wolf/pages.dart';
@@ -32,6 +33,9 @@ Future<void> prefs({bool full = false}) async {
   Stats.init();
   shellTab.value = 0;
   libraryKind.value = 0;
+  LibView.picked = null;
+  LibView.searching = false;
+  LibView.clear();
   // Nothing here should depend on the network: rows from the web are off.
   for (final r in homeRows()) {
     if (r.load != null) Store.setRowHidden(r.key, true);
@@ -157,7 +161,7 @@ void main() {
       await t.tap(find.text('Library').last);
       await t.pump(const Duration(milliseconds: 400));
       if (full) {
-        expect(find.text('Saved, not downloaded', skipOffstage: false), findsOneWidget);
+        expect(find.text('Continue', skipOffstage: false), findsOneWidget);
         for (final grid in [false, true]) {
           Store.libraryGrid = grid;
           refreshApp();
@@ -438,16 +442,70 @@ void main() {
     Store.addBook(const Book('tbx:torrents:2', 'Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and', 'In your TorBox'));
     expect(Store.library().first.title, 'A Court of Mist and Fury');
     expect(Store.audioProgress('tbx:torrents:2')!.positionMs, 6000);
-    Store.librarySort = 5;
-    libraryKind.value = 2;
+    // The ebook of the second one too, and what the catalogs list for the series.
+    Store.addEbook(const Ebook(77, 'A Court of Mist and Fury', maas, '', 'local:x.html'));
+    Store.setOwnSeries(77, acotar, 2);
+    Stats.finish('atbx:torrents:1');
+    SeriesLists.save(acotar, const [
+      SeriesBook(Ebook(801, acotar, maas, '', 'ol:/works/1'), 2015, false, number: 1),
+      SeriesBook(Ebook(802, 'A Court of Mist and Fury', maas, '', 'ol:/works/2'), 2016, false, number: 2),
+      SeriesBook(Ebook(803, 'A Court of Wings and Ruin', maas, '', 'ol:/works/3'), 2017, false, number: 3),
+      SeriesBook(Ebook(804, 'A Court of Frost and Starlight', maas, '', 'ol:/works/4'), 2018, false, number: 3.5),
+    ]);
+    final (shelves, rest) = shelvesOf(shelfWorks(0));
+    expect((shelves.length, rest.length), (1, 0)); // one series, whichever way its name is written
+    expect([for (final x in shelves.first.slots) (x.label, x.work?.both, x.finished)], [('#1', false, true), ('#2', true, false), ('#3', null, false), ('#3.5', null, false)]);
+    expect(shelves.first.next?.title, 'A Court of Mist and Fury');
+    expect(shelfWorks(1).length, 1);
+    expect(shelfWorks(2).length, 2);
+
     await phone(t, const Scaffold(body: LibraryScreen()));
-    expect(find.textContaining('·  audiobooks'), findsOneWidget); // one series, whichever way its name is written
-    expect(find.text('A Court of Mist and Fury'), findsOneWidget);
+    expect(find.text('1 of 4 finished  ·  you have 2'), findsOneWidget);
+    expect(find.text('Continue'), findsOneWidget);
+    expect(find.text('Everything else'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('Wings and Ruin, not in your library')), findsOneWidget);
+    // A book you have both ways asks which.
+    await t.tap(find.text('A Court of Mist and Fury').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Read'), findsOneWidget);
+    expect(find.text('Listen'), findsOneWidget);
+    await t.tap(find.text('Select'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('1 picked'), findsOneWidget);
+    await t.tap(find.text('All').last);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('2 picked'), findsOneWidget);
+    await t.tap(find.text('Finished').last);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(LibView.picked, isNull);
+    expect(Stats.isFinished('e77') && Stats.isFinished('atbx:torrents:2'), isTrue);
+
+    await phone(t, const ShelfPage(acotar));
+    expect(find.text('NEXT TO GET'), findsOneWidget);
+    await scrollAll(t);
+    expect(find.textContaining('Not in your library', skipOffstage: false), findsWidgets);
+    await phone(t, const FixPage());
+    expect(find.text('Fix all automatically'), findsOneWidget);
+    await scrollAll(t);
+    // Filters: one plain list of what fits.
+    LibView.status = 1;
+    LibView.changed();
+    await phone(t, const Scaffold(body: LibraryScreen()));
+    expect(find.text('Nothing fits'), findsOneWidget);
+    LibView.clear();
     late BuildContext c;
     await phone(t, Scaffold(body: Builder(builder: (x) {
       c = x;
       return const SizedBox();
     })));
+    showLibraryView(c);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Series in rows'), findsOneWidget);
+    Navigator.of(c).pop();
+    await t.pump(const Duration(milliseconds: 500));
     bookMenu(c, Item.a(Store.library().first));
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));

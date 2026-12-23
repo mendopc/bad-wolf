@@ -3,7 +3,7 @@ name: Build Flutter app (Android + iPhone)
 on:
   push:
     branches: [main]
-    paths: ['flutter/**', '.github/workflows/flutter.yml']
+    paths: ['flutter/**', '.github/workflows/flutter.yml', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 concurrency:
@@ -56,7 +56,12 @@ jobs:
       - name: Build APK
         working-directory: flutter
         run: |
-          flutter build apk --release
+          # The sites that host Android's build tools sometimes refuse for a moment ("Too Many Requests"): wait and try again.
+          for n in 1 2 3; do
+            flutter build apk --release && break
+            [ $n = 3 ] && exit 1
+            sleep $((n * 60))
+          done
           cp build/app/outputs/flutter-apk/app-release.apk ../BadWolf.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -64,55 +69,21 @@ jobs:
           path: BadWolf.apk
 
   ios:
-    # GitHub's Mac machines are scarce at times: ask for two kinds at once and use whichever starts first.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-26-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - name: Create platform folders
-        working-directory: flutter
-        run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
-      - name: App icon
-        working-directory: flutter
-        run: dart run flutter_launcher_icons
-      - name: iPhone settings
-        working-directory: flutter
-        run: |
-          P=ios/Runner/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Bad Wolf" $P
-          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" $P || true
-          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" $P
-          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" $P || true
-          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" $P || true
-          # Allow plain http so addons running on your own computer work (the Prowlarr addon).
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" $P || true
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P || true
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" $P || true
-          # iOS asks before an app can reach devices on your Wi-Fi (like the addon on your PC).
-          plutil -insert NSLocalNetworkUsageDescription -string "Bad Wolf connects to addons running on your own computer, like the Prowlarr addon." $P || true
-      - name: Build unsigned iPhone app
-        working-directory: flutter
-        run: |
-          flutter build ios --release --no-codesign
-          mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qr ../BadWolf.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ipa-${{ matrix.os }}
-          path: BadWolf.ipa
+    uses: ./.github/workflows/ios.yml
+    with:
+      os: macos-26-intel
+
+  # Another kind of Mac, only when the first one failed or GitHub had none free.
+  ios-backup:
+    needs: ios
+    if: always() && needs.ios.result != 'success' && !cancelled()
+    uses: ./.github/workflows/ios.yml
+    with:
+      os: macos-15-intel
 
   release:
-    needs: [android, ios]
-    if: always() && needs.android.result == 'success'
+    needs: [android, ios, ios-backup]
+    if: always() && needs.android.result == 'success' && !cancelled()
     runs-on: ubuntu-latest
     steps:
       # Each build lands in its own folder. (Merging them wrote two BadWolf.ipa files over each other and corrupted it.)
@@ -131,7 +102,16 @@ jobs:
           # No new iPhone build this time (Mac machines busy)? Keep the last one rather than leaving none.
           if [ ! -f BadWolf.ipa ]; then gh release download flutter -p BadWolf.ipa -R ${{ github.repository }} || true; fi
           gh release delete flutter --yes --cleanup-tag -R ${{ github.repository }} || true
+          sleep 5
           gh release create flutter -R ${{ github.repository }} --target ${{ github.sha }} \
             --title "Bad Wolf for Android and iPhone" \
             --notes "BadWolf.apk installs on Android. BadWolf.ipa is unsigned: install it with SideStore, which signs it with your Apple ID." \
             $(ls BadWolf.apk BadWolf.ipa 2>/dev/null)
+          # GitHub sometimes leaves a replaced release as a hidden draft. Make sure anyone can see it, or fail loudly.
+          for n in 1 2 3 4 5 6; do
+            sleep 5
+            if gh api repos/${{ github.repository }}/releases/tags/flutter -q .draft 2>/dev/null | grep -qx false; then echo "The release is public."; exit 0; fi
+            gh release edit flutter --draft=false -R ${{ github.repository }} || true
+          done
+          echo "::error::The release is still hidden. Publish it by hand on the Releases page."
+          exit 1

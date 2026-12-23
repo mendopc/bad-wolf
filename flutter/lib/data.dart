@@ -147,11 +147,17 @@ class Store {
     return (v.substring(0, i), int.tryParse(v.substring(i + 1)));
   }
 
-  static void setOwnSeries(int id, String name, int? number) {
+  /// Its number in full: 2, or 2.5 for a story between two books (which [ownSeries] leaves out).
+  static double? ownNumber(int id) => double.tryParse((p.getString('ownser_$id') ?? '').split('|').last);
+
+  /// [exact] is for numbers like 2.5. One that's already there is kept when no number is given.
+  static void setOwnSeries(int id, String name, int? number, {double? exact}) {
     if (name.trim().isEmpty) {
       p.remove('ownser_$id');
     } else {
-      p.setString('ownser_$id', '${name.trim()}|${number ?? ''}');
+      final had = ownNumber(id);
+      final n = exact ?? number ?? (had != null && had != had.roundToDouble() ? had : null);
+      p.setString('ownser_$id', '${name.trim()}|${n == null ? '' : (n == n.roundToDouble() ? n.round() : n)}');
     }
   }
 

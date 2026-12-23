@@ -323,4 +323,44 @@ void main() {
     expect(linkKind('https://x.org/a.nzb?key=1'), 'nzb');
     expect(linkKind('https://x.org/a.epub'), 'file');
   });
+
+  test('books named after their place in a series: The Expanse', () async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    const by = 'James S. A. Corey';
+    expect(numberedName('Expanse 02.5 - Gods of Risk'), ('Expanse', 2.5, 'Gods of Risk'));
+    expect(numberedName("James S. A. Corey - Expanse 02 - Caliban's War"), ('Expanse', 2.0, "Caliban's War"));
+    expect(numberedName('Nineteen Eighty-Four'), isNull);
+    final l = [
+      const Ebook(1, 'Expanse 0.1 - Drive', by, '', 'local:a'),
+      const Ebook(2, 'Expanse 02 - Caliban\'s War', by, '', 'local:b'),
+      const Ebook(3, 'Expanse 02.5 - Gods of Risk', by, '', 'local:c'),
+      const Ebook(4, 'The Butcher of Anderson Station: An Expanse Short Story', by, '', 'local:d'),
+      const Ebook(5, '1984', 'George Orwell', '', 'local:e'),
+      const Ebook(6, 'Catch 22 - A Novel', 'Joseph Heller', '', 'local:f'),
+      const Ebook(7, 'Expanse 01 - Leviathan Wakes', by, '', 'local:g'),
+    ];
+    l.forEach(Store.addEbook);
+    expect(fixNumbered(), isTrue);
+    expect(fixNumbered(), isFalse);
+    Ebook at(int id) => Store.ebooks().firstWhere((e) => e.id == id);
+    expect(at(3).title, 'Gods of Risk');
+    expect(Store.ownNumber(3), 2.5);
+    expect(at(6).title, 'Catch 22 - A Novel');
+    final (shelves, rest) = shelvesOf(shelfWorks(1));
+    expect(shelves.single.name, 'Expanse');
+    expect([for (final s in shelves.single.slots) '${s.label} ${s.title}'.trim()],
+        ['#0.1 Drive', '#1 Leviathan Wakes', "#2 Caliban's War", '#2.5 Gods of Risk', 'The Butcher of Anderson Station: An Expanse Short Story']);
+    expect(rest.map((w) => w.title), unorderedEquals(['1984', 'Catch 22 - A Novel']));
+    // Changing the name of the series keeps 2.5.
+    Store.setOwnSeries(3, 'The Expanse', Store.ownSeries(3)?.$2);
+    expect(Store.ownNumber(3), 2.5);
+  });
+
+  test('two books that start alike are not the same book', () {
+    Ebook e(String t) => Ebook(t.hashCode, t, 'James S. A. Corey', '', 'local:x');
+    expect(sameEdition(e('The Expanse: Drive'), e('The Expanse: The Churn')), isFalse);
+    expect(sameEdition(e('Expanse 1'), e('Expanse 2')), isFalse);
+    expect(sameEdition(e('Leviathan Wakes'), e('Leviathan Wakes: Book One of The Expanse')), isTrue);
+  });
 }

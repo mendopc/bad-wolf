@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import 'catalog.dart';
@@ -466,6 +467,103 @@ Future<Ebook> tidyEbook(Ebook e) async {
   return u;
 }
 
+/// "Expanse 02.5 - Gods of Risk" -> (Expanse, 2.5, Gods of Risk). Null when a name isn't built like that. One such name
+/// proves little ("Catch 22 - ..."): only [groupNumbered] acts on them, when several books share the same series.
+(String, double, String)? numberedName(String raw, {String author = ''}) {
+  final s = raw.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  final m = RegExp(r'^(.+?)[\s,]+(?:(?:book|bk|vol|volume|no)\.?\s*)?#?(\d{1,2}(?:\.\d{1,2})?)\s*(?:[-\u2013\u2014]\s+|:\s*)(\S.*)$', caseSensitive: false).firstMatch(s);
+  if (m == null) return null;
+  // "James S. A. Corey - Expanse 02 - Caliban's War": the series is what stands right before the number.
+  final series = m[1]!.split(RegExp(r'\s[-\u2013\u2014]\s')).last.replaceAll(RegExp(r'^[\[(]+|[\s,\-]+$'), '').trim();
+  var title = m[3]!.trim();
+  final parts = title.split(RegExp(r'\s[-\u2013\u2014]\s'));
+  final by = Meta.words(author);
+  if (parts.length > 1 && by.isNotEmpty && Meta.words(parts.last).isNotEmpty && by.containsAll(Meta.words(parts.last))) title = parts.sublist(0, parts.length - 1).join(' - ');
+  if (!RegExp(r'[A-Za-z]{2}').hasMatch(series) || Meta.words(series).isEmpty || Meta.words(title).isEmpty) return null;
+  return (series, double.parse(m[2]!), title);
+}
+
+/// Books named after their place in a series ("Expanse 02 - Caliban's War") get their own title, the series and the number,
+/// when at least two by the same author share it. Others by that author that call themselves "An Expanse Novella" join them.
+/// [files] are the names of the files they came from, for books whose own title doesn't say. Gives back the books as they are now.
+List<Ebook> groupNumbered(List<Ebook> books, {Map<int, String> files = const {}, bool Function(Ebook)? skip}) {
+  String by(Ebook e) => (Meta.words(mainAuthor(e.author)).toList()..sort()).join(' ');
+  final found = <int, (String, double, String?)>{};
+  final groups = <String, Set<double>>{}, names = <String, String>{};
+  for (final e in books) {
+    if (e.author.trim().isEmpty) continue;
+    final own = numberedName(e.title, author: e.author), file = own == null ? numberedName(files[e.id] ?? '', author: e.author) : null;
+    final h = own ?? file;
+    if (h == null) continue;
+    found[e.id] = (h.$1, h.$2, own?.$3);
+    final k = '${seriesKey(h.$1)}|${by(e)}';
+    (groups[k] ??= {}).add(h.$2);
+    names.putIfAbsent(k, () => h.$1);
+  }
+  groups.removeWhere((_, n) => n.length < 2);
+  if (groups.isEmpty) return books;
+  // The name the library already uses for it ("The Expanse").
+  for (final k in groups.keys) {
+    final used = Store.ebooks().map((e) => Store.ownSeries(e.id)?.$1 ?? Store.seriesOf(e.title, e.author) ?? '').where((s) => s.isNotEmpty && seriesKey(s) == k.split('|').first).firstOrNull;
+    if (used != null) names[k] = used;
+  }
+  return [
+    for (final e in books)
+      () {
+        if (skip != null && skip(e)) return e;
+        final h = found[e.id];
+        final k = h == null ? '' : '${seriesKey(h.$1)}|${by(e)}';
+        if (h != null && groups.containsKey(k)) {
+          Store.setOwnSeries(e.id, Store.ownSeries(e.id)?.$1 ?? names[k]!, null, exact: h.$2);
+          if (h.$3 == null) return e;
+          final u = e.copyWith(title: h.$3);
+          Store.updateEbook(u);
+          return u;
+        }
+        if (Store.ownSeries(e.id) != null) return e;
+        final cut = e.title.indexOf(RegExp(r'[:(]'));
+        final tail = cut < 0 ? '' : e.title.substring(cut);
+        if (!RegExp(r'\b(novella|novelette|short story|story|prequel)\b', caseSensitive: false).hasMatch(tail)) return e;
+        for (final g in groups.keys) {
+          final p = g.split('|');
+          if (p.last == by(e) && Meta.words(tail).containsAll(Meta.words(p.first))) {
+            Store.setOwnSeries(e.id, names[g]!, null);
+            break;
+          }
+        }
+        return e;
+      }(),
+  ];
+}
+
+/// The same for books that were added before the app understood such names. Each book is looked at once, so a name you
+/// give it afterwards stays. True when anything changed.
+bool fixNumbered() {
+  final done = (Store.p.getStringList('numbered_done') ?? const <String>[]).toSet();
+  final all = Store.ebooks();
+  if (all.every((e) => done.contains('${e.id}'))) return false;
+  String state() => [for (final e in Store.ebooks()) '${e.title}|${Store.p.getString('ownser_${e.id}')}'].join('\n');
+  final before = state();
+  groupNumbered(all, skip: (e) => done.contains('${e.id}'));
+  Store.p.setStringList('numbered_done', [for (final e in all) '${e.id}']);
+  return state() != before;
+}
+
+/// Two editions of one book, not two books that only start alike ("The Expanse: Drive", "The Expanse: The Churn").
+bool sameEdition(Ebook a, Ebook b) {
+  if (!sameAuthor(a.author, b.author)) return false;
+  final x = editionless(a.title), y = editionless(b.title);
+  if (Meta.words(x).isNotEmpty && setEquals(Meta.words(x), Meta.words(y))) {
+    // Numbers of one digit aren't words: "Expanse 1" and "Expanse 2" are different books.
+    String digits(String s) => RegExp(r'\d+').allMatches(s).map((m) => int.parse(m[0]!)).join(',');
+    return digits(x) == digits(y);
+  }
+  final p = Series.posKey(x);
+  if (p.isEmpty || p != Series.posKey(y)) return false;
+  bool sub(String s) => RegExp(r'[:;(]').hasMatch(s);
+  return !(sub(x) && sub(y));
+}
+
 /// Downloads the chosen books from TorBox one by one and adds each as its own book.
 const _partBase = 1 << 30;
 
@@ -474,8 +572,9 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
   final key = Store.apiKey;
   final status = ValueNotifier<String>('Adding 1 of ${files.length}…');
   _showProgress(context, status);
-  final added = <Ebook>[];
-  final failed = <String>[];
+  var added = <Ebook>[];
+  final failed = <String>[], had = <String>[];
+  final from = <int, String>{};
   for (var i = 0; i < files.length; i++) {
     final f = files[i];
     status.value = 'Adding ${i + 1} of ${files.length}: ${Meta.clean(_fileBase(f.name))}';
@@ -484,27 +583,32 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
       var b = isPart ? parts[f.fileId - _partBase] : await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, f.fileId)), f.name.split('/').last);
       // The same book twice (another format of it) is only added once.
       final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
-      if (dupe) continue;
+      if (dupe) {
+        had.add(b.title);
+        continue;
+      }
       // Already in the library (another edition of the same book): keep the one that's there.
-      final dupKey = Series.posKey(editionless(b.title));
-      final have = Store.ebooks().any((x) => x.id != b.id && Series.posKey(editionless(x.title)) == dupKey && sameAuthor(x.author, b.author));
-      if (have) {
+      final have = Store.ebooks().where((x) => x.id != b.id && sameEdition(x, b)).firstOrNull;
+      if (have != null) {
+        had.add(have.title);
         if (!isPart) Store.removeEbook(b); // a part shares its folder with the other parts
         continue;
       }
       Store.addEbook(b);
-      b = await tidyEbook(b);
+      from[b.id] = _fileBase(f.name);
+      if (numberedName(b.title, author: b.author) == null) b = await tidyEbook(b);
       added.add(b);
     } catch (_) {
       failed.add(Meta.clean(_fileBase(f.name)));
     }
   }
-  await _finishPack(context, status, added, failed, hint: hint, hintAuthor: hintAuthor);
+  if (parts.isEmpty) added = groupNumbered(added, files: from);
+  await _finishPack(context, status, added, failed, hint: hint, hintAuthor: hintAuthor, had: had);
 }
 
 /// Series, covers and the summary sheet for books just added from a pack.
 Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, List<Ebook> added, List<String> failed,
-    {String hint = '', String hintAuthor = ''}) async {
+    {String hint = '', String hintAuthor = '', List<String> had = const []}) async {
   // Which series are they in? Ask once per book, and let one answer cover the books it lists.
   status.value = 'Finding the series…';
   String? seriesName;
@@ -517,6 +621,22 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
         hintPos = Series.position(hint);
       }
     } catch (_) {}
+  }
+  // The names said it themselves: use the catalogs' way of writing it when it's the same series.
+  final own = added.map((b) => Store.ownSeries(b.id)?.$1).whereType<String>().toSet();
+  if (seriesName == null && own.length == 1) {
+    seriesName = own.first;
+    for (final b in added.take(3)) {
+      try {
+        final info = await Series.of(b.title, b.author).timeout(const Duration(seconds: 20));
+        if (info == null || seriesKey(info.name) != seriesKey(own.first)) continue;
+        seriesName = info.name;
+        for (final x in added) {
+          if (Store.ownSeries(x.id) != null) Store.setOwnSeries(x.id, info.name, Store.ownSeries(x.id)!.$2);
+        }
+        break;
+      } catch (_) {}
+    }
   }
   for (final b in (seriesName == null ? added : <Ebook>[])) {
     if (Store.seriesOf(b.title, b.author)?.isNotEmpty == true) {
@@ -584,7 +704,7 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                  added.isEmpty ? "Couldn't add any books" : 'Added ${added.length} ${added.length == 1 ? 'book' : 'books'}${seriesName != null && seriesName.isNotEmpty ? ' to $seriesName' : ''}',
+                  added.isEmpty ? (had.isNotEmpty ? 'You already have these' : "Couldn't add any books") : 'Added ${added.length} ${added.length == 1 ? 'book' : 'books'}${seriesName != null && seriesName.isNotEmpty ? ' to $seriesName' : ''}',
                   style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
             ),
           ),
@@ -600,6 +720,11 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
                     openReader(context, b);
                   },
                 ),
+              for (final n in had)
+                ListTile(
+                    leading: const Icon(Icons.check_circle_outline, color: C.muted),
+                    title: Text(n, style: const TextStyle(color: C.muted)),
+                    subtitle: const Text('Skipped: already in your library', style: TextStyle(color: C.muted))),
               for (final n in failed) ListTile(leading: const Icon(Icons.error_outline, color: C.red), title: Text("Couldn't add $n", style: const TextStyle(color: C.red))),
             ]),
           ),

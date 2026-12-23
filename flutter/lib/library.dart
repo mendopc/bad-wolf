@@ -28,7 +28,10 @@ class Work {
   /// null = not looked up yet, '' = not in a series.
   final String? series;
   final int? number;
-  const Work(this.e, this.b, {required this.finished, required this.started, required this.along, required this.last, this.series, this.number});
+
+  /// The number when it's one like 2.5.
+  final double? exact;
+  const Work(this.e, this.b, {required this.finished, required this.started, required this.along, required this.last, this.series, this.number, this.exact});
 
   factory Work.of(Ebook? e, Book? b, Set<String> done) {
     final ep = e == null ? 0.0 : Store.progress(e.id), bp = b == null ? 0.0 : (alongOf(Item.a(b)) ?? 0);
@@ -44,6 +47,7 @@ class Work {
       last: math.max(el, bl),
       series: known.where((s) => s != null && s.isNotEmpty).firstOrNull ?? (known.contains('') ? '' : null),
       number: own?.$2,
+      exact: e == null ? null : Store.ownNumber(e.id),
     );
   }
 
@@ -63,7 +67,7 @@ class Work {
   bool get onPhone => (e?.isLocal ?? false) || (b != null && Offline.isComplete(b!.id));
 
   /// Its place in the series, for sorting.
-  int? get place => number != null ? number! - 1 : Series.position(title);
+  num? get place => exact != null ? exact! - 1 : (number != null ? number! - 1 : Series.position(title));
 
   String get status => finished ? 'Finished' : (!started ? 'Not started' : readLabel(item));
 }
@@ -142,6 +146,7 @@ class SeriesLists {
     }
     _busy = true;
     if (await _englishCovers()) refreshApp();
+    if (fixNumbered()) refreshApp();
     final got = <String>{};
     for (final w in names) {
       try {
@@ -255,7 +260,7 @@ class Slot {
   final SeriesBook? listed;
   const Slot(this.work, this.listed);
 
-  double? get number => work?.number?.toDouble() ?? listed?.number;
+  double? get number => work?.exact ?? work?.number?.toDouble() ?? listed?.number;
   String get title => work?.title ?? listed!.book.title;
   bool get finished => work?.finished ?? false;
 
@@ -286,15 +291,16 @@ class Shelf {
       final k = bookKey(x.book.title, name);
       var mine = left.where((w) => bookKey(w.title, name) == k).toList();
       // Another name for it, but the same number: it's that book, unless its title says it's a different one of these.
-      if (mine.isEmpty && x.number != null) mine = left.where((w) => w.number?.toDouble() == x.number && !keys.contains(bookKey(w.title, name))).toList();
+      if (mine.isEmpty && x.number != null) mine = left.where((w) => (w.exact ?? w.number?.toDouble()) == x.number && !keys.contains(bookKey(w.title, name))).toList();
       left.removeWhere(mine.contains);
       if (mine.isEmpty && isBoxSet(x.book.title)) continue;
       slots.addAll(mine.isEmpty ? [Slot(null, x)] : [for (final w in mine) Slot(w, x)]);
     }
     slots.addAll([for (final w in left) Slot(w, null)]);
-    if (slots.every((s) => s.number != null)) {
+    // With stories like #2.5 among them, the ones nobody numbered go last instead of keeping everything unsorted.
+    if (slots.every((s) => s.number != null) || works.any((w) => w.exact != null && w.exact != w.exact!.roundToDouble())) {
       final at = {for (var i = 0; i < slots.length; i++) slots[i]: i};
-      slots.sort((a, b) => a.number != b.number ? a.number!.compareTo(b.number!) : at[a]!.compareTo(at[b]!));
+      slots.sort((a, b) => a.number != b.number ? (a.number ?? 9999).compareTo(b.number ?? 9999) : at[a]!.compareTo(at[b]!));
     }
     return Shelf(name, works, slots, known.isNotEmpty);
   }

@@ -153,7 +153,7 @@ class Importer {
     var title = '', author = '';
     String? coverId;
     var calSeries = '';
-    int? calIndex;
+    double? calIndex;
     for (final e in els) {
       switch (e.name.local) {
         case 'item':
@@ -166,9 +166,9 @@ class Importer {
           if (mn == 'cover') coverId = e.getAttribute('content');
           // The series, as Calibre (name/content) or EPUB 3 (property) write it.
           if (mn == 'calibre:series') calSeries = (e.getAttribute('content') ?? '').trim();
-          if (mn == 'calibre:series_index') calIndex = int.tryParse((e.getAttribute('content') ?? '').split('.').first);
+          if (mn == 'calibre:series_index') calIndex = double.tryParse((e.getAttribute('content') ?? '').trim());
           if (e.getAttribute('property') == 'belongs-to-collection' && calSeries.isEmpty) calSeries = e.innerText.trim();
-          if (e.getAttribute('property') == 'group-position') calIndex ??= int.tryParse(e.innerText.trim().split('.').first);
+          if (e.getAttribute('property') == 'group-position') calIndex ??= double.tryParse(e.innerText.trim());
         case 'title':
           if (title.isEmpty) title = e.innerText.trim();
         case 'creator':
@@ -206,7 +206,7 @@ class Importer {
     }
     coverHref ??= coverId != null ? manifest[coverId]?.$1 : null;
     final cover = coverHref != null ? 'file:$rel/${p.normalize(p.join(opfDir, Uri.decodeFull(coverHref)))}' : '';
-    if (calSeries.isNotEmpty) Store.setOwnSeries(id, calSeries, calIndex);
+    if (calSeries.isNotEmpty) Store.setOwnSeries(id, calSeries, null, exact: calIndex);
     return Ebook(id, title.isEmpty ? (fallbackName.isEmpty ? 'Untitled' : fallbackName) : title, author, cover, 'local:$rel/book.html');
   }
 }

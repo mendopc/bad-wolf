@@ -281,7 +281,7 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
   // Everyone still working is known to be slow: no point in the next step waiting for them.
   const settle = (i, v) => {
     settled[i] = v;
-    if (jobs.every((j, k) => settled[k] || knownSlow.has(j.name))) quickDone();
+    if (jobs.every((j, k) => settled[k] || knownSlow.has(j.name + '|' + type))) quickDone();
   };
   const run = Promise.all(jobs.map((j, i) => tryOnce(j).then((rels) => {
     if (onBatch) {
@@ -304,7 +304,7 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
     if (took > SEARCH_TIMEOUT_MS) {
       console.error(new Date().toISOString(), 'late', JSON.stringify(query), j.name, 'answered after', Math.round(took / 1000) + 's with', rels?.length ?? 0);
     }
-    setSlow(j.name, took > SLOW_MS);
+    setSlow(j.name + '|' + type, took > SLOW_MS); // AudioBookBay answers an ebook search at once and an audiobook search slowly
     settle(i, { status: 'fulfilled', value: rels });
   }).catch((reason) => {
     note(j.name, /abort|timeout/i.test(reason?.message ?? String(reason)) ? 'slow' : 'failed');
@@ -321,7 +321,7 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
   done.forEach((d, i) => {
     if (d.status !== 'rejected') return;
     const why = d.reason?.message ?? String(d.reason);
-    if (/abort|timeout/i.test(why)) { slow.push(jobs[i].name); setSlow(jobs[i].name, true); }
+    if (/abort|timeout/i.test(why)) { slow.push(jobs[i].name); setSlow(jobs[i].name + '|' + type, true); }
     else failed.push(why.startsWith(jobs[i].name) ? why : jobs[i].name + ': ' + why);
   });
   const answered = done.length - failed.length - slow.length;
@@ -551,15 +551,25 @@ function titleMatches(title, releaseName) {
 // "Harry.Potter.and.the.Sorcerers.Stone.JK.Rowling.EPUB". Every word of the book's title has to be there, and
 // every other word has to be the author, a format, a year, a series tag or an edition word. Anything else
 // means a different book: "Dune Messiah", "Brian Herbert", "Oliver Twist", "Dune.2021.1080p.BluRay".
-function sameBook(title, author, releaseName) {
+// series: the book's series when it's known. Its name may be anywhere in the release ("A Court of Mist and Fury: A Court
+// of Thorns and Roses, Book 2"); the book's own title still has to be there in full.
+function sameBook(title, author, releaseName, series = '') {
   const want = words(shortTitle(title));
   if (!want.length) return false;
+  // "Henry IV, Part 1": there the part is the book's own name.
+  const partRe = /\b(part|pt)s?[\s._]*\d{1,2}([\s._]*(-|&|of)[\s._]*\d{1,2})?\b/gi;
+  const ownPart = title.search(partRe) >= 0;
   const cleaned = (releaseName ?? '')
+    // full-cast recordings and halves of a long audiobook: "(Graphic Audio)", "Part 1", "Part.1-2", "Part 2 of 2"
+    .replace(/\bgraphic[\s._-]*audio\b/gi, ' ')
+    .replace(partRe, ownPart ? '$&' : ' ')
     // narrators: "(Read by Rebecca Soler)", "narrated by X - ..."
     .replace(/[([][^)\]]*\b(read|narrated|performed)\s+by\b[^)\]]*[)\]]/gi, ' ')
     .replace(/\b(read|narrated|performed)\s+by\s+[^-[\]()]+/gi, ' ')
     // series tags and years in brackets: "[Dune 01]", "(The Empyrean Book 1)", "(ACOTAR 1)", "(2024)"
-    .replace(/[([][^)\]]*\d[^)\]]*[)\]]/g, ' ');
+    .replace(/[([][^)\]]*\d[^)\]]*[)\]]/g, ' ')
+    // a name cut off in the middle of its brackets: "A Court of Mist and Fury (A Court of Thorns and"
+    .replace(/(\S.*?)[([][^)\]]*$/, '$1 ');
   const got = words(cleaned);
   const has = new Set(got);
   const near = (set, w) => set.has(w) || set.has(w + 's') || (w.endsWith('s') && set.has(w.slice(0, -1)));
@@ -569,7 +579,8 @@ function sameBook(title, author, releaseName) {
   const initials = a.filter((w) => w.length === 1).join('');
   // First letters too: "M. Brallier" for Max Brallier.
   const authorWords = new Set([...a, initials, ...a.map((w) => w[0])].filter(Boolean));
-  const isExtra = (w) => !near(titleWords, w) && !near(authorWords, w) && !BOOK_NOISE.has(w) && !PACK_WORDS.has(w) &&
+  const seriesWords = new Set(words(series));
+  const isExtra = (w) => !near(titleWords, w) && !near(seriesWords, w) && !near(authorWords, w) && !BOOK_NOISE.has(w) && !PACK_WORDS.has(w) &&
     !/^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit)?$/.test(w);
   if (!got.some(isExtra)) return true;
   // Releases often put the series in front: "Dungeon Crawler Carl 02 - Carl's Doomsday Scenario". That is fine when the
@@ -586,7 +597,7 @@ function sameBook(title, author, releaseName) {
 const BOOK_NOISE = new Set(['epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 'fb2', 'djvu', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a', 'aac',
   'flac', 'ogg', 'opus', 'kbps', 'kbs', 'vbr', 'retail', 'ebook', 'ebooks', 'audiobook', 'audiobooks', 'audio', 'en', 'eng', 'english',
   'us', 'uk', 'abridged', 'unabridged', 'web', 'scan', 'ocr', 'hq', 'repack', 'proper', 'revised', 'expanded', 'updated', 'reissue',
-  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats', 'fiction', 'nonfiction', 'vo']);
+  'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'by', 'pack', 'multi', 'format', 'formats', 'fiction', 'nonfiction', 'vo', 'adaptation', 'dramatised', 'chapterised', 'chapterized']);
 
 const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus',
   'vol', 'volume', 'edition', 'novel', 'novels', 'unabridged', 'audiobook', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original', 'retail', 'ebook']);
@@ -869,7 +880,7 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
   const opts = { late, lateBy: Date.now() + STREAM_MAX_MS, note, skip: null };
   const mainOpts = { ...opts, note: (n, st) => { st === 'waiting' ? mainBusy.add(n) : mainBusy.delete(n); note(n, st); } };
   // Extra searches leave out an indexer that is known to be slow and still busy: asking it more only slows it down.
-  const extraOpts = { ...opts, skip: (n) => knownSlow.has(n) && mainBusy.has(n) };
+  const extraOpts = { ...opts, skip: (n) => knownSlow.has(n + '|' + type) && mainBusy.has(n) };
   let count = 0;
   const sentKeys = new Set(); // across every round, so a copy is never sent twice
   const writes = [];
@@ -883,8 +894,18 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
     }));
   };
   // Each indexer gets its own MAX_SOURCES: a cap shared by all would be used up by whichever indexers answer first.
+  let series = '';
+  const refused = []; // turned down before the series was known
+  const seriesKnown = (s) => {
+    if (series || !s) return;
+    series = s;
+    const back = refused.filter((r) => sameBook(title, author, r.title, series));
+    if (back.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'now fit, being in', JSON.stringify(series) + ':', JSON.stringify(back.slice(0, 6).map((r) => String(r.title).slice(0, 90))));
+    send(rank(back, type));
+  };
   const onBatch = (rels) => {
-    const keep = rels.filter((r) => sameBook(title, author, r.title));
+    const keep = rels.filter((r) => sameBook(title, author, r.title, series));
+    if (!series) refused.push(...rels.filter((r) => !keep.includes(r)).slice(0, 300));
     // So a search that finds nothing can be diagnosed from addon.log: how many came back, and what was turned down.
     const dropped = rels.filter((r) => !keep.includes(r)).slice(0, 6).map((r) => String(r.title).slice(0, 90));
     if (rels.length) console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'got', rels.length, 'kept', keep.length, dropped.length ? 'turned down: ' + JSON.stringify(dropped) : '');
@@ -906,13 +927,14 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
   // has none, from the release names the first search finds.
   let packRun = null;
   const startPacks = (series) => {
+    seriesKnown(series);
     if (packRun || !series || !ln) return;
     packRun = (async () => {
       const onPack = (rels) => {
         // The series search also turns up this very book when it is filed under the series name first:
         // those are plain copies of it, not packs.
-        const same = rels.filter((r) => sameBook(title, author, r.title));
-        const ok = rels.filter((r) => samePack(series, author, r.title) && !sameBook(title, author, r.title));
+        const same = rels.filter((r) => sameBook(title, author, r.title, series));
+        const ok = rels.filter((r) => samePack(series, author, r.title) && !same.includes(r));
         for (const r of ok) r.packOf = series;
         if (rels.length) {
           console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'series', JSON.stringify(series), 'got', rels.length, 'this book', same.length, 'packs', ok.length);
@@ -1076,7 +1098,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.9.2',
+  version: '1.9.3',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

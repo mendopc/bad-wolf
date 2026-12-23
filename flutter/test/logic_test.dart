@@ -91,6 +91,27 @@ void main() {
     expect(fitOf('The Complete Sherlock Holmes', 'Arthur Conan Doyle', 'The Complete Sherlock Holmes - Arthur Conan Doyle EPUB'), CopyFit.exact);
   });
 
+  test('names with the series, a part number or a cut-off ending', () {
+    const m = 'A Court of Mist and Fury', a = 'Sarah J. Maas', s = 'A Court of Thorns and Roses';
+    for (final n in [
+      'Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and',
+      'A.Court.of.Mist.and.Fury.Part.1-2.by.Sarah.J.Maas',
+      'A Court of Mist and Fury: A Court of Thorns and Roses, Book 2 (Graphic Audio) - Sarah J. M',
+      'Sarah J Maas  A Court of Mist and Fury  Part 1 (A Court of Thorns and Roses  2)',
+      'Maas, Sarah J - A Court of Thorns and Roses 02 - A Court of Mist and Fury',
+    ]) {
+      expect(fitOf(m, a, n, series: s), CopyFit.exact, reason: n);
+    }
+    for (final n in ['Challenge Form for A Court of Mist and Fury by Sarah J. Maas', 'A Court of Thorns and Roses by Sarah J Maas EPUB', 'Sarah J Maas  A Court of Wings and Ruin  Part 3 (A Court of Thorns and Roses  3)']) {
+      expect(fitOf(m, a, n, series: s), CopyFit.other, reason: n);
+    }
+    expect(fitOf(s, a, 'Maas, Sarah J - A Court of Thorns and Roses 02 - A Court of Mist and Fury', series: s), CopyFit.other);
+    expect(fitOf('Dune', 'Frank Herbert', 'Dune Messiah by Frank Herbert EPUB', series: 'Dune'), CopyFit.other);
+    expect(fitOf('Henry IV, Part 1', 'William Shakespeare', 'Henry IV Part 1 - William Shakespeare EPUB'), CopyFit.exact);
+    expect(fitOf('Henry IV, Part 1', 'William Shakespeare', 'Henry IV Part 2 - William Shakespeare EPUB'), isNot(CopyFit.exact));
+    expect([for (final n in ['X Part 1 M4B', 'X.Part.1-2', 'X Part 2 of 2', 'X', 'Party 5']) partOf(n)], ['Part 1', '', 'Part 2', '', '']);
+  });
+
   test('a graphic novel is not the novel', () {
     AppleBooks.about['apple:9001'] = 'The bestselling novel, now a stunning graphic novel adapted and illustrated by Fred Fordham.';
     final l = <CatBook>[];

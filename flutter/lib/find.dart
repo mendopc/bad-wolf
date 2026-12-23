@@ -102,7 +102,7 @@ class _OpenedState extends State<_Opened> {
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (feed != null)
-            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, startAudio: mode == 2 || !b.text, settled: mode != 0, pages: b.pages)
+            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, series: b.series, startAudio: mode == 2 || !b.text, settled: mode != 0, pages: b.pages)
           else
             const Text('No addon is turned on, so there is nowhere to look for copies. Add one from the menu, under Addons.', style: TextStyle(color: C.muted, height: 1.4)),
           const SizedBox(height: 12),

@@ -259,9 +259,13 @@ class SourceFeed extends ChangeNotifier {
 
 /// Every copy found for a book. Hidden when no addon offers sources.
 Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
-    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false, bool startAudio = false, int pages = 0}) {
+    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false, bool startAudio = false, int pages = 0, Future<SeriesInfo?>? series}) {
   if (feed == null) return const SizedBox.shrink();
-  return CopiesPanel(feed, title: title, author: author, cover: cover, notOutUntil: notOutUntil, audioOnly: audioOnly, startAudio: startAudio, pages: pages);
+  return FutureBuilder<SeriesInfo?>(
+    future: series,
+    builder: (context, s) => CopiesPanel(feed,
+        title: title, author: author, cover: cover, series: s.data?.name ?? '', notOutUntil: notOutUntil, audioOnly: audioOnly, startAudio: startAudio, pages: pages),
+  );
 }
 
 /// The copies of one book: ebooks and audiobooks apart, one line of filters, and the quickest copies first.
@@ -270,6 +274,7 @@ Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
 class CopiesPanel extends StatefulWidget {
   final SourceFeed feed;
   final String title, author, cover;
+  final String series; // '' when unknown
   final DateTime? notOutUntil;
 
   /// Only audiobook copies ("Find the audiobook").
@@ -284,6 +289,7 @@ class CopiesPanel extends StatefulWidget {
       required this.title,
       required this.author,
       required this.cover,
+      this.series = '',
       this.notOutUntil,
       this.audioOnly = false,
       this.startAudio = false,
@@ -350,7 +356,7 @@ class _CopiesPanelState extends State<CopiesPanel> {
     return f.isEmpty ? const [] : [f];
   }
 
-  CopyFit _fit(RankedSource r) => fitOf(widget.title, widget.author, r.src.release, pack: r.src.pack || r.src.detail.startsWith('Series pack'));
+  CopyFit _fit(RankedSource r) => fitOf(widget.title, widget.author, r.src.release, series: widget.series, pack: r.src.pack || r.src.detail.startsWith('Series pack'));
 
   bool _passes(RankedSource r) =>
       !(via == 1 && !r.src.toTorBox) &&
@@ -778,10 +784,12 @@ Widget _tags(RankedSource r, bool audioPage, {bool pack = false}) {
       };
   final narrator = isAudio ? narratorOf(s.release) : '';
   final length = isAudio ? abridgedOf(s.release) : '';
+  final part = partOf(s.release);
   return Wrap(spacing: 6, runSpacing: 6, children: [
     tag(speed, bg: bg, fg: fg, icon: icon),
     for (final f in formats) tag(f == 'Kindle' && ext != null ? 'Kindle · $ext' : f, bg: color(f), fg: Colors.white),
     if (pack) tag('Series pack', bg: const Color(0xFFE8A33D), fg: Colors.black, icon: Icons.library_books),
+    if (part.isNotEmpty) tag(part, fg: C.amber),
     if (length.isNotEmpty) tag(length, fg: length == 'Abridged' ? C.amber : C.muted),
     if (narrator.isNotEmpty) tag(narrator, fg: C.purple, icon: Icons.mic_none),
   ]);

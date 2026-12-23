@@ -442,6 +442,14 @@ String abridgedOf(String release) {
   return RegExp(r'\babridged\b').hasMatch(t) ? 'Abridged' : '';
 }
 
+final _partRe = RegExp(r'\b(?:part|pt)s?[\s._]*(\d{1,2})(?:[\s._]*(-|&|of)[\s._]*\d{1,2})?\b', caseSensitive: false);
+
+/// 'Part 1' when the name says it's one part of a longer recording; '' for whole books and for "Part 1-2".
+String partOf(String release) {
+  final m = _partRe.firstMatch(release);
+  return m == null || m[2] == '-' || m[2] == '&' ? '' : 'Part ${int.parse(m[1]!)}';
+}
+
 // ---------- is this file the book that was picked? ----------
 
 enum CopyFit { exact, pack, other }
@@ -452,7 +460,7 @@ const _noise = {
   'repack', 'proper', 'revised', 'expanded', 'updated', 'reissue', 'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'pack', 'multi', 'format',
   'formats', 'fiction', 'nonfiction', 'vo', 'trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus', 'vol',
   'volume', 'edition', 'novel', 'novels', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original',
-  'chapterised', 'chapterized', 'or', 'on', 'for', 'with', 'de', 'la', 'le',
+  'chapterised', 'chapterized', 'adaptation', 'dramatised', 'or', 'on', 'for', 'with', 'de', 'la', 'le',
 };
 
 final _manyRe = RegExp(
@@ -461,8 +469,11 @@ final _manyRe = RegExp(
 
 /// Whether a copy is the book that was picked, a pack of several books, or something else (or too unclear to tell).
 /// The same rules the addon uses: every word of the title is there, and every other word is the author, a format,
-/// a year, a narrator, or the series in front of a book number.
-CopyFit fitOf(String title, String author, String release, {bool pack = false}) {
+/// a year, a narrator, or the series (anywhere when [series] is known, otherwise only in front of a book number).
+CopyFit fitOf(String title, String author, String release, {bool pack = false, String series = ''}) {
+  // "(Graphic Audio)" and "Part 1-2" describe the recording, unless the part is in the book's own name ("Henry IV, Part 1").
+  release = release.replaceAll(RegExp(r'\bgraphic[\s._-]*audio\b', caseSensitive: false), ' ');
+  if (!_partRe.hasMatch(title)) release = release.replaceAll(_partRe, ' ');
   final tight = release.replaceAllMapped(RegExp(r"([a-z])[_.]s\b", caseSensitive: false), (m) => '${m[1]}s');
   // The book's own title may say "Collection" or "Trilogy": that doesn't make it a pack.
   var rest = ' ${tight.replaceAll(RegExp(r'[_.]+'), ' ')} ';
@@ -477,13 +488,15 @@ CopyFit fitOf(String title, String author, String release, {bool pack = false}) 
   final cleaned = tight
       .replaceAll(RegExp(r'[(\[][^)\]]*\b(read|narrated|performed)\s+by\b[^)\]]*[)\]]', caseSensitive: false), ' ')
       .replaceAll(RegExp(r'\b(read|narrated|performed)\s+by\s+[^-\[\]()]+', caseSensitive: false), ' ')
-      .replaceAll(RegExp(r'[(\[][^)\]]*\d[^)\]]*[)\]]'), ' ');
+      .replaceAll(RegExp(r'[(\[][^)\]]*\d[^)\]]*[)\]]'), ' ')
+      // a name cut off in the middle of its brackets: "A Court of Mist and Fury (A Court of Thorns and"
+      .replaceFirst(RegExp(r'(?<=\S.*)[(\[][^)\]]*$'), ' ');
   final got = w(cleaned);
   bool near(Set<String> s, String x) => s.contains(x) || s.contains('${x}s') || (x.endsWith('s') && s.contains(x.substring(0, x.length - 1)));
   if (!want.every((x) => near(got.toSet(), x))) return CopyFit.other;
   final a = w(author);
   final names = {...a, a.where((x) => x.length == 1).join(), for (final x in a) x[0]}..remove(''); // "M. Brallier" too
-  final own = w(title).toSet();
+  final own = {...w(title), ...w(series)};
   bool extra(String x) => !near(own, x) && !near(names, x) && !_noise.contains(x) && !RegExp(r'^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit|mb|gb)?$').hasMatch(x);
   if (!got.any(extra)) return CopyFit.exact;
   for (var at = 1; at + want.length <= got.length; at++) {

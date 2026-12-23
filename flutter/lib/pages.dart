@@ -501,7 +501,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.5.2';
+const appVersion = '0.5.3';
 
 Widget _head(String t, [String sub = '']) => Padding(
       padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),
@@ -1211,7 +1211,7 @@ class _FindAudiobookPageState extends State<FindAudiobookPage> {
         const SizedBox(height: 8),
         const Text('Every copy your addons find for this book, with the ebooks left out. Tap one to see its full name before you download.',
             style: TextStyle(color: C.muted, fontSize: 13)),
-        addonSourcesSection(context, feed, title: e.title, author: e.author, cover: e.cover, audioOnly: true),
+        addonSourcesSection(context, feed, title: e.title, author: e.author, cover: e.cover, audioOnly: true, series: Series.of(e.title, e.author)),
       ]),
     );
   }
@@ -1519,7 +1519,7 @@ class _EbookDetailState extends State<EbookDetail> {
               ),
             if (addonSources != null) ...[
               _heading('Copies'),
-              addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil, startAudio: audioBook, pages: pages),
+              addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil, startAudio: audioBook, pages: pages, series: series),
             ],
             if (catalog) ...[
               // Each kind of copy shows the moment it's found: your own TorBox copies don't wait for the free libraries.
@@ -1759,7 +1759,7 @@ class _AudioDetailState extends State<AudioDetail> {
                 ],
                 if (addonSources != null) ...[
                   _heading('Other copies'),
-                  addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover, startAudio: true),
+                  addonSourcesSection(context, addonSources, title: b.title, author: b.author, cover: b.cover, startAudio: true, series: Series.of(b.title, b.author)),
                 ],
               ]),
             ),

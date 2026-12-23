@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:bad_wolf/catalog.dart';
@@ -94,7 +95,7 @@ void main() {
       await scrollAll(t);
       await t.tap(find.text('Search').last);
       await t.pump(const Duration(milliseconds: 400));
-      expect(find.text('Find your next book'), findsOneWidget);
+      expect(find.text('Browse'), findsOneWidget);
       await t.tap(find.text('Library').last);
       await t.pump(const Duration(milliseconds: 400));
       if (full) {
@@ -123,7 +124,7 @@ void main() {
 
   testWidgets('settings pages, stats and downloads', (t) async {
     await prefs(full: true);
-    for (final w in const [ReadingSettings(), DisplaySettings(), AudioSettings(), StatsScreen(), HomeRowSettings(), AddonSettings(), TorBoxSettings(), StorageSettings(), BackupSettings(), ProblemsPage(), AboutPage(), DownloadsPage(), AddBooksScreen(), FilesPage('')]) {
+    for (final w in const [ReadingSettings(), DisplaySettings(), AudioSettings(), StatsScreen(), HomeRowSettings(), AddonSettings(), TorBoxSettings(), StorageSettings(), BackupSettings(), ProblemsPage(), AboutPage(), GenrePage('Horror', 1, 'horror', Colors.red), DownloadsPage(), AddBooksScreen(), FilesPage('')]) {
       await phone(t, w);
       await scrollAll(t);
       expect(t.takeException(), isNull, reason: '${w.runtimeType}');
@@ -141,20 +142,44 @@ void main() {
       });
     final feed = SourceFeed([
       Stream.value([
-        for (var i = 0; i < 12; i++) copy(i, 'EPUB  ·  900 KB  ·  $i seeders  ·  Dune by Frank Herbert, a long release name number $i (Retail) EPUB', seeders: i * 3, size: 900000 + i),
+        copy(1, 'EPUB  ·  Dune by Frank Herbert (Retail) EPUB', seeders: 40, size: 900000),
+        copy(2, 'EPUB  ·  Frank Herbert - Dune (1965) (Illustrated Deluxe Anniversary Edition) (Retail) EPUB', seeders: 4, size: 2900000),
+        copy(3, 'EPUB  ·  Dune Volumes 1 - 6 - Frank Herbert', seeders: 90, size: 5900000),
+        copy(4, 'EPUB  ·  Prelude to Dune complete series by Frank Herbert [EPUB, AZW3]', seeders: 90, size: 5900000),
+        copy(5, 'EPUB  ·  Dune Messiah by Frank Herbert EPUB', seeders: 90, size: 700000),
         copy(20, 'PDF  ·  Dune by Frank Herbert PDF', kind: 'nzb', seeders: 5, size: 9000000),
         copy(21, 'M4B  ·  Dune (Unabridged) read by Scott Brick M4B', seeders: 30, size: 700000000),
       ])
     ], health: health);
     await phone(t, Scaffold(body: ListView(padding: const EdgeInsets.all(12), children: [CopiesPanel(feed, title: 'Dune', author: 'Frank Herbert', cover: '', pages: 604)])));
-    expect(find.text('Ebook  13'), findsOneWidget);
+    expect(find.text('Ebook  3'), findsOneWidget);
     expect(find.text('Audiobook  1'), findsOneWidget);
+    expect(find.text('3 ebook copies found'), findsOneWidget);
     expect(find.textContaining('1 unavailable'), findsOneWidget);
+    expect(find.text('Series packs (2)'), findsOneWidget);
+    expect(find.textContaining('Dune Volumes 1'), findsNothing);
+    expect(find.text('Other matches (1)', skipOffstage: false), findsOneWidget);
     await t.tap(find.textContaining('1 unavailable'));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('kickasstorrents'), findsOneWidget);
+    await t.tap(find.text('Series packs (2)'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Dune Volumes 1'), findsOneWidget);
+    expect(find.text('Choose'), findsWidgets);
+    await t.tap(find.text('Series packs (2)'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Filters'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Usenet (1)'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Show 1 copy'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Filters (1)'), findsOneWidget);
+    await t.tap(find.text('Clear'));
+    await t.pump(const Duration(milliseconds: 300));
     await scrollAll(t);
-    expect(find.text('Show more (5 remaining)'), findsOneWidget);
     t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
     await t.pump(const Duration(milliseconds: 300));
     await t.tap(find.text('Audiobook  1'));
@@ -165,6 +190,47 @@ void main() {
     await t.pump(const Duration(milliseconds: 100));
     await t.pump(const Duration(milliseconds: 500));
     expect(find.text('Get this copy'), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('labels sit in the middle of their buttons', (t) async {
+    await prefs();
+    await phone(t, Scaffold(body: Column(children: [
+      Segments(const ['Both', 'Ebooks', 'Audiobooks'], 0, (_) {}, icons: const [Icons.abc, Icons.menu_book, Icons.headphones]),
+      Segments(const ['Newest', 'Title'], 1, (_) {}),
+      PillButton('Plain', onTap: () {}),
+      PillButton('Main', primary: true, icon: Icons.check, onTap: () {}),
+      Row(children: [PillButton('Small', height: 40, icon: Icons.download, onTap: () {})]),
+      pickChip('Chip', true, () {}, icon: Icons.bolt),
+      IconBox(Icons.menu, tip: 'Menu', onTap: () {}),
+    ])));
+    void middle(Finder label, Finder box) => expect((t.getCenter(label).dy - t.getCenter(box).dy).abs(), lessThan(1.6), reason: '$label');
+    for (final (s, b) in [('Both', 0), ('Ebooks', 0), ('Audiobooks', 0), ('Newest', 1), ('Title', 1)]) {
+      middle(find.text(s), find.byType(Segments).at(b));
+    }
+    for (final s in ['Plain', 'Main', 'Small']) {
+      final box = find.ancestor(of: find.text(s), matching: find.byType(PillButton));
+      middle(find.text(s), box);
+    }
+    expect((t.getCenter(find.text('Plain')).dx - t.getCenter(find.ancestor(of: find.text('Plain'), matching: find.byType(PillButton))).dx).abs(), lessThan(1.6));
+    middle(find.text('Chip'), find.ancestor(of: find.text('Chip'), matching: find.byType(InkWell)));
+    middle(find.byIcon(Icons.menu), find.byType(IconBox));
+    await done(t);
+  });
+
+  testWidgets('a search in progress says so', (t) async {
+    await prefs();
+    final c = StreamController<List<AddonSource>>();
+    final feed = SourceFeed([c.stream]);
+    await phone(t, Scaffold(body: ListView(children: [CopiesPanel(feed, title: 'Jersey', author: 'Sonia Hillsdon', cover: '')])));
+    expect(find.textContaining('Searching for'), findsOneWidget);
+    expect(find.text('Ebook'), findsOneWidget); // no "0" while it's still looking
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    await c.close();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Searching for'), findsNothing);
+    expect(find.text('Ebook  0'), findsOneWidget);
     await done(t);
   });
 

@@ -1,4 +1,7 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'data.dart';
@@ -97,7 +100,10 @@ class _ShellState extends State<Shell> {
     return Scaffold(
       drawer: const SideMenu(),
       drawerEdgeDragWidth: 28,
-      body: SafeArea(
+      extendBody: true, // pages run on underneath the floating bar
+      body: Stack(children: [
+        const Aurora(),
+        SafeArea(
         bottom: false,
         child: Column(children: [
           Padding(
@@ -106,7 +112,7 @@ class _ShellState extends State<Shell> {
               Builder(builder: (c) => IconBox(Icons.menu, tip: 'Menu', onTap: () => Scaffold.of(c).openDrawer())),
               const SizedBox(width: 14),
               Expanded(
-                  child: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 25, fontWeight: FontWeight.w800, letterSpacing: -0.6))),
+                  child: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 29, fontWeight: FontWeight.w800, letterSpacing: -0.9))),
               if (tab == 2) ...[
                 IconBox(Icons.add, tip: 'Add books', onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AddBooksScreen()))),
                 const SizedBox(width: 8),
@@ -124,41 +130,58 @@ class _ShellState extends State<Shell> {
               _seen.contains(2) ? const LibraryScreen() : const SizedBox.shrink(),
             ]),
           ),
-          const MiniPlayer(),
         ]),
       ),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(color: Color(0xFF0E1117), border: Border(top: BorderSide(color: C.stroke))),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 58,
-            child: Row(children: [
-              for (var i = 0; i < _tabs.length; i++)
-                Expanded(
-                  child: Semantics(
-                    button: true,
-                    selected: i == tab,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => shellTab.value = i,
-                      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          curve: Curves.easeOut,
-                          padding: EdgeInsets.symmetric(horizontal: i == tab ? 18 : 8, vertical: 4),
-                          decoration: BoxDecoration(color: i == tab ? C.accentDim : Colors.transparent, borderRadius: BorderRadius.circular(14)),
-                          child: Icon(i == tab ? _tabs[i].$3 : _tabs[i].$2, size: 23, color: i == tab ? C.accent : C.muted),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(_tabs[i].$1, style: TextStyle(color: i == tab ? C.accent : C.muted, fontSize: 11.5, fontWeight: FontWeight.w600)),
-                      ]),
+      ]),
+      bottomNavigationBar: Padding(
+        padding: EdgeInsets.fromLTRB(12, 0, 12, MediaQuery.paddingOf(context).bottom > 0 ? MediaQuery.paddingOf(context).bottom - 8 : 12),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const MiniPlayer(),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(26),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              child: Container(
+                height: 64,
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(color: const Color(0xC7141A23), borderRadius: BorderRadius.circular(26), border: Border.all(color: const Color(0x22FFFFFF))),
+                child: Stack(fit: StackFit.expand, children: [
+                  AnimatedAlign(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment(-1 + 2 * tab / (_tabs.length - 1), 0),
+                    child: FractionallySizedBox(
+                      widthFactor: 1 / _tabs.length,
+                      heightFactor: 1,
+                      child: DecoratedBox(decoration: BoxDecoration(color: const Color(0x2634D399), borderRadius: BorderRadius.circular(20))),
                     ),
                   ),
-                ),
-            ]),
+                  Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    for (var i = 0; i < _tabs.length; i++)
+                      Expanded(
+                        child: Semantics(
+                          button: true,
+                          selected: i == tab,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              if (i != tab) HapticFeedback.selectionClick();
+                              shellTab.value = i;
+                            },
+                            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                              Icon(i == tab ? _tabs[i].$3 : _tabs[i].$2, size: 23, color: i == tab ? C.accent : C.muted),
+                              const SizedBox(height: 2),
+                              Text(_tabs[i].$1, style: TextStyle(color: i == tab ? C.accent : C.muted, fontSize: 11.5, height: 1.2, fontWeight: FontWeight.w600)),
+                            ]),
+                          ),
+                        ),
+                      ),
+                  ]),
+                ]),
+              ),
+            ),
           ),
-        ),
+        ]),
       ),
     );
   }

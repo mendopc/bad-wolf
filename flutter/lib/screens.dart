@@ -156,7 +156,7 @@ Widget gridCover(BuildContext context, Item i, double w) {
 const _rowHeight = 242.0;
 
 // Grey cover-shaped boxes, the same size as a loaded row.
-Widget placeholderRow() => SizedBox(
+Widget placeholderRow() => Shimmer(child: SizedBox(
       height: _rowHeight,
       child: ListView(
         scrollDirection: Axis.horizontal,
@@ -174,7 +174,7 @@ Widget placeholderRow() => SizedBox(
             ),
         ],
       ),
-    );
+    ));
 
 Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? note}) => SizedBox(
       height: _rowHeight,
@@ -725,11 +725,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final hidden = Store.hiddenRows();
     final going = recentItems().where((i) => i.ebook == null ? !Stats.isFinished('a${i.audio!.id}') : Store.progress(i.ebook!.id) < 0.99).toList();
     final children = <Widget>[];
-    if (!hidden.contains('c:')) children.add(going.isEmpty ? _welcome() : _hero(going.first));
+    if (!hidden.contains('c:')) children.add(going.isEmpty ? _welcome() : _Deck([for (final i in going.take(6)) _hero(i)], key: const ValueKey('deck')));
     for (final r in homeRows()) {
       if (hidden.contains(r.key) || hide.contains(r.title)) continue;
       if (r.key == 'c:') {
-        if (going.length > 1) children.addAll([sectionTitle('Continue reading'), coverRow(context, going.skip(1).take(15).toList(), note: readLabel)]);
+        // The first six are in the deck at the top.
+        if (going.length > 6) children.addAll([sectionTitle('Also in progress'), coverRow(context, going.skip(6).take(15).toList(), note: readLabel)]);
       } else if (r.key == 'k:') {
         children.add(_collections());
       } else if (r.key == 's:') {
@@ -750,7 +751,7 @@ class _HomeScreenState extends State<HomeScreen> {
         color: C.accent,
         backgroundColor: C.card,
         onRefresh: _reload,
-        child: ListView(padding: const EdgeInsets.only(bottom: 28), cacheExtent: 4000, physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), children: children));
+        child: ListView(padding: EdgeInsets.only(bottom: 28 + MediaQuery.paddingOf(context).bottom), cacheExtent: 4000, physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), children: children));
   }
 
   /// The book you're in the middle of, one tap from where you stopped.
@@ -765,19 +766,22 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final canRead = e != null && (e.isLocal || e.url.startsWith('http'));
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 5),
       child: Pressable(
         onTap: () => openItem(context, i),
         onLongPress: () => bookMenu(context, i),
         child: Container(
-          decoration: BoxDecoration(borderRadius: BorderRadius.circular(24), border: Border.all(color: C.stroke), color: C.panel),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(28), border: Border.all(color: C.stroke), color: C.panel),
           clipBehavior: Clip.antiAlias,
           child: Stack(children: [
-            Positioned.fill(child: Opacity(opacity: 0.55, child: Backdrop(i.cover))),
+            Positioned.fill(child: Opacity(opacity: 0.8, child: Backdrop(i.cover))),
             Padding(
               padding: const EdgeInsets.all(16),
               child: Row(children: [
-                Cover(i.cover, width: 104, height: 154, radius: 13, audio: b != null),
+                DecoratedBox(
+                  decoration: const BoxDecoration(borderRadius: BorderRadius.all(Radius.circular(14)), boxShadow: [BoxShadow(color: Color(0x88000000), blurRadius: 22, offset: Offset(0, 10))]),
+                  child: Cover(i.cover, width: 118, height: 176, radius: 14, audio: b != null),
+                ),
                 const SizedBox(width: 16),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -791,16 +795,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 5),
                     Text(readLabel(i), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5)),
                     const SizedBox(height: 10),
-                    SizedBox(
-                      height: 38,
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                            backgroundColor: C.accent, foregroundColor: Colors.black, padding: const EdgeInsets.symmetric(horizontal: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                        icon: Icon(b != null ? Icons.play_arrow : Icons.menu_book, size: 18),
-                        label: const Text('Resume', style: TextStyle(fontWeight: FontWeight.w700)),
-                        onPressed: () => canRead ? openReader(context, e) : openItem(context, i),
-                      ),
-                    ),
+                    PillButton('Resume',
+                        height: 42,
+                        primary: true,
+                        icon: b != null ? Icons.play_arrow : Icons.menu_book,
+                        onTap: () => canRead ? openReader(context, e) : openItem(context, i)),
                   ]),
                 ),
               ]),
@@ -913,6 +912,52 @@ class _HomeScreenState extends State<HomeScreen> {
         ]);
       },
     );
+  }
+}
+
+/// Cards you swipe between, with a dot for each. The next one peeks in from the side.
+class _Deck extends StatefulWidget {
+  final List<Widget> cards;
+  const _Deck(this.cards, {super.key});
+  @override
+  State<_Deck> createState() => _DeckState();
+}
+
+class _DeckState extends State<_Deck> {
+  late final _page = PageController(viewportFraction: 0.93);
+  int at = 0;
+
+  @override
+  void dispose() {
+    _page.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final n = widget.cards.length;
+    return Column(children: [
+      SizedBox(
+        height: 212,
+        child: n == 1
+            ? Padding(padding: const EdgeInsets.symmetric(horizontal: 11), child: widget.cards.first)
+            : PageView(controller: _page, onPageChanged: (i) => setState(() => at = i), children: widget.cards),
+      ),
+      if (n > 1)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            for (var i = 0; i < n; i++)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                width: i == at.clamp(0, n - 1) ? 20 : 6,
+                height: 6,
+                decoration: BoxDecoration(color: i == at.clamp(0, n - 1) ? C.accent : const Color(0xFF344052), borderRadius: BorderRadius.circular(3)),
+              ),
+          ]),
+        ),
+    ]);
   }
 }
 

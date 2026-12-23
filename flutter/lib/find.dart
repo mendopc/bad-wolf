@@ -53,11 +53,13 @@ class BookRow extends StatelessWidget {
                     if (b.author.isNotEmpty)
                       Padding(padding: const EdgeInsets.only(top: 3), child: Text(b.author, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 14))),
                     if (facts.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(facts, style: const TextStyle(color: C.muted, fontSize: 13))),
-                    if (b.series.isNotEmpty || b.audio != null)
+                    if (b.series.isNotEmpty || b.audio != null || b.text)
                       Padding(
                         padding: const EdgeInsets.only(top: 7),
                         child: Wrap(spacing: 6, runSpacing: 6, children: [
-                          if (b.series.isNotEmpty) tag(place != null ? '${b.series}  #$place' : b.series, fg: C.blue),
+                          if (b.series.isNotEmpty) tag(place != null ? '${b.series}  #$place' : b.series, bg: const Color(0xFF16243A), fg: C.blue),
+                          if (b.kind.isNotEmpty) tag(b.kind, bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.brush_outlined),
+                          if (b.text) tag('Ebook', fg: C.teal, icon: Icons.menu_book),
                           if (b.audio != null) tag('Audiobook', fg: C.purple, icon: Icons.headphones),
                         ]),
                       ),
@@ -100,7 +102,7 @@ class _OpenedState extends State<_Opened> {
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (feed != null)
-            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, startAudio: mode == 2 || !b.text, pages: b.pages)
+            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, startAudio: mode == 2 || !b.text, settled: mode != 0, pages: b.pages)
           else
             const Text('No addon is turned on, so there is nowhere to look for copies. Add one from the menu, under Addons.', style: TextStyle(color: C.muted, height: 1.4)),
           const SizedBox(height: 12),
@@ -133,7 +135,7 @@ class _BookRowsState extends State<BookRows> {
       ]);
 }
 
-Widget _bookSkeletons([int n = 5]) => Column(children: [
+Widget _bookSkeletons([int n = 5]) => Shimmer(child: Column(children: [
       for (var i = 0; i < n; i++)
         Container(
           height: 110,
@@ -152,7 +154,7 @@ Widget _bookSkeletons([int n = 5]) => Column(children: [
             ),
           ]),
         ),
-    ]);
+    ]));
 
 // ---------- Search ----------
 
@@ -292,20 +294,19 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _start() {
     final recent = Store.recentSearches();
-    return ListView(padding: const EdgeInsets.only(bottom: 24), keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, children: [
+    return ListView(padding: EdgeInsets.only(bottom: 24 + MediaQuery.paddingOf(context).bottom), keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, children: [
       if (recent.isNotEmpty) ...[
         sectionTitle('Recent searches', action: 'Clear', onAction: () => setState(Store.clearSearches)),
-        for (final q in recent)
-          ListTile(
-            dense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-            leading: const Icon(Icons.history, color: C.muted, size: 20),
-            title: Text(q, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15)),
-            trailing: const Icon(Icons.north_west, color: C.muted, size: 16),
-            onTap: () => _go(q),
-          ),
-      ] else
-        const EmptyNote(Icons.search, 'Find your next book', 'Search by title, author or series. Pick the book, then pick the copy you want.'),
+        chipRow([for (final q in recent) pickChip(q.length > 28 ? '${q.substring(0, 27)}\u2026' : q, false, () => _go(q), icon: Icons.history)]),
+      ],
+      sectionTitle('Browse'),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: LayoutBuilder(builder: (context, box) {
+          final w = (box.maxWidth - 12) / 2;
+          return Wrap(spacing: 12, runSpacing: 12, children: [for (final g in browseGenres) SizedBox(width: w, child: _GenreTile(g))]);
+        }),
+      ),
     ]);
   }
 
@@ -324,8 +325,9 @@ class _SearchScreenState extends State<SearchScreen> {
             child: chipRow([
               pickChip('All', tab == 0, () => setState(() => tab = 0)),
               pickChip('Books (${books.length})', tab == 1, () => setState(() => tab = 1)),
-              pickChip('Series (${series.length})', tab == 2, () => setState(() => tab = 2)),
-              pickChip('Authors (${authors.length})', tab == 3, () => setState(() => tab = 3)),
+              // An empty tab is only worth showing while something may still turn up in it.
+              if (series.isNotEmpty || tab == 2) pickChip('Series (${series.length})', tab == 2, () => setState(() => tab = 2)),
+              if (authors.isNotEmpty || tab == 3) pickChip('Authors (${authors.length})', tab == 3, () => setState(() => tab = 3)),
             ]),
           ),
     ];
@@ -390,11 +392,106 @@ class _SearchScreenState extends State<SearchScreen> {
     }
     return ListView.builder(
         controller: scroll,
-        padding: const EdgeInsets.only(bottom: 28),
+        padding: EdgeInsets.only(bottom: 28 + MediaQuery.paddingOf(context).bottom),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         itemCount: rows.length,
         itemBuilder: (_, k) => rows[k]());
   }
+}
+
+// ---------- browse by genre ----------
+
+/// Name, Apple Books' genre number, Open Library's subject (the backup), an icon and two colours.
+const browseGenres = [
+  ('Fantasy', 10044, 'fantasy', Icons.auto_awesome, Color(0xFF7C4DFF), Color(0xFF3B1E8F)),
+  ('Science fiction', 10063, 'science_fiction', Icons.rocket_launch, Color(0xFF2E7BFF), Color(0xFF12307A)),
+  ('Mystery & thriller', 9032, 'mystery_and_detective_stories', Icons.fingerprint, Color(0xFFE0474C), Color(0xFF6A1420)),
+  ('Horror', 10048, 'horror', Icons.nightlight_round, Color(0xFF5A6477), Color(0xFF1D222C)),
+  ('Romance', 9003, 'romance', Icons.favorite, Color(0xFFF0568F), Color(0xFF7D1C47)),
+  ('Fiction', 9031, 'fiction', Icons.menu_book, Color(0xFF12A594), Color(0xFF0B4A48)),
+  ('Kids & teens', 9010, 'young_adult_fiction', Icons.emoji_nature, Color(0xFFF08A24), Color(0xFF7A3B0A)),
+  ('Biography', 9008, 'biography', Icons.person, Color(0xFF3FA34D), Color(0xFF17491F)),
+  ('Self-improvement', 10119, 'self-help', Icons.trending_up, Color(0xFFD6A21E), Color(0xFF624706)),
+  ('History', 9015, 'history', Icons.account_balance, Color(0xFFA9744F), Color(0xFF4A2C18)),
+];
+
+class _GenreTile extends StatelessWidget {
+  final (String, int, String, IconData, Color, Color) g;
+  const _GenreTile(this.g);
+  @override
+  Widget build(BuildContext context) => Pressable(
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => GenrePage(g.$1, g.$2, g.$3, g.$5))),
+        child: Container(
+          height: 92,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(20), gradient: LinearGradient(colors: [g.$5, g.$6], begin: Alignment.topLeft, end: Alignment.bottomRight)),
+          child: Stack(children: [
+            Positioned(right: -10, bottom: -14, child: Transform.rotate(angle: -0.2, child: Icon(g.$4, size: 78, color: const Color(0x3DFFFFFF)))),
+            Padding(
+                padding: const EdgeInsets.fromLTRB(14, 13, 40, 12),
+                child: Text(g.$1, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 16.5, height: 1.15, fontWeight: FontWeight.w800, letterSpacing: -0.3))),
+          ]),
+        ),
+      );
+}
+
+/// What's popular in a genre, as a wall of covers.
+class GenrePage extends StatefulWidget {
+  final String name, subject;
+  final int genre;
+  final Color color;
+  const GenrePage(this.name, this.genre, this.subject, this.color, {super.key});
+  @override
+  State<GenrePage> createState() => _GenrePageState();
+}
+
+class _GenrePageState extends State<GenrePage> {
+  late Future<List<Ebook>> books = _load();
+  Future<List<Ebook>> _load() async =>
+      (await appleFirst(() => AppleBooks.chart(genre: widget.genre), () => OL.subject(widget.subject))).where(englishEdition).toList();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: AppBar(backgroundColor: Colors.transparent),
+        body: FutureBuilder<List<Ebook>>(
+          future: books,
+          builder: (context, s) {
+            final l = s.data;
+            return CustomScrollView(slivers: [
+              SliverToBoxAdapter(
+                child: Container(
+                  padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + kToolbarHeight, 16, 18),
+                  decoration: BoxDecoration(gradient: LinearGradient(colors: [widget.color.withValues(alpha: 0.45), C.bg.withValues(alpha: 0)], begin: Alignment.topCenter, end: Alignment.bottomCenter)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(widget.name, style: const TextStyle(color: C.text, fontSize: 32, fontWeight: FontWeight.w800, letterSpacing: -1)),
+                    const Text('Popular right now', style: TextStyle(color: C.muted, fontSize: 15)),
+                  ]),
+                ),
+              ),
+              if (s.connectionState != ConnectionState.done)
+                const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.all(48), child: Center(child: CircularProgressIndicator())))
+              else if (l == null || l.isEmpty)
+                SliverToBoxAdapter(
+                    child: EmptyNote(Icons.cloud_off_outlined, "Couldn't load this", 'Check your connection and try again.',
+                        action: PillButton('Try again', icon: Icons.refresh, onTap: () => setState(() => books = _load()))))
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+                  sliver: SliverLayoutBuilder(builder: (context, box) {
+                    final n = (box.crossAxisExtent / 125).floor().clamp(2, 6).toInt();
+                    final w = (box.crossAxisExtent - 12 * (n - 1)) / n;
+                    return SliverGrid.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 12, mainAxisSpacing: 16, mainAxisExtent: w * 1.5 + 60),
+                      itemCount: l.length,
+                      itemBuilder: (context, i) => gridCover(context, Item.e(l[i]), w),
+                    );
+                  }),
+                ),
+            ]);
+          },
+        ),
+      );
 }
 
 /// A stack of covers fanned out, the way books sit in a hand.

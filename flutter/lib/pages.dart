@@ -401,7 +401,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ...section('Saved, not downloaded', [for (final e in online) (Item.e(e), _ebookLabel(e))]),
         ...section('Audiobooks', [for (final b in audio) (Item.a(b), _audioLabel(b))]),
       ],
-      const SliverToBoxAdapter(child: SizedBox(height: 28)),
+      SliverToBoxAdapter(child: SizedBox(height: 28 + MediaQuery.paddingOf(context).bottom)),
     ]);
   }
 
@@ -501,7 +501,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.4.0';
+const appVersion = '0.5.0';
 
 Widget _head(String t, [String sub = '']) => Padding(
       padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),

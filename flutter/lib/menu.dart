@@ -95,13 +95,10 @@ class _SideMenuState extends State<SideMenu> {
           ),
           Expanded(
             child: ListView(padding: const EdgeInsets.only(top: 6, bottom: 12), children: [
-              _row(Icons.home_outlined, 'Home', () => _tab(0), on: tab == 0),
-              _row(Icons.search, 'Search', () => _tab(1), on: tab == 1),
-              _row(Icons.library_books_outlined, 'Library', () => _tab(2, library: 0), on: tab == 2 && kind == 0),
-              _row(Icons.download_outlined, 'Downloads', () => _open(const DownloadsPage())),
               _head('COLLECTIONS'),
               _row(Icons.menu_book_outlined, 'Books', () => _tab(2, library: 1), on: tab == 2 && kind == 1),
               _row(Icons.headphones_outlined, 'Audiobooks', () => _tab(2, library: 2), on: tab == 2 && kind == 2),
+              _row(Icons.download_outlined, 'Downloads', () => _open(const DownloadsPage())),
               _head('YOUR READING'),
               _row(Icons.text_fields, 'Reading', () => _open(const ReadingSettings()),
                   sub: 'Text size ${Store.fontSize}  \u00b7  ${readerFonts[Store.font % readerFonts.length].$1}  \u00b7  ${pageModes[Store.pageMode % pageModes.length]}'),

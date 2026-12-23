@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'data.dart';
 
@@ -23,10 +24,10 @@ void goTab(BuildContext context, int tab, {int? library}) {
 }
 
 class C {
-  static const bg = Color(0xFF0A0C10);
-  static const panel = Color(0xFF12161D);
-  static const card = Color(0xFF1B212B);
-  static const stroke = Color(0xFF232B37);
+  static const bg = Color(0xFF07090D);
+  static const panel = Color(0xFF10141B);
+  static const card = Color(0xFF1A202A);
+  static const stroke = Color(0xFF1F2733);
   static const accent = Color(0xFF34D399);
   static const accentDim = Color(0xFF11291F);
   static const text = Color(0xFFF2F5F8);
@@ -37,12 +38,27 @@ class C {
   static const pink = Color(0xFFF472B6);
   static const teal = Color(0xFF2DD4BF);
   static const red = Color(0xFFF87171);
+
+  /// The main buttons and anything that's switched on.
+  static const go = LinearGradient(colors: [Color(0xFF4BE3A8), Color(0xFF1FC7B6)], begin: Alignment.topLeft, end: Alignment.bottomRight);
+}
+
+/// Android's Material text styles add space between letters, which looks loose next to everything else on an iPhone.
+TextTheme _tight(TextTheme t) {
+  TextStyle z(TextStyle? s) => (s ?? const TextStyle()).copyWith(letterSpacing: 0);
+  return TextTheme(
+    displayLarge: z(t.displayLarge), displayMedium: z(t.displayMedium), displaySmall: z(t.displaySmall), //
+    headlineLarge: z(t.headlineLarge), headlineMedium: z(t.headlineMedium), headlineSmall: z(t.headlineSmall),
+    titleLarge: z(t.titleLarge), titleMedium: z(t.titleMedium), titleSmall: z(t.titleSmall),
+    bodyLarge: z(t.bodyLarge), bodyMedium: z(t.bodyMedium), bodySmall: z(t.bodySmall),
+    labelLarge: z(t.labelLarge), labelMedium: z(t.labelMedium), labelSmall: z(t.labelSmall),
+  );
 }
 
 ThemeData appTheme() {
   const r = BorderRadius.all(Radius.circular(14));
   OutlineInputBorder line(Color c) => OutlineInputBorder(borderRadius: r, borderSide: BorderSide(color: c));
-  return ThemeData(
+  final base = ThemeData(
     brightness: Brightness.dark,
     useMaterial3: true,
     scaffoldBackgroundColor: C.bg,
@@ -88,6 +104,7 @@ ThemeData appTheme() {
     dividerTheme: const DividerThemeData(color: C.stroke, space: 1, thickness: 1),
     textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: C.accent)),
   );
+  return base.copyWith(textTheme: _tight(base.textTheme));
 }
 
 // Shows a cover from the web or from the app's own folder, with a plain card when there is none.
@@ -176,33 +193,41 @@ class _PressableState extends State<Pressable> {
       );
 }
 
+/// The app's button: a filled gradient for the main thing to do, a quiet card for everything else.
 class PillButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final bool primary;
   final IconData? icon;
-  const PillButton(this.label, {super.key, required this.onTap, this.primary = false, this.icon});
+  final double height;
+  const PillButton(this.label, {super.key, required this.onTap, this.primary = false, this.icon, this.height = 50});
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 48,
-        child: ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: primary ? C.accent : C.card,
-            foregroundColor: primary ? Colors.black : C.text,
-            surfaceTintColor: Colors.transparent,
-            shadowColor: Colors.transparent,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: primary ? C.accent : C.stroke)),
-            elevation: 0,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
+  Widget build(BuildContext context) {
+    final fg = primary ? const Color(0xFF04130D) : C.text;
+    final r = BorderRadius.circular(height * 0.32);
+    return Semantics(
+      button: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Ink(
+          height: height,
+          decoration: BoxDecoration(borderRadius: r, gradient: primary ? C.go : null, color: primary ? null : C.card, border: primary ? null : Border.all(color: C.stroke)),
+          child: InkWell(
+            borderRadius: r,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
+                if (icon != null) ...[Icon(icon, size: 19, color: fg), const SizedBox(width: 8)],
+                Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontSize: 15, fontWeight: FontWeight.w700))),
+              ]),
+            ),
           ),
-          onPressed: onTap,
-          child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
-            if (icon != null) ...[Icon(icon, size: 19), const SizedBox(width: 8)],
-            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
-          ]),
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// A square icon button with the same look as the cards.
@@ -254,39 +279,59 @@ class Segments extends StatelessWidget {
   final List<IconData>? icons;
   final int picked;
   final ValueChanged<int> onPick;
-  const Segments(this.names, this.picked, this.onPick, {super.key, this.icons});
+
+  /// Which choices are still being looked up: they show a small spinner after their name.
+  final List<bool>? busy;
+  const Segments(this.names, this.picked, this.onPick, {super.key, this.icons, this.busy});
 
   @override
   Widget build(BuildContext context) => Container(
-        height: 44,
+        height: 46,
         padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
-        child: Stack(children: [
+        decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+        // Every layer fills the height, so labels sit in the middle.
+        child: Stack(fit: StackFit.expand, children: [
           AnimatedAlign(
-            duration: const Duration(milliseconds: 220),
+            duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
             alignment: Alignment(names.length < 2 ? 0 : -1 + 2 * picked / (names.length - 1), 0),
             child: FractionallySizedBox(
               widthFactor: 1 / names.length,
               heightFactor: 1,
-              child: DecoratedBox(decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(10))),
+              child: DecoratedBox(
+                  decoration: BoxDecoration(
+                      color: const Color(0xFF232C39), borderRadius: BorderRadius.circular(12), boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 8, offset: Offset(0, 2))])),
             ),
           ),
-          Row(children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             for (var i = 0; i < names.length; i++)
               Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onPick(i),
-                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    if (icons != null) ...[Icon(icons![i], size: 17, color: i == picked ? C.accent : C.muted), const SizedBox(width: 6)],
-                    Flexible(
-                      child: Text(names[i],
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: i == picked ? C.text : C.muted, fontWeight: FontWeight.w600, fontSize: 14)),
+                child: Semantics(
+                  button: true,
+                  selected: i == picked,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (i != picked) HapticFeedback.selectionClick();
+                      onPick(i);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                        if (icons != null) ...[Icon(icons![i], size: 17, color: i == picked ? C.accent : C.muted), const SizedBox(width: 6)],
+                        Flexible(
+                          child: Text(names[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: i == picked ? C.text : C.muted, fontWeight: FontWeight.w600, fontSize: 14)),
+                        ),
+                        if (busy != null && busy![i])
+                          Padding(
+                              padding: const EdgeInsets.only(left: 7),
+                              child: SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.8, color: i == picked ? C.accent : C.muted))),
+                      ]),
                     ),
-                  ]),
+                  ),
                 ),
               ),
           ]),
@@ -294,19 +339,89 @@ class Segments extends StatelessWidget {
       );
 }
 
+/// Grey boxes that shimmer while something loads (they stay still when the phone asks for less motion).
+class Shimmer extends StatefulWidget {
+  final Widget child;
+  const Shimmer({super.key, required this.child});
+  @override
+  State<Shimmer> createState() => _ShimmerState();
+}
+
+class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
+  late final c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1300));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      c.stop();
+    } else if (!c.isAnimating) {
+      c.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.disableAnimationsOf(context)
+      ? widget.child
+      : AnimatedBuilder(
+          animation: c,
+          child: widget.child,
+          builder: (_, child) => ShaderMask(
+            blendMode: BlendMode.srcATop,
+            shaderCallback: (r) => LinearGradient(
+              begin: Alignment(-2.4 + 4 * c.value, -0.2),
+              end: Alignment(-1.0 + 4 * c.value, 0.2),
+              colors: const [Color(0x00FFFFFF), Color(0x22FFFFFF), Color(0x00FFFFFF)],
+            ).createShader(r),
+            child: child,
+          ),
+        );
+}
+
+/// A soft wash of colour behind the top of a tab.
+class Aurora extends StatelessWidget {
+  const Aurora({super.key});
+  @override
+  Widget build(BuildContext context) => const IgnorePointer(
+        child: SizedBox(
+          height: 380,
+          width: double.infinity,
+          child: DecoratedBox(
+            decoration: BoxDecoration(gradient: RadialGradient(center: Alignment(-0.9, -1.1), radius: 1.25, colors: [Color(0x3334D399), Color(0x0034D399)])),
+            child: DecoratedBox(
+              decoration: BoxDecoration(gradient: RadialGradient(center: Alignment(1.1, -1.0), radius: 1.15, colors: [Color(0x334F6BFF), Color(0x004F6BFF)])),
+            ),
+          ),
+        ),
+      );
+}
+
 /// A chip that filters or sorts: filled when it's on.
-Widget pickChip(String label, bool on, VoidCallback onTap, {IconData? icon}) => Material(
-      color: on ? C.accent : C.panel,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: on ? C.accent : C.stroke)),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (icon != null) ...[Icon(icon, size: 16, color: on ? Colors.black : C.muted), const SizedBox(width: 6)],
-            Text(label, style: TextStyle(color: on ? Colors.black : C.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
-          ]),
+Widget pickChip(String label, bool on, VoidCallback onTap, {IconData? icon}) => Semantics(
+      button: true,
+      selected: on,
+      child: Material(
+        color: on ? C.accent : C.panel,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13), side: BorderSide(color: on ? C.accent : C.stroke)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (icon != null) ...[Icon(icon, size: 16, color: on ? Colors.black : C.muted), const SizedBox(width: 6)],
+              Text(label, style: TextStyle(color: on ? Colors.black : C.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+            ]),
+          ),
         ),
       ),
     );

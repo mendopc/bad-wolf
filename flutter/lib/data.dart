@@ -748,6 +748,9 @@ class Addons {
           seeders: n(o['seeders'])?.toInt(),
           size: n(o['size'])?.toInt(),
           format: (o['format'] ?? '').toString(),
+          formats: [for (final f in (o['formats'] is List ? o['formats'] as List : const [])) '$f'],
+          pack: o['pack'] == true,
+          check: (o['check'] ?? '').toString(),
           release: (o['title'] ?? '').toString(),
           indexer: (o['indexer'] ?? '').toString(),
           score: n(o['score'])?.toDouble()));
@@ -769,6 +772,17 @@ class Addons {
       return false;
     }
   }
+}
+
+/// Every format among some files, best first: ["Dune.epub", "Dune.azw3"] -> [EPUB, Kindle].
+List<String> formatsIn(Iterable<String> files) {
+  const kinds = {
+    'epub': 'EPUB', 'pdf': 'PDF', 'azw': 'Kindle', 'azw3': 'Kindle', 'mobi': 'Kindle', 'kfx': 'Kindle', 'prc': 'Kindle', 'cbz': 'Comic', 'cbr': 'Comic', //
+    'm4b': 'M4B', 'mp3': 'MP3', 'm4a': 'M4A', 'aac': 'AAC', 'flac': 'FLAC', 'ogg': 'OGG', 'opus': 'OPUS',
+  };
+  const order = ['EPUB', 'PDF', 'Kindle', 'M4B', 'MP3', 'M4A', 'AAC', 'FLAC', 'OGG', 'OPUS', 'Comic'];
+  final got = {for (final f in files) kinds[f.trim().split('.').last.toLowerCase()]};
+  return order.where(got.contains).toList();
 }
 
 /// How the places an addon searches are doing, by name. An addon that doesn't report leaves this empty.
@@ -793,12 +807,24 @@ class AddonSource {
   final List<Chapter> chapters;
   // Optional extras an addon can send so the app can rank copies by how soon they'll be ready.
   final String infoHash, format, _release, _indexer;
+
+  /// Every format found among its files, best first (empty when nobody has looked inside).
+  final List<String> formats;
+
+  /// The addon says it holds several books.
+  final bool pack;
+
+  /// A Usenet copy: asks the addon to look inside for the format.
+  final String check;
   final int? seeders, size;
   final double? score;
   const AddonSource(this.addon, this.name, this.kind, this.url, this.detail, this.chapters,
-      {this.infoHash = '', this.format = '', String release = '', String indexer = '', this.seeders, this.size, this.score})
+      {this.infoHash = '', this.format = '', this.formats = const [], this.pack = false, this.check = '', String release = '', String indexer = '', this.seeders, this.size, this.score})
       : _release = release,
         _indexer = indexer;
+
+  AddonSource withFormats(List<String> f) => AddonSource(addon, name, kind, url, detail, chapters,
+      infoHash: infoHash, format: f.first, formats: f, pack: pack, check: check, release: _release, indexer: _indexer, seeders: seeders, size: size);
 
   /// The copy's own full name. Addons that don't send it put it last in their details line.
   String get release {
@@ -1248,6 +1274,8 @@ class Series {
 
   /// The part of a title that names the book: "Dune: Messiah" -> "Dune", but "Percy Jackson and the Olympians,
   /// Book One: The Lightning Thief" starts with the series, so the book is what follows the colon.
+  static String shortTitle(String t) => _short(t);
+
   static String _short(String t) {
     final i = t.indexOf(':');
     if (i > 0 && _seriesPrefix.hasMatch(t.substring(0, i).trim())) {
@@ -2098,21 +2126,41 @@ class TorBox {
   }
 
   /// Which of these torrents TorBox already has cached (they're ready in seconds, whatever the seeders).
+  /// The names of the files inside a torrent, by info hash, once TorBox has said. They give the format when the
+  /// release name doesn't.
+  static final Map<String, List<String>> filesOf = {};
+
+  static void _keepFiles(String hash, Object? files) {
+    if (files is! List || files.isEmpty) return;
+    final l = [for (final f in files.take(400)) f is Map ? '${f['name'] ?? f['short_name'] ?? ''}' : '$f'].where((n) => n.isNotEmpty).toList();
+    if (l.isNotEmpty) filesOf[hash] = l;
+  }
+
   static Future<Set<String>> cached(String key, Iterable<String> hashes) async {
     final list = hashes.where((h) => h.length == 40).toSet().toList();
     final out = <String>{};
     for (var i = 0; i < list.length; i += 50) {
       final chunk = list.sublist(i, math.min(i + 50, list.length));
       try {
-        final j = jsonDecode(await Net.text('$base/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=false', auth: key));
+        String url(bool files) => '$base/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=$files';
+        // Ask for the file names too; if that's too much for TorBox, just ask which ones it has.
+        final j = jsonDecode(await Net.text(url(true), auth: key).timeout(const Duration(seconds: 8)).catchError((_) => Net.text(url(false), auth: key)));
         final d = j is Map ? j['data'] : null;
         if (d is List) {
           for (final x in d) {
-            if (x is Map && x['hash'] != null) out.add(x['hash'].toString().toLowerCase());
+            if (x is Map && x['hash'] != null) {
+              final h = x['hash'].toString().toLowerCase();
+              out.add(h);
+              _keepFiles(h, x['files']);
+            }
           }
         } else if (d is Map) {
           for (final e in d.entries) {
-            if (e.value != null && e.value != false) out.add(e.key.toString().toLowerCase());
+            if (e.value != null && e.value != false) {
+              final h = e.key.toString().toLowerCase();
+              out.add(h);
+              if (e.value is Map) _keepFiles(h, (e.value as Map)['files']);
+            }
           }
         }
       } catch (_) {}
@@ -2129,7 +2177,10 @@ class TorBox {
         if (!(d['download_finished'] == true || d['download_present'] == true)) continue;
         final h = (d['hash'] ?? '').toString().toLowerCase();
         final id = d['id'];
-        if (h.length == 40 && id is num) out[h] = id.toInt();
+        if (h.length == 40 && id is num) {
+          out[h] = id.toInt();
+          _keepFiles(h, d['files']);
+        }
       }
     } catch (_) {}
     return out;

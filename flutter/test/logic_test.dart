@@ -68,6 +68,63 @@ void main() {
         ['Dune', 'Dune Messiah', 'Children of Dune', 'Dune, Dune Messiah, Children of Dune', 'Dune: House Atreides', 'Dune Study Guide']);
   });
 
+  test('only the picked book: packs and other books are kept apart', () {
+    const f = 'Frank Herbert';
+    CopyFit dune(String n) => fitOf('Dune', f, n);
+    for (final n in ['Dune by Frank Herbert EPUB', 'Frank Herbert - Dune (Unabridged) M4B', 'Dune - Frank Herbert (1965) [Retail]', 'Dune (Audiobook)(Fiction)',
+      'Dune.Frank.Herbert.EPUB', 'Frank Herbert - Dune read by Scott Brick', 'Dune Complete Unabridged Frank Herbert MP3']) {
+      expect(dune(n), CopyFit.exact, reason: n);
+    }
+    for (final n in ['Dune Volumes 1 - 6 - Frank Herbert', 'Prelude to Dune complete series by Frank Herbert [EPUB, AZW3]', 'Dune Trilogy Frank Herbert', 'Frank Herbert 6 books']) {
+      expect(dune(n), CopyFit.pack, reason: n);
+    }
+    for (final n in ['Dune Messiah by Frank Herbert EPUB', 'CHAPTERHOUSE: DUNE — FRANK HERBERT', 'Dune House Atreides Brian Herbert', 'Frank Herbert-Dune Der Wuestenplanet']) {
+      expect(dune(n), CopyFit.other, reason: n);
+    }
+    const m = 'Matt Dinniman';
+    expect(fitOf('Dungeon Crawler Carl', m, 'Dungeon Crawler Carl (Dungeon Crawler Carl 01) by Matt Dinniman (Audiobook)(Fiction)'), CopyFit.exact);
+    expect(fitOf('Carl’s Doomsday Scenario', m, "Dungeon Crawler Carl 02 - Carl's Doomsday Scenario"), CopyFit.exact);
+    expect(fitOf("Carl's Doomsday Scenario", m, 'Matt Dinniman - Dungeon Crawler Carl 02 - Carl_s Doomsday Scenario M4B'), CopyFit.exact);
+    expect(fitOf('The Gate of the Feral Gods', m, 'The Gate of the Feral Gods: Dungeon Crawler Carl, Book 4'), isNot(CopyFit.pack));
+    expect(fitOf('The Midnight Library', 'Matt Haig', 'Midnight Library The Matt Haig'), CopyFit.exact);
+    expect(fitOf('The Midnight Library', 'Matt Haig', 'The.Midnight.Library.by.Matt.Haig'), CopyFit.exact);
+    expect(fitOf('The Complete Sherlock Holmes', 'Arthur Conan Doyle', 'The Complete Sherlock Holmes - Arthur Conan Doyle EPUB'), CopyFit.exact);
+  });
+
+  test('a graphic novel is not the novel', () {
+    AppleBooks.about['apple:9001'] = 'The bestselling novel, now a stunning graphic novel adapted and illustrated by Fred Fordham.';
+    final l = <CatBook>[];
+    addTo(l, CatBook(const Ebook(1, 'The Midnight Library', 'Matt Haig & Fred Fordham', 'g', 'apple:9001')));
+    addTo(l, CatBook(const Ebook(2, 'The Midnight Library', 'Matt Haig', 'n', 'ol:/works/OL9W'), year: 2019, pages: 304, editions: 40));
+    expect([for (final b in orderBooks(l, 'the midnight library')) (b.author, b.kind, b.pages)], [('Matt Haig', '', 304), ('Matt Haig & Fred Fordham', 'Graphic novel', 0)]);
+    // Without a word about it, the plain entry still keeps its own cover and author.
+    final m = <CatBook>[];
+    addTo(m, CatBook(const Ebook(2, 'The Midnight Library', 'Matt Haig', 'n', 'ol:/works/OL9W')));
+    addTo(m, CatBook(const Ebook(3, 'The Midnight Library', 'Matt Haig & Fred Fordham', 'g', 'apple:9002')));
+    expect((m.length, m.first.e.cover), (1, 'n'));
+  });
+
+  test('authors: whoever wrote the top book, then name matches', () {
+    final l = [book('Dune', 'Frank Herbert'), book('Dune Messiah', 'Frank Herbert'), book('Dune: House Atreides', 'Brian Herbert'), book('Dune: House Harkonnen', 'Brian Herbert'), book('Dune Buggies', 'Bob Smith')];
+    expect([for (final a in orderAuthors('dune', l, [CatAuthor('Kyra Dune', works: 39)])) a.name], ['Frank Herbert', 'Brian Herbert', 'Kyra Dune']);
+    expect(orderAuthors('matt haig', [book('A Life of Matt Haig', 'Someone'), book('The Humans', 'Matt Haig')], [CatAuthor('Matt Haig', works: 60)]).first.name, 'Matt Haig');
+  });
+
+  test('formats come from the files inside', () {
+    expect(formatsIn(['Dune/Dune.azw3', 'Dune/Dune.epub', 'readme.txt']), ['EPUB', 'Kindle']);
+    expect(formatsIn(['a.part01.rar']), isEmpty);
+    TorBox.filesOf['d' * 40] = ['Dune.epub'];
+  });
+
+  test('copies that are the same thing are one entry', () {
+    final (good, _) = rankWith([
+      copy('The Midnight Library by Matt Haig EPUB', hash: '1' * 40, seeders: 57, size: 1200000),
+      copy('The Midnight Library by Matt Haig EPUB', hash: '2' * 40, seeders: 20, size: 1210000),
+      copy('The Midnight Library by Matt Haig EPUB', hash: '3' * 40, seeders: 20, size: 9000000),
+    ], const {}, const {});
+    expect([for (final g in groupCopies(good)) g.length], [2, 1]);
+  });
+
   test('narrator and abridged only when the name says so', () {
     expect(narratorOf('Dune (Unabridged) Read by Scott Brick M4B'), 'Scott Brick');
     expect(narratorOf('Dungeon Crawler Carl narrated by Jeff Hays'), 'Jeff Hays');

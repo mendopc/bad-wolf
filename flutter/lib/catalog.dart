@@ -49,13 +49,16 @@ class CatBook {
 
   /// In a book catalog (not only the audiobook one).
   bool text;
+  /// 'Graphic novel' or 'Adaptation' when it's a different work made from the book; '' for the book itself.
+  final String kind;
   int year, pages, editions, ratings, sources;
   String series;
   int? number;
   final String key;
-  CatBook(this.e, {this.audio, this.text = true, this.year = 0, this.pages = 0, this.editions = 0, this.ratings = 0, this.series = '', this.number})
+  CatBook(this.e, {this.audio, this.text = true, String? kind, this.year = 0, this.pages = 0, this.editions = 0, this.ratings = 0, this.series = '', this.number})
       : sources = 1,
-        key = '${titleKey(e.title)}|${_tokens(e.author).join(' ')}';
+        kind = kind ?? adaptationOf(e.title, e.author, AppleBooks.about[e.url] ?? ''),
+        key = '${titleKey(e.title)}|${_tokens(e.author).join(' ')}|${kind ?? adaptationOf(e.title, e.author, AppleBooks.about[e.url] ?? '')}';
 
   String get title => e.title;
   String get author => e.author;
@@ -87,14 +90,31 @@ final _boxRe = RegExp(
 bool isBoxSet(String title) => _boxRe.hasMatch(title) || ','.allMatches(title).length >= 2;
 bool isAboutBook(String title) => _aboutRe.hasMatch(title);
 
+int _writers(String author) => author.split(RegExp(r'\s*(?:,|&|\band\b)\s*')).where((x) => x.trim().isNotEmpty).length;
+
+/// What kind of adaptation a listing is, or '' for the book itself. A title can say so on its own; a description only
+/// counts when somebody besides the author is credited, because plenty of novels mention their own graphic novel.
+String adaptationOf(String title, String author, String about) {
+  final t = title.toLowerCase();
+  if (RegExp(r'\bgraphic (novel|adaptation)\b|\bmanga\b|\bcomics?\b').hasMatch(t)) return 'Graphic novel';
+  if (RegExp(r"\b(young readers?'?s? edition|adapted for (young|children)|screenplay|stage play|dramati[sz]ed adaptation)\b").hasMatch(t)) return 'Adaptation';
+  if (_writers(author) < 2 || about.isEmpty) return '';
+  final d = about.toLowerCase();
+  if (RegExp(r'\bgraphic (novel|adaptation)\b|\bmanga\b|\bcomic book\b').hasMatch(d)) return 'Graphic novel';
+  return RegExp(r'\b(adapted (and illustrated )?(by|for|from)|adaptation of)\b').hasMatch(d) ? 'Adaptation' : '';
+}
+
 /// Puts a catalog entry into the list: into the book it already is, or as a new one.
 void addTo(List<CatBook> list, CatBook n) {
   final k = titleKey(n.title);
   for (final b in list) {
-    if (titleKey(b.title) != k || !sameWriter(b.author, n.author)) continue;
+    if (b.kind != n.kind || titleKey(b.title) != k || !sameWriter(b.author, n.author)) continue;
     b.sources++;
-    // Apple's entry has the better cover, release date and description: use it once it's known.
-    if (n.text && (!b.text || (n.e.url.startsWith('apple:') && !b.e.url.startsWith('apple:')))) b.e = n.e;
+    // Apple's entry has the better cover, release date and description: use it once it's known. An entry that credits
+    // someone extra may be another version of the book, so it never takes over from the plain one.
+    final better = n.e.url.startsWith('apple:') && !b.e.url.startsWith('apple:') && _writers(n.author) <= _writers(b.author);
+    final plainer = n.e.url.startsWith('apple:') && _writers(n.author) < _writers(b.author);
+    if (n.text && (!b.text || better || plainer)) b.e = n.e;
     b.text = b.text || n.text;
     b.audio ??= n.audio;
     if (b.year == 0 || (n.year > 0 && n.year < b.year)) b.year = n.year;
@@ -127,6 +147,7 @@ double _score(CatBook b, String q) {
   if (b.title.toLowerCase().startsWith(q.toLowerCase().trim())) s += 10;
   if (isAboutBook(b.title)) s -= 70;
   if (isBoxSet(b.title)) s -= 40;
+  if (b.kind.isNotEmpty) s -= 45;
   if (!b.english) s -= 60;
   return s;
 }
@@ -151,7 +172,7 @@ List<CatBook> orderBooks(List<CatBook> all, String q, {SeriesInfo? info, String 
     if (isAboutBook(b.title) && !wantsAbout) return 6;
     if (!b.english) return 5;
     final same = sameWriter(b.author, first.author) && first.author.isNotEmpty && b.author.isNotEmpty;
-    if (isBoxSet(b.title) && !wantsBox) return same ? 3 : 4;
+    if (isBoxSet(b.title) && !wantsBox || b.kind.isNotEmpty) return same ? 3 : 4;
     if (same && (mine(b) || (sk.isNotEmpty && _tokens(b.series).join(' ') == sk))) return 1;
     return same ? 2 : 4;
   }
@@ -298,7 +319,7 @@ class CatalogSearch extends ChangeNotifier {
     final m = <String, List<CatBook>>{};
     final names = <String, String>{};
     for (final b in books) {
-      if (b.series.isEmpty || isBoxSet(b.title) || !b.english) continue;
+      if (b.series.isEmpty || isBoxSet(b.title) || !b.english || b.kind.isNotEmpty) continue;
       final k = '${_tokens(b.series).join(' ')}|${_tokens(b.author).isEmpty ? '' : _tokens(b.author).last}';
       names.putIfAbsent(k, () => b.series);
       m.putIfAbsent(k, () => []).add(b);
@@ -307,20 +328,47 @@ class CatalogSearch extends ChangeNotifier {
     return out;
   }
 
-  List<CatAuthor> get authors {
-    final out = [for (final a in _found) CatAuthor(a.name, key: a.key, works: a.works)];
-    for (final b in books) {
-      if (b.author.isEmpty || !b.english || isAboutBook(b.title)) continue;
-      final a = out.where((x) => sameWriter(x.name, b.author)).firstOrNull;
-      if (a != null) {
-        a.here++;
-        if (a.key.isEmpty) a.key = authorKeys[b.author.toLowerCase()] ?? '';
-      } else {
-        out.add(CatAuthor(b.author, key: authorKeys[b.author.toLowerCase()] ?? '', here: 1));
-      }
+  /// The author of the top book first, then whoever wrote most of the results, then people who only share the name typed.
+  /// When it's an author who was searched for, they come first.
+  List<CatAuthor> get authors => orderAuthors(q, books, _found);
+}
+
+List<CatAuthor> orderAuthors(String q, List<CatBook> books, List<CatAuthor> named) {
+  final out = <CatAuthor>[];
+  final close = books.where((b) => b.author.isNotEmpty && b.english && !isAboutBook(b.title)).toList();
+  for (final b in close) {
+    // One name per author: "Matt Haig & Fred Fordham" is listed as Matt Haig.
+    final name = b.author.split(RegExp(r'\s*(?:&|,(?! ?jr)|\band\b)\s*', caseSensitive: false)).first.trim();
+    if (name.isEmpty) continue;
+    final a = out.where((x) => sameWriter(x.name, name)).firstOrNull;
+    if (a != null) {
+      a.here++;
+    } else {
+      out.add(CatAuthor(name, key: authorKeys[name.toLowerCase()] ?? authorKeys[b.author.toLowerCase()] ?? '', here: 1));
     }
-    return out.take(24).toList();
   }
+  final top = out.firstOrNull;
+  // Somebody with one loosely related book isn't what was searched for.
+  final titleHit = {for (final b in close) if (titleKey(b.title) == titleKey(q)) b.author};
+  out.removeWhere((a) => a != top && a.here < 2 && !titleHit.any((n) => sameWriter(n, a.name)));
+  final rest = out.skip(1).toList()..sort((a, b) => b.here.compareTo(a.here));
+  final list = [if (top != null) top, ...rest];
+  for (final n in named) {
+    final a = list.where((x) => sameWriter(x.name, n.name)).firstOrNull;
+    if (a != null) {
+      a.works = math.max(a.works, n.works);
+      if (a.key.isEmpty) a.key = n.key;
+    } else {
+      list.add(CatAuthor(n.name, key: n.key, works: n.works));
+    }
+  }
+  // An author's full name was typed, and no book is called that.
+  final want = _tokens(q);
+  if (want.length >= 2 && titleHit.isEmpty) {
+    final i = list.indexWhere((a) => _tokens(a.name).toSet().containsAll(want));
+    if (i > 0) list.insert(0, list.removeAt(i));
+  }
+  return list.take(12).toList();
 }
 
 /// Everything by one author, best known first.
@@ -357,4 +405,56 @@ String abridgedOf(String release) {
   final t = release.toLowerCase();
   if (RegExp(r'\bunabridged\b').hasMatch(t)) return 'Unabridged';
   return RegExp(r'\babridged\b').hasMatch(t) ? 'Abridged' : '';
+}
+
+// ---------- is this file the book that was picked? ----------
+
+enum CopyFit { exact, pack, other }
+
+const _noise = {
+  'epub', 'pdf', 'mobi', 'azw', 'azw3', 'kfx', 'prc', 'fb2', 'djvu', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'kbps', 'kbs', 'vbr', //
+  'retail', 'ebook', 'ebooks', 'audiobook', 'audiobooks', 'audio', 'en', 'eng', 'english', 'us', 'uk', 'abridged', 'unabridged', 'web', 'scan', 'ocr', 'hq',
+  'repack', 'proper', 'revised', 'expanded', 'updated', 'reissue', 'paperback', 'hardcover', 'kindle', 'mp', 'read', 'narrated', 'pack', 'multi', 'format',
+  'formats', 'fiction', 'nonfiction', 'vo', 'trilogy', 'series', 'saga', 'collection', 'complete', 'box', 'set', 'boxed', 'books', 'book', 'omnibus', 'vol',
+  'volume', 'edition', 'novel', 'novels', 'full', 'cast', 'dramatization', 'dramatized', 'illustrated', 'anniversary', 'deluxe', 'special', 'original',
+  'chapterised', 'chapterized', 'or', 'on', 'for', 'with', 'de', 'la', 'le',
+};
+
+final _manyRe = RegExp(
+    r'\b(\d+\s*(books|epubs|novels|tomos|audiobooks)|(books?|vols?|volumes?|t|tomes?|#)\s*\d{1,2}\s*(-|\u2013|to|&)\s*#?\d{1,2}|(?<![\d-])0?1\s*(-|\u2013|to)\s*\d{1,2}(?![\d-])|box(ed)?\s*set|omnibus|trilogy|duology|saga|collection|bundle|complete(?!\s*(and|&|\+)?\s*unabridged)|series pack|pack)\b',
+    caseSensitive: false);
+
+/// Whether a copy is the book that was picked, a pack of several books, or something else (or too unclear to tell).
+/// The same rules the addon uses: every word of the title is there, and every other word is the author, a format,
+/// a year, a narrator, or the series in front of a book number.
+CopyFit fitOf(String title, String author, String release, {bool pack = false}) {
+  final tight = release.replaceAllMapped(RegExp(r"([a-z])[_.]s\b", caseSensitive: false), (m) => '${m[1]}s');
+  // The book's own title may say "Collection" or "Trilogy": that doesn't make it a pack.
+  var rest = ' ${tight.replaceAll(RegExp(r'[_.]+'), ' ')} ';
+  for (final w in _tokens(title)) {
+    rest = rest.replaceFirst(RegExp('\\b${RegExp.escape(w)}\\b', caseSensitive: false), ' ');
+  }
+  final many = pack || _manyRe.hasMatch(rest);
+  if (many && !isBoxSet(title)) return CopyFit.pack;
+  List<String> w(String s) => _tokens(s).where((x) => !_stop.contains(x)).toList();
+  final want = w(Series.shortTitle(title));
+  if (want.isEmpty) return CopyFit.exact;
+  final cleaned = tight
+      .replaceAll(RegExp(r'[(\[][^)\]]*\b(read|narrated|performed)\s+by\b[^)\]]*[)\]]', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'\b(read|narrated|performed)\s+by\s+[^-\[\]()]+', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'[(\[][^)\]]*\d[^)\]]*[)\]]'), ' ');
+  final got = w(cleaned);
+  bool near(Set<String> s, String x) => s.contains(x) || s.contains('${x}s') || (x.endsWith('s') && s.contains(x.substring(0, x.length - 1)));
+  if (!want.every((x) => near(got.toSet(), x))) return CopyFit.other;
+  final a = w(author);
+  final names = {...a, a.where((x) => x.length == 1).join()}..remove('');
+  final own = w(title).toSet();
+  bool extra(String x) => !near(own, x) && !near(names, x) && !_noise.contains(x) && !RegExp(r'^\d+(st|nd|rd|th|kbps|kbs|k|khz|bit|mb|gb)?$').hasMatch(x);
+  if (!got.any(extra)) return CopyFit.exact;
+  for (var at = 1; at + want.length <= got.length; at++) {
+    if (![for (var k = 0; k < want.length; k++) near({got[at + k]}, want[k])].every((x) => x)) continue;
+    final before = got.take(at).where((x) => !near(names, x) && !_noise.contains(x)).toList();
+    if (before.isNotEmpty && RegExp(r'^\d{1,2}$').hasMatch(before.last) && !got.skip(at + want.length).any(extra)) return CopyFit.exact;
+  }
+  return CopyFit.other;
 }

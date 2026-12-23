@@ -447,9 +447,9 @@ class MiniPlayer extends StatelessWidget {
       );
 
   Widget _bar(BuildContext context, Book b) => Padding(
-        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        padding: const EdgeInsets.only(bottom: 8),
         child: Material(
-          color: C.card,
+          color: const Color(0xF21A202A),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: C.stroke)),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -800,7 +800,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     child: Container(
                       width: 74,
                       height: 74,
-                      decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
+                      decoration: const BoxDecoration(gradient: C.go, shape: BoxShape.circle, boxShadow: [BoxShadow(color: Color(0x5534D399), blurRadius: 28, offset: Offset(0, 8))]),
                       child: wait
                           ? const Padding(padding: EdgeInsets.all(23), child: CircularProgressIndicator(strokeWidth: 3, color: Colors.black))
                           : Icon(playing ? Icons.pause : Icons.play_arrow, color: Colors.black, size: 40),

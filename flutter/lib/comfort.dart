@@ -111,7 +111,7 @@ class Power {
   }
 
   static Future<void> check() async {
-    var on = false;
+    var save = false;
     if (Store.autoSaver) {
       try {
         final b = Battery();
@@ -121,13 +121,13 @@ class Power {
         try {
           low = await b.isInBatterySaveMode;
         } catch (_) {}
-        on = shouldSave(level: level, lowPower: low, charging: s == BatteryState.charging || s == BatteryState.full, below: Store.autoSaverAt);
+        save = shouldSave(level: level, lowPower: low, charging: s == BatteryState.charging || s == BatteryState.full, below: Store.autoSaverAt);
       } catch (_) {
-        on = auto; // no answer: leave it as it is
+        save = auto; // no answer: leave it as it is
       }
     }
-    if (on == auto) return;
-    auto = on;
+    if (save == auto) return;
+    auto = save;
     Comfort._picked = false;
     Comfort.touch();
   }

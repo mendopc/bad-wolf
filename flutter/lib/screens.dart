@@ -260,7 +260,10 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     opts.add(('Book details', Icons.info_outline, () => openItem(context, i)));
     if (Store.ebooks().any((x) => x.id == e.id)) {
       opts.add(('Change cover', Icons.image_outlined, () => changeCover(context, e)));
-      opts.add(('Set series', Icons.format_list_numbered, () => seriesDialog(context, e)));
+      opts.add(('Set series', Icons.format_list_numbered, () {
+        final own = Store.ownSeries(e.id);
+        seriesDialog(context, own?.$1 ?? Store.seriesOf(e.title, e.author) ?? '', own?.$2, (s, n) => Store.setOwnSeries(e.id, s, n));
+      }));
       opts.add(('Fix name and cover', Icons.auto_fix_high, () => offerCleanup(context, e, quiet: false)));
       opts.add(('Edit name', Icons.edit, () => renameDialog(context, e.title, e.author, (t, a) {
             final renamed = e.copyWith(title: t, author: a);
@@ -301,7 +304,18 @@ Future<void> bookMenu(BuildContext context, Item i) async {
     opts.add(('Book details', Icons.info_outline, () => openItem(context, i)));
     if (inLibrary) {
       opts.add(('Change cover', Icons.image_outlined, () => changeAudioCover(context, b)));
-      opts.add(('Edit name', Icons.edit, () => renameDialog(context, b.title, b.author, (t, a) => Store.addBook(Book(b.id, t, a)))));
+      opts.add(('Set series', Icons.format_list_numbered, () {
+        final own = Store.ownAudioSeries(b.id);
+        seriesDialog(context, Store.audioSeries(b) ?? '', own?.$2, (s, n) {
+          Store.setOwnAudioSeries(b.id, s, n);
+          if (s.trim().isEmpty) Store.setSeriesOf(b.title, b.author, '');
+        });
+      }));
+      opts.add(('Fix name and cover', Icons.auto_fix_high, () => fixAudiobook(context, b)));
+      opts.add(('Edit name', Icons.edit, () => renameDialog(context, b.title, b.author == 'In your TorBox' ? '' : b.author, (t, a) {
+            Store.nameBook(b.id, t, a, byHand: true);
+            matchAudioAfterRename(context, Book(b.id, t, a));
+          })));
       opts.add(('Remove from Library', Icons.delete_outline, () async {
         final saved = Offline.files(b.id).any((f) => f.isNotEmpty);
         if (!saved) {
@@ -403,11 +417,9 @@ Future<void> renameDialog(BuildContext context, String title, String author, voi
 
 /// Lets the user name a book's series and its number by hand, for books the online sources don't know.
 /// Leave the series empty to forget it.
-Future<void> seriesDialog(BuildContext context, Ebook e) async {
-  final own = Store.ownSeries(e.id);
-  final known = own?.$1 ?? Store.seriesOf(e.title, e.author) ?? '';
+Future<void> seriesDialog(BuildContext context, String known, int? number, void Function(String, int?) save) async {
   final name = TextEditingController(text: known);
-  final numField = TextEditingController(text: own?.$2?.toString() ?? '');
+  final numField = TextEditingController(text: number?.toString() ?? '');
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -423,7 +435,7 @@ Future<void> seriesDialog(BuildContext context, Ebook e) async {
     ),
   );
   if (ok == true) {
-    Store.setOwnSeries(e.id, name.text, int.tryParse(numField.text.trim()));
+    save(name.text, int.tryParse(numField.text.trim()));
     refreshApp();
   }
 }
@@ -656,7 +668,7 @@ Future<List<Item>> torboxItems() async {
   for (final f in files) {
     if (isAudio(f.name)) {
       final id = 'tbx:${f.kind}:${f.downloadId}';
-      if (seen.add(id)) items.add(Item.a(Book(id, f.downloadName, 'In your TorBox')));
+      if (seen.add(id)) items.add(Item.a(Store.named(Book(id, f.downloadName, 'In your TorBox'))));
     } else {
       items.add(Item.e(Ebook(f.fileId + 1500000000, f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), 'In your TorBox', '',
           'tbx:${f.kind}:${f.downloadId}:${f.fileId}')));

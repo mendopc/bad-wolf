@@ -102,7 +102,7 @@ class _OpenedState extends State<_Opened> {
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (feed != null)
-            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, series: b.series, startAudio: mode == 2 || !b.text, settled: mode != 0, pages: b.pages)
+            CopiesPanel(feed!, key: ValueKey(b.key), title: b.title, author: b.author, cover: b.e.cover, audioCover: b.audio?.cover ?? '', series: b.series, number: b.number, startAudio: mode == 2 || !b.text, settled: mode != 0, pages: b.pages)
           else
             const Text('No addon is turned on, so there is nowhere to look for copies. Add one from the menu, under Addons.', style: TextStyle(color: C.muted, height: 1.4)),
           const SizedBox(height: 12),
@@ -236,7 +236,7 @@ class _SearchScreenState extends State<SearchScreen> {
       if (!(TorBox.matches(q, f.name) || TorBox.matches(q, f.downloadName))) continue;
       if (isAudio(f.name)) {
         final id = 'tbx:${f.kind}:${f.downloadId}';
-        if (seen.add(id)) out.add(Item.a(Book(id, f.downloadName, 'In your TorBox')));
+        if (seen.add(id)) out.add(Item.a(Store.named(Book(id, f.downloadName, 'In your TorBox'))));
       } else {
         out.add(Item.e(Ebook(f.fileId + 1500000000, f.name.replaceAll(RegExp(r'\.[^.]+$'), ''), 'In your TorBox', '', 'tbx:${f.kind}:${f.downloadId}:${f.fileId}')));
       }

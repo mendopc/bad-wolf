@@ -450,6 +450,70 @@ String partOf(String release) {
   return m == null || m[2] == '-' || m[2] == '&' ? '' : 'Part ${int.parse(m[1]!)}';
 }
 
+// ---------- which book is this audiobook? ----------
+
+/// The ways to read a download's name as "title", each with the words it may also hold (series, brackets).
+List<(String, Set<String>)> audioNames(String name) {
+  final extra = <String>{};
+  var s = stripAsin(Meta.decode(name));
+  final open = s.replaceAllMapped(RegExp(r'[(\[{]([^)\]}]*)([)\]}]|$)'), (m) {
+    extra.addAll(Meta.words(m[1]!));
+    return ' ';
+  });
+  if (Meta.words(open).isNotEmpty) s = open;
+  s = s
+      .replaceAll(RegExp(r'\bgraphic[\s._-]*audio\b', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'\b(read|narrated|performed)[\s._]+by[\s._]+[^-\[\]()]+', caseSensitive: false), ' ');
+  final noPart = s.replaceAll(_partRe, ' ');
+  if (Meta.words(noPart).isNotEmpty) s = noPart;
+  s = Meta.clean(s.trim().replaceAll(RegExp(r'(?<=\w)[._]+(?=\w)'), ' '));
+  final out = <(String, Set<String>)>[];
+  // "Dungeon Crawler Carl 02 - Carl's Doomsday Scenario": the title is what follows the number.
+  final n = RegExp(r'^(.*?)\b\d{1,2}\s*[-:\u2013]\s*(\S.{2,})$').firstMatch(s);
+  if (n != null) out.add((n[2]!, {...extra, ...Meta.words(n[1]!)}));
+  final colon = s.indexOf(':');
+  if (colon > 2) out.add((s.substring(0, colon), {...extra, ...Meta.words(s.substring(colon))}));
+  out.add((s, extra));
+  return out;
+}
+
+/// The one of [hits] that this name is clearly about, with its proper title. Every word of the hit's title has to be in the
+/// name, and every other word of the name has to be the author, the series, a narrator at the end or a format. Null if unsure.
+BookMatch? matchAudio(String name, String author, List<Ebook> hits) {
+  if (author == 'In your TorBox') author = '';
+  bool near(Set<String> s, String x) => s.contains(x) || s.contains('${x}s') || (x.endsWith('s') && s.contains(x.substring(0, x.length - 1)));
+  final odd = RegExp(r'dramati[sz]ed|\bpart \d|\babridged', caseSensitive: false);
+  for (final (text, extra) in audioNames(name)) {
+    final parts = [for (final x in text.split(RegExp(r'\s+[-\u2013]\s+'))) Meta.words(x)];
+    BookMatch? best;
+    var top = 0.0;
+    for (final h in hits) {
+      if (Covers.notTheBook.hasMatch(h.title) && !Covers.notTheBook.hasMatch(name)) continue;
+      if (author.trim().isNotEmpty && !Meta.words(author).any((w) => w.length > 2 && Meta.words(h.author).contains(w))) continue;
+      final title = Series.shortTitle(editionless(h.title));
+      final want = Meta.words(title), by = Meta.words(h.author);
+      if (want.isEmpty) continue;
+      final known = {...want, ...by, ...extra, ...Meta.words(h.title), ...Meta.words(author)};
+      // "Title - Author - Someone": what comes after the author is a narrator or a note.
+      final have = <String>{};
+      for (final p in parts) {
+        final whole = want.every((w) => near(have, w));
+        have.addAll(p);
+        if (whole && by.any((w) => w.length > 2 && p.contains(w))) break;
+      }
+      if (!want.every((w) => near(have, w))) continue;
+      if (have.any((w) => !near(known, w) && !_noise.contains(w) && !RegExp(r'^\d+(kbps|kbs|k|khz|bit|mb|gb)?$').hasMatch(w))) continue;
+      final score = want.length + (by.any(have.contains) ? 1 : 0) - (odd.hasMatch(h.title) && !odd.hasMatch(name) ? 0.5 : 0);
+      if (score > top) {
+        top = score;
+        best = BookMatch(title, h.author, h.cover);
+      }
+    }
+    if (best != null) return best;
+  }
+  return null;
+}
+
 // ---------- is this file the book that was picked? ----------
 
 enum CopyFit { exact, pack, other }

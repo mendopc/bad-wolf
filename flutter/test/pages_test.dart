@@ -419,4 +419,40 @@ void main() {
     expect(find.byIcon(Icons.play_arrow), findsNothing);
     await done(t);
   });
+
+  testWidgets('audiobooks: proper names, series sections and the options to fix them', (t) async {
+    await prefs();
+    const maas = 'Sarah J. Maas', acotar = 'A Court of Thorns and Roses';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    void add(String id, String raw, String title, int n) {
+      Store.addBook(Book(id, raw, 'In your TorBox'));
+      Store.p.setInt('atried2_$id', now); // nothing here may use the network
+      Store.nameBook(id, title, maas);
+      Store.setOwnAudioSeries(id, n == 1 ? 'The A Court of Thorns and Roses Series' : acotar, n);
+    }
+
+    add('tbx:torrents:2', 'Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and', 'A Court of Mist and Fury', 2);
+    add('tbx:torrents:1', 'ACOTAR 1', acotar, 1);
+    Store.saveAudioProgress('tbx:torrents:2', 0, 6000);
+    // Played again under its download name: the proper name and the place in it stay.
+    Store.addBook(const Book('tbx:torrents:2', 'Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and', 'In your TorBox'));
+    expect(Store.library().first.title, 'A Court of Mist and Fury');
+    expect(Store.audioProgress('tbx:torrents:2')!.positionMs, 6000);
+    Store.librarySort = 5;
+    libraryKind.value = 2;
+    await phone(t, const Scaffold(body: LibraryScreen()));
+    expect(find.textContaining('·  audiobooks'), findsOneWidget); // one series, whichever way its name is written
+    expect(find.text('A Court of Mist and Fury'), findsOneWidget);
+    late BuildContext c;
+    await phone(t, Scaffold(body: Builder(builder: (x) {
+      c = x;
+      return const SizedBox();
+    })));
+    bookMenu(c, Item.a(Store.library().first));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Fix name and cover', skipOffstage: false), findsOneWidget);
+    expect(find.text('Set series', skipOffstage: false), findsOneWidget);
+    await done(t);
+  });
 }

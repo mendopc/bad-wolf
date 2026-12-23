@@ -87,6 +87,7 @@ class Audio {
     save();
     error.value = null;
     _pausedAt = null;
+    b = Store.named(b);
     current.value = b;
     chapters = chs;
     Store.addBook(b);
@@ -442,7 +443,7 @@ class MiniPlayer extends StatelessWidget {
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
           alignment: Alignment.topCenter,
-          child: b == null ? const SizedBox(width: double.infinity) : _bar(context, b),
+          child: b == null ? const SizedBox(width: double.infinity) : _bar(context, Store.named(b)),
         ),
       );
 
@@ -681,7 +682,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final b = Audio.current.value;
+    final playing = Audio.current.value;
+    final b = playing == null ? null : Store.named(playing);
     if (b == null) return Scaffold(appBar: AppBar(), body: const EmptyNote(Icons.headphones_outlined, 'Nothing playing', 'Start an audiobook and its controls show up here.'));
     final p = Audio.player;
     final size = MediaQuery.sizeOf(context);

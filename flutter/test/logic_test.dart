@@ -112,6 +112,43 @@ void main() {
     expect([for (final n in ['X Part 1 M4B', 'X.Part.1-2', 'X Part 2 of 2', 'X', 'Party 5']) partOf(n)], ['Part 1', '', 'Part 2', '', '']);
   });
 
+  test('which book an audiobook download is', () {
+    const maas = 'Sarah J. Maas';
+    final hits = [
+      const Ebook(1, 'A Court of Thorns and Roses', maas, 'c1', ''),
+      const Ebook(2, 'A Court of Mist and Fury (Part 1 of 2) (Dramatized Adaptation): A Court of Thorns and Roses, Book 2', maas, 'c2', ''),
+      const Ebook(3, 'A Court of Mist and Fury: A Court of Thorns and Roses, Book 2', maas, 'c3', ''),
+      const Ebook(4, 'Summary of A Court of Mist and Fury', 'Someone Else', 'c4', ''),
+      const Ebook(5, 'Dune', 'Frank Herbert', 'd1', ''),
+      const Ebook(6, "Carl's Doomsday Scenario: Dungeon Crawler Carl, Book 2", 'Matt Dinniman', 'x2', ''),
+      const Ebook(7, 'Dungeon Crawler Carl', 'Matt Dinniman', 'x1', ''),
+    ];
+    String? m(String n, [String a = 'In your TorBox']) => matchAudio(n, a, hits)?.cover;
+    for (final n in [
+      'Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and',
+      'A.Court.of.Mist.and.Fury.Part.1-2.by.Sarah.J.Maas',
+      'A Court of Mist and Fury',
+      'A Court of Mist and Fury (Unabridged) [MP3 64kbps]',
+      'Maas, Sarah J - A Court of Thorns and Roses 02 - A Court of Mist and Fury',
+      'Sarah J Maas - ACOTAR 02 - A Court of Mist and Fury',
+      'A Court of Mist and Fury - Sarah J. Maas - Jennifer Ikeda',
+    ]) {
+      expect(m(n), 'c3', reason: n);
+    }
+    expect(matchAudio('Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and', '', hits)?.title, 'A Court of Mist and Fury');
+    expect(m('Sarah J. Maas - A Court of Thorns and Roses (A Court of Thorns a'), 'c1');
+    expect(m('Dungeon Crawler Carl 02 - Carl_s Doomsday Scenario'), isNot('x1'));
+    expect(m("Dungeon Crawler Carl 02 - Carl's Doomsday Scenario"), 'x2');
+    expect(m('Matt Dinniman - Dungeon Crawler Carl'), 'x1');
+    for (final n in ['Frank Herbert - Dune - Dune Messiah', 'Dune Messiah', 'Sarah J. Maas - Dwor Mgiel i Furii [PL] eds [MP3@128]', 'Sarah.J.Maas-A.Court.of.Splintered.Harmony', '']) {
+      expect(m(n), isNull, reason: n);
+    }
+    expect(m('Dune', 'Brian Aldiss'), isNull);
+    expect(seriesKey('The Dune Series'), seriesKey('Dune'));
+    expect(messyAudioName('A Court of Mist and Fury'), isFalse);
+    expect(messyAudioName('Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and'), isTrue);
+  });
+
   test('a graphic novel is not the novel', () {
     AppleBooks.about['apple:9001'] = 'The bestselling novel, now a stunning graphic novel adapted and illustrated by Fred Fordham.';
     final l = <CatBook>[];

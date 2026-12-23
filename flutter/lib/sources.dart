@@ -275,6 +275,8 @@ class CopiesPanel extends StatefulWidget {
   final SourceFeed feed;
   final String title, author, cover;
   final String series; // '' when unknown
+  final int? number;
+  final String audioCover; // the audiobook's own cover, when it has one
   final DateTime? notOutUntil;
 
   /// Only audiobook copies ("Find the audiobook").
@@ -290,6 +292,8 @@ class CopiesPanel extends StatefulWidget {
       required this.author,
       required this.cover,
       this.series = '',
+      this.number,
+      this.audioCover = '',
       this.notOutUntil,
       this.audioOnly = false,
       this.startAudio = false,
@@ -433,7 +437,15 @@ class _CopiesPanelState extends State<CopiesPanel> {
 
   Widget _group(List<RankedSource> g, {bool best = false, bool pack = false}) => _CopyGroup(g,
       key: ValueKey('${g.first.src.url}|${g.first.src.infoHash}'),
-      builder: (r, first) => CopyCard(r, title: widget.title, author: widget.author, cover: widget.cover, best: best && first, audioPage: widget.feed.audio, pages: widget.pages, pack: pack));
+      builder: (r, first) => CopyCard(r, title: widget.title, author: widget.author, cover: widget.cover, best: best && first, audioPage: widget.feed.audio, pages: widget.pages, pack: pack, pick: _pick(r)));
+
+  /// Only a copy of exactly this book takes over its name and cover.
+  Pick? _pick(RankedSource r) {
+    if (_fit(r) != CopyFit.exact || widget.author.isEmpty) return null;
+    final part = partOf(r.src.release);
+    return Pick(part.isEmpty || partOf(widget.title).isNotEmpty ? widget.title : '${widget.title} ($part)', widget.author, widget.audioCover.isNotEmpty ? widget.audioCover : widget.cover,
+        series: widget.series, number: widget.number);
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -805,7 +817,8 @@ class CopyCard extends StatelessWidget {
   final String title, author, cover;
   final bool best, audioPage, pack;
   final int pages;
-  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.best = false, this.audioPage = false, this.pages = 0, this.pack = false});
+  final Pick? pick;
+  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.best = false, this.audioPage = false, this.pages = 0, this.pack = false, this.pick});
 
   @override
   Widget build(BuildContext context) {
@@ -816,7 +829,7 @@ class CopyCard extends StatelessWidget {
       if (s.seeders != null) '${s.seeders} ${s.usenet ? (s.seeders == 1 ? 'grab' : 'grabs') : s.seeders == 1 ? 'seeder' : 'seeders'}',
       _via(s),
     ].where((x) => x.isNotEmpty).join('  \u00b7  ');
-    void open() => showSourceSheet(context, r, title, author, cover, audioPage, pages: pages, pack: pack);
+    void open() => showSourceSheet(context, r, title, author, cover, audioPage, pages: pages, pack: pack, pick: pick);
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Material(
@@ -856,7 +869,7 @@ class CopyCard extends StatelessWidget {
                   primary: best,
                   icon: s.kind == 'audio' ? Icons.play_arrow : s.kind == 'html' ? Icons.menu_book : (pack ? Icons.checklist : Icons.download),
                   // One book: straight to the download. A series pack opens the details box first, so you pick the books.
-                  onTap: pack ? open : () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId),
+                  onTap: pack ? open : () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, pick: pick),
                 ),
               ]),
             ]),
@@ -869,7 +882,7 @@ class CopyCard extends StatelessWidget {
 
 /// The box that opens when a copy is tapped: the full name and every detail, so you can tell if it's the right file
 /// before anything downloads.
-Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage, {int pages = 0, bool? pack}) {
+Future<void> showSourceSheet(BuildContext context, RankedSource r, String title, String author, String cover, bool audioPage, {int pages = 0, bool? pack, Pick? pick}) {
   final s = r.src;
   final kind = _kindOf(s, audioPage);
   final isPack = pack ?? kind.$2.contains('Pack');
@@ -911,7 +924,7 @@ Future<void> showSourceSheet(BuildContext context, RankedSource r, String title,
         const SizedBox(height: 16),
         PillButton(isPack ? 'Choose books' : (s.kind == 'audio' ? 'Play' : s.kind == 'html' ? 'Read' : 'Get this copy'), primary: true, onTap: () {
           Navigator.pop(c);
-          useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId);
+          useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, pick: pick);
         }),
         const SizedBox(height: 14),
         const Divider(),
@@ -987,7 +1000,7 @@ int _stableId(String s) {
   return 1700000000 + h % 300000000;
 }
 
-Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId}) async {
+Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId, Pick? pick}) async {
   switch (s.kind) {
     case 'epub':
       return addAndOpen(context, () async => Importer.importBytes(await Net.bytes(s.url), '$title.epub'), 'Downloading…');
@@ -1001,10 +1014,13 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
       return;
     case 'magnet':
     case 'torrent':
-      if (ownedId != null) return _fromOwned(context, ownedId);
-      return _viaTorBox(context, s, title);
+      if (ownedId != null) {
+        pick?.remember('torrents', ownedId);
+        return _fromOwned(context, ownedId);
+      }
+      return _viaTorBox(context, s, title, pick);
     case 'nzb':
-      return _viaTorBoxUsenet(context, s, title);
+      return _viaTorBoxUsenet(context, s, title, pick);
     default:
       toast(context, "Bad Wolf doesn't know how to open a '${s.kind}' source");
   }
@@ -1012,7 +1028,7 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
 
 // ---------- magnet / torrent: TorBox, then this phone ----------
 
-Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async {
+Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick? pick) async {
   final key = Store.apiKey;
   if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox…');
@@ -1023,9 +1039,13 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
     if (context.mounted) toast(context, 'TorBox: ${x.toString().replaceFirst('Exception: ', '')}');
     return;
   }
+  if (id != null) pick?.remember('torrents', id);
   refreshApp();
   if (!context.mounted) return;
-  id ??= await _findSent('torrents', title);
+  if (id == null) {
+    id = await _findSent('torrents', title);
+    if (id != null) pick?.remember('torrents', id);
+  }
   if (id == null) {
     if (context.mounted) toast(context, 'Sent. You can watch it in Downloads.');
     return;
@@ -1039,7 +1059,7 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title) async
 // ---------- nzb: TorBox's Usenet downloader, then this phone ----------
 // The addon fetches the NZB on the user's computer (so their indexer key never leaves it); TorBox does the downloading.
 
-Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title) async {
+Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title, Pick? pick) async {
   final key = Store.apiKey;
   if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox Usenet…');
@@ -1065,9 +1085,13 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title)
     }
     return;
   }
+  if (id != null) pick?.remember('usenet', id);
   refreshApp();
   if (!context.mounted) return;
-  id ??= await _findSent('usenet', title);
+  if (id == null) {
+    id = await _findSent('usenet', title);
+    if (id != null) pick?.remember('usenet', id);
+  }
   if (id == null) {
     if (context.mounted) toast(context, 'Sent. You can watch it in Downloads.');
     return;

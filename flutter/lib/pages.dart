@@ -97,7 +97,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       final own = Store.ownSeries(e.id);
       final s = own?.$1 ?? Store.seriesOf(e.title, e.author);
       if (s == null) unknown.add(e);
-      final name = s == null || s.isEmpty ? '' : canon.putIfAbsent(s.toLowerCase(), () => s);
+      final name = s == null || s.isEmpty ? '' : canon.putIfAbsent(seriesKey(s), () => s);
       groups.putIfAbsent(name, () => []).add(e);
     }
     if (unknown.isNotEmpty && !_looking) {
@@ -151,14 +151,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   /// Every ebook and audiobook in the library that belongs to this series (same name, any capitalisation).
   (List<Ebook>, List<Book>) _seriesMembers(String name) {
-    final key = name.toLowerCase();
+    final key = seriesKey(name);
     final ebooks = [
       for (final e in Store.ebooks())
-        if ((Store.ownSeries(e.id)?.$1 ?? Store.seriesOf(e.title, e.author) ?? '').toLowerCase() == key) e,
+        if (seriesKey(Store.ownSeries(e.id)?.$1 ?? Store.seriesOf(e.title, e.author) ?? '') == key) e,
     ];
     final audio = [
       for (final b in Store.library())
-        if ((Store.seriesOf(b.title, b.author) ?? '').toLowerCase() == key) b,
+        if (seriesKey(Store.audioSeries(b) ?? '') == key) b,
     ];
     return (ebooks, audio);
   }
@@ -234,15 +234,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   bool _fillingAudio = false;
+  static bool _lookingAudio = false;
 
   List<Widget> _audioBySeries(BuildContext context, List<Book> books) {
     final groups = <String, List<Book>>{};
+    final unknown = <Book>[];
+    final canon = <String, String>{};
     for (final b in books) {
-      groups.putIfAbsent(Store.seriesOf(b.title, b.author) ?? '', () => []).add(b);
+      final s = Store.audioSeries(b);
+      if (s == null && b.author.isNotEmpty && b.author != 'In your TorBox') unknown.add(b);
+      groups.putIfAbsent(s == null || s.isEmpty ? '' : canon.putIfAbsent(seriesKey(s), () => s), () => []).add(b);
     }
+    if (unknown.isNotEmpty && !_lookingAudio) {
+      _lookingAudio = true;
+      () async {
+        for (final b in unknown.take(20)) {
+          await fileAudioSeries(b);
+          await Future.delayed(const Duration(milliseconds: 500));
+        }
+        _lookingAudio = false;
+      }();
+    }
+    int? place(Book b) {
+      final o = Store.ownAudioSeries(b.id)?.$2;
+      return o != null ? o - 1 : Series.position(b.title);
+    }
+
     final names = groups.keys.where((k) => k.isNotEmpty).toList()..sort((a, b) => _sortTitle(a).compareTo(_sortTitle(b)));
     int order(Book a, Book b) {
-      final pa = Series.position(a.title), pb = Series.position(b.title);
+      final pa = place(a), pb = place(b);
       if (pa != null && pb != null && pa != pb) return pa.compareTo(pb);
       if (pa != null && pb == null) return -1;
       if (pa == null && pb != null) return 1;
@@ -255,7 +275,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         for (final b in groups[n]!..sort(order)) listEntry(context, Item.a(b), _audioLabel(b)),
       ],
       if (groups[''] != null) ...[
-        sectionTitle('Audiobooks'),
+        sectionTitle(unknown.isNotEmpty ? 'Audiobooks  ·  looking up series…' : 'Audiobooks not in a series'),
         for (final b in groups['']!) listEntry(context, Item.a(b), _audioLabel(b)),
       ],
     ];
@@ -265,11 +285,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final ebooks = Store.ebooks();
     // Audiobooks from TorBox come without a cover or author: find them once in the background.
-    if (!_fillingAudio && Store.library().any((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox' || stripAsin(b.title) != b.title))) {
+    if (!_fillingAudio && Store.library().any(needsFill)) {
       _fillingAudio = true;
       () async {
         var changed = false;
-        for (final b in Store.library().where((b) => b.id.startsWith('tbx:') && (b.cover.isEmpty || b.author == 'In your TorBox' || stripAsin(b.title) != b.title)).take(8)) {
+        for (final b in Store.library().where(needsFill).take(8).toList()) {
           try {
             if (await fillAudiobook(b)) changed = true;
           } catch (_) {}
@@ -501,7 +521,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.5.3';
+const appVersion = '0.5.4';
 
 Widget _head(String t, [String sub = '']) => Padding(
       padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),
@@ -1399,7 +1419,7 @@ class _EbookDetailState extends State<EbookDetail> {
         return [
           for (final f in fs)
             if (isAudio(f.name) && TorBox.matches(e.title, f.downloadName) && seen.add('${f.kind}:${f.downloadId}'))
-              Book('tbx:${f.kind}:${f.downloadId}', f.downloadName, 'In your TorBox')
+              Store.named(Book('tbx:${f.kind}:${f.downloadId}', f.downloadName, 'In your TorBox'))
         ];
       }).catchError((_) => <Book>[]);
       matches = matches?.catchError((_) => <TbFile>[]);
@@ -1647,7 +1667,7 @@ class _AudioDetailState extends State<AudioDetail> {
   List<AudioGroup>? packGroups; // set when this download holds several audiobooks
 
   // The library's copy has the cleaned title and author once they're found.
-  Book get b => Store.library().firstWhere((x) => x.id == widget.book.id, orElse: () => widget.book);
+  Book get b => Store.library().firstWhere((x) => x.id == widget.book.id, orElse: () => Store.named(widget.book));
 
   @override
   void initState() {

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'catalog.dart';
 import 'data.dart';
 import 'importer.dart';
 import 'reader.dart';
@@ -242,59 +243,161 @@ Future<String> _editionCover(String title, String author) async {
   return '';
 }
 
-/// Gives an audiobook from TorBox (which has no cover or author of its own) the cover, author and series of the
-/// matching Apple audiobook, only when the title clearly matches. A miss is not retried for a day.
-Future<bool> fillAudiobook(Book b) async {
-  if (!b.id.startsWith('tbx:')) return false;
-  final noAuthor = b.author.isEmpty || b.author == 'In your TorBox';
-  final dirty = stripAsin(b.title) != b.title;
-  if (b.cover.isNotEmpty && !noAuthor && !dirty) return false;
-  final tk = 'atried_${b.id}';
-  final when = Store.p.getInt(tk);
-  if (when != null && DateTime.now().millisecondsSinceEpoch - when < 24 * 3600 * 1000) return false;
-  final t = Meta.clean(stripAsin(b.title)).split(RegExp(r'[:;(\[]')).first.trim();
-  if (t.isEmpty) return false;
-  Ebook? best;
-  var failed = false;
-  try {
-    final want = Meta.words(t);
-    var score = 0.0;
-    for (final h in await AppleBooks.audiobooks(t).timeout(const Duration(seconds: 12))) {
-      if (Covers.notTheBook.hasMatch(h.title) && !Covers.notTheBook.hasMatch(b.title)) continue;
-      final have = Meta.words(editionless(h.title));
-      final hits = want.where(have.contains).length;
-      if (want.isEmpty || hits < (want.length * 0.7).ceil()) continue;
-      final sc = hits / want.length - 0.03 * (have.length - hits);
-      if (sc > score) {
-        best = h;
-        score = sc;
-      }
-    }
-  } catch (_) {
-    failed = true;
+/// The book an audiobook was downloaded as, when its copy was picked for one exact book.
+class Pick {
+  final String title, author, cover, series;
+  final int? number;
+  const Pick(this.title, this.author, this.cover, {this.series = '', this.number});
+
+  /// Names the download straight away, so it never shows up under its file name.
+  void remember(String kind, int download) {
+    final id = 'tbx:$kind:$download';
+    if (title.trim().isEmpty || author.trim().isEmpty || Store.namedByHand(id)) return;
+    Store.nameBook(id, title, author);
+    if (cover.isNotEmpty) Store.p.setString('acover_$id', cover);
+    fileAudioSeries(Book(id, title, author), series: series, number: number);
   }
-  if (best == null) {
-    // Only a real "no match" is remembered; a network hiccup is tried again next time.
-    if (!failed) Store.p.setInt(tk, DateTime.now().millisecondsSinceEpoch);
-    if (dirty && Store.library().any((x) => x.id == b.id)) Store.addBook(Book(b.id, stripAsin(b.title), b.author));
-    return dirty;
-  }
-  final hit = best;
-  if (hit.cover.isNotEmpty) Store.p.setString('acover_${b.id}', hit.cover.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x400bb.'));
-  final author = noAuthor ? hit.author : b.author;
-  final nb = Book(b.id, stripAsin(b.title), author);
-  if (Store.library().any((x) => x.id == b.id)) Store.addBook(nb);
-  // Series: look the real title up, then file this audiobook under it and give it the same place in the order.
-  try {
-    final info = await Series.of(editionless(hit.title), author, background: true).timeout(const Duration(seconds: 60));
-    final name = info?.name ?? Store.seriesOf(editionless(hit.title), author);
-    if (name != null && name.isNotEmpty) {
-      Store.setSeriesOf(b.title, author, name);
-      final pos = Series.position(editionless(hit.title));
-      if (pos != null) Store.p.setInt('spos_${Series.posKey(b.title)}', pos);
+}
+
+String _squareCover(String c) => c.replaceFirst(RegExp(r'/\d+x\d+bb\.'), '/400x400bb.');
+
+/// Files an audiobook under its series, with its place in the order. What isn't given is looked up.
+Future<void> fileAudioSeries(Book b, {String series = '', int? number}) async {
+  if (series.isNotEmpty) {
+    if (number != null) {
+      Store.setOwnAudioSeries(b.id, series, number);
+      return refreshApp();
     }
+    Store.setSeriesOf(b.title, b.author, series);
+  }
+  try {
+    final base = Series.shortTitle(editionless(b.title));
+    final info = await Series.of(base, b.author, background: true).timeout(const Duration(seconds: 60));
+    // '' is remembered too: the book isn't in a series. Null means nobody answered, so it's asked again later.
+    if (series.isEmpty && info == null) await Series.nameOf(base, b.author);
+    final name = series.isNotEmpty ? series : (info?.name ?? Store.seriesOf(base, b.author));
+    if (name != null) Store.setSeriesOf(b.title, b.author, name);
   } catch (_) {}
+  refreshApp();
+}
+
+/// True when an audiobook's title still looks like the name of a download.
+bool messyAudioName(String t) =>
+    stripAsin(t) != t || Meta.clean(t) != t.trim() || !looksClean(t, 'x') || RegExp(r'[(\[][^)\]]*$').hasMatch(t) || RegExp(r'\bby [A-Z]').hasMatch(t);
+
+bool _noAuthor(Book b) => b.author.isEmpty || b.author == 'In your TorBox';
+
+/// An audiobook from TorBox that still lacks its cover, author or proper name. A miss is tried again after a day.
+bool needsFill(Book b) {
+  if (!b.id.startsWith('tbx:')) return false;
+  if (b.cover.isNotEmpty && !_noAuthor(b) && (Store.namedByHand(b.id) || !messyAudioName(b.title))) return false;
+  final when = Store.p.getInt('atried2_${b.id}');
+  return when == null || DateTime.now().millisecondsSinceEpoch - when >= 24 * 3600 * 1000;
+}
+
+/// Finds the book an audiobook's name stands for: Apple's audiobooks first, then Open Library. Throws when neither answers.
+Future<BookMatch?> findAudiobook(String name, String author) async {
+  if (author == 'In your TorBox') author = '';
+  Object? failed;
+  for (final q in {for (final (t, _) in audioNames(name)) t.replaceAll(' - ', ' ')}.take(2)) {
+    try {
+      final has = author.isEmpty || Meta.words(author).every(Meta.words(q).contains);
+      final m = matchAudio(name, author, await AppleBooks.audiobooks(has ? q : '$q $author').timeout(const Duration(seconds: 12)));
+      if (m != null) return BookMatch(_withPart(m.title, name), m.author, _squareCover(m.cover));
+    } catch (x) {
+      failed = x;
+    }
+  }
+  final o = await Meta.lookup(name, author: author).timeout(const Duration(seconds: 30));
+  final m = o == null ? null : matchAudio(name, author, [Ebook(0, o.title, o.author, o.cover, '')]);
+  if (m != null) return BookMatch(_withPart(m.title, name), m.author, m.cover);
+  if (failed != null) throw failed;
+  return null;
+}
+
+/// Half a book keeps saying so: "A Court of Mist and Fury (Part 1)".
+String _withPart(String title, String name) {
+  final p = partOf(name);
+  return p.isEmpty || partOf(title).isNotEmpty ? title : '$title ($p)';
+}
+
+/// Gives an audiobook from TorBox (which has no cover or author of its own) the cover, name, author and series of the
+/// matching book, only when it clearly matches. A name you typed yourself is never changed.
+Future<bool> fillAudiobook(Book book) async {
+  final b = Store.named(book);
+  if (!needsFill(b)) return false;
+  BookMatch? m;
+  try {
+    m = await findAudiobook(b.title, b.author);
+  } catch (_) {
+    return false; // a network hiccup is tried again next time
+  }
+  Store.p.setInt('atried2_${b.id}', DateTime.now().millisecondsSinceEpoch);
+  if (m == null) {
+    if (stripAsin(b.title) == b.title) return false;
+    Store.nameBook(b.id, stripAsin(b.title), b.author);
+    return true;
+  }
+  _useMatch(b, m, name: !Store.namedByHand(b.id) && (_noAuthor(b) || messyAudioName(b.title)), cover: b.cover.isEmpty);
   return true;
+}
+
+void _useMatch(Book b, BookMatch m, {bool name = true, bool cover = true}) {
+  final n = name ? Book(b.id, m.title, m.author.isNotEmpty ? m.author : b.author) : b;
+  if (name) Store.nameBook(n.id, n.title, n.author);
+  if (cover && m.cover.isNotEmpty) Store.p.setString('acover_${b.id}', m.cover);
+  if (Store.ownAudioSeries(b.id) == null) fileAudioSeries(n);
+}
+
+/// "Fix name and cover" on an audiobook: shows what was found and asks before using it.
+Future<void> fixAudiobook(BuildContext context, Book b) async {
+  toast(context, 'Looking up ${b.title}…');
+  BookMatch? m;
+  try {
+    m = await findAudiobook(b.title, b.author);
+  } catch (_) {
+    if (context.mounted) toast(context, "Couldn't reach the book catalogs. Try again in a moment.");
+    return;
+  }
+  if (!context.mounted) return;
+  if (m == null) return toast(context, 'No clear match. Use Edit name to type the title and author, and it will be looked up again.');
+  final found = m;
+  if (found.title != b.title || found.author != b.author) {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Is this the book?'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (found.cover.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 14), child: SizedBox(width: 130, height: 130, child: Cover(found.cover))),
+          Text('${found.title}${found.author.isNotEmpty ? '\nby ${found.author}' : ''}', textAlign: TextAlign.center),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep mine')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Use this')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+  }
+  _useMatch(b, found);
+  refreshApp();
+  if (context.mounted) toast(context, 'Fixed: ${found.title}');
+}
+
+/// After you rename an audiobook yourself: find its cover, author and series right away. Your title stays as you typed it.
+Future<void> matchAudioAfterRename(BuildContext context, Book b) async {
+  Store.p.remove('atried2_${b.id}');
+  toast(context, 'Looking up ${b.title}…');
+  BookMatch? m;
+  try {
+    m = await findAudiobook(b.title, b.author);
+  } catch (_) {}
+  if (!context.mounted) return;
+  if (m == null) return toast(context, 'Saved your name. No matching book found for a cover.');
+  if (_noAuthor(b)) Store.nameBook(b.id, b.title, m.author, byHand: true);
+  _useMatch(Store.named(b), m, name: false);
+  refreshApp();
+  toast(context, 'Matched: ${m.title}${m.author.isNotEmpty ? ' by ${m.author}' : ''}');
 }
 
 /// Adds a book to the shelf without asking anything: uses Open Library's exact title, author and cover only

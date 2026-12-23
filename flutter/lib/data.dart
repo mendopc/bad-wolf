@@ -138,8 +138,9 @@ class Store {
       p.setString('series_${Meta.clean(title).toLowerCase()}|${author.toLowerCase()}', series);
 
   /// A book's own series (from its file name or metadata, or set by hand): name and book number. It beats online lookups.
-  static (String, int?)? ownSeries(int id) {
-    final v = p.getString('ownser_$id');
+  static (String, int?)? ownSeries(int id) => _splitSeries(p.getString('ownser_$id'));
+
+  static (String, int?)? _splitSeries(String? v) {
     if (v == null || v.isEmpty) return null;
     final i = v.lastIndexOf('|');
     if (i < 0) return (v, null);
@@ -280,7 +281,40 @@ class Store {
   }
 
   static void addBook(Book b) =>
-      p.setString('library', jsonEncode([b, ...library().where((x) => x.id != b.id)].take(300).map((e) => e.toJson()).toList()));
+      p.setString('library', jsonEncode([named(b), ...library().where((x) => x.id != b.id)].take(300).map((e) => e.toJson()).toList()));
+
+  /// An audiobook under its proper name, once that's known: TorBox only gives the name of the download.
+  static Book named(Book b) {
+    final v = p.getString('aname_${b.id}');
+    if (v == null) return b;
+    try {
+      final l = jsonDecode(v) as List;
+      return Book(b.id, l[0] as String, l[1] as String);
+    } catch (_) {
+      return b;
+    }
+  }
+
+  /// Gives an audiobook its proper name, in the library or not. [byHand]: you typed it, so nothing automatic changes it.
+  static void nameBook(String id, String title, String author, {bool byHand = false}) {
+    p.setString('aname_$id', jsonEncode([title, author]));
+    if (byHand) p.setBool('aown_$id', true);
+    final l = library();
+    if (l.any((x) => x.id == id)) {
+      p.setString('library', jsonEncode([for (final x in l) (x.id == id ? Book(id, title, author) : x).toJson()]));
+    }
+  }
+
+  static bool namedByHand(String id) => p.getBool('aown_$id') ?? false;
+
+  /// An audiobook's own series and number: from the book it was picked as, or set by hand.
+  static (String, int?)? ownAudioSeries(String id) => _splitSeries(p.getString('ownaud_$id'));
+
+  static void setOwnAudioSeries(String id, String name, int? number) =>
+      name.trim().isEmpty ? p.remove('ownaud_$id') : p.setString('ownaud_$id', '${name.trim()}|${number ?? ''}');
+
+  /// The series an audiobook is filed under; null when it hasn't been looked up, '' when it isn't in one.
+  static String? audioSeries(Book b) => ownAudioSeries(b.id)?.$1 ?? seriesOf(b.title, b.author);
 
   static void removeBook(String id) {
     p.setString('library', jsonEncode(library().where((x) => x.id != id).map((e) => e.toJson()).toList()));
@@ -1258,6 +1292,12 @@ class SeriesInfo {
     final i = books.indexWhere((b) => b.current);
     return i >= 0 && i + 1 < books.length ? books[i + 1] : null;
   }
+}
+
+/// "The Dune Series" and "Dune" are one series.
+String seriesKey(String s) {
+  final k = s.toLowerCase().trim().replaceFirst(RegExp(r'^the\s+'), '').replaceFirst(RegExp(r'\s+(series|saga|trilogy|novels)$'), '');
+  return k.isEmpty ? s.toLowerCase().trim() : k;
 }
 
 class Series {

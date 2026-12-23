@@ -9,6 +9,7 @@
 //
 // No dependencies. Needs Node 20 or newer.
 
+import fs from 'node:fs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 
@@ -36,7 +37,16 @@ const SEARCH_TIMEOUT_MS = Number(env('SEARCH_TIMEOUT_MS', '20000'));
 const LATE_TIMEOUT_MS = Number(env('LATE_TIMEOUT_MS', '75000'));
 // Nothing runs longer than this after the app asked (the app itself stops listening a little later).
 const STREAM_MAX_MS = Number(env('STREAM_MAX_MS', '100000'));
-const knownSlow = new Set(); // indexers that missed SEARCH_TIMEOUT_MS lately: not asked several things at once
+// Indexers that took longer than this lately. Searches don't wait for them: the next step starts as soon as every other
+// indexer has answered, and theirs are added when they come. Remembered in a small file, so a restart doesn't forget.
+const SLOW_MS = Number(env('SLOW_MS', '7000'));
+const SLOW_FILE = new URL('./slow-indexers.json', import.meta.url);
+const knownSlow = new Set((() => { try { return JSON.parse(fs.readFileSync(SLOW_FILE, 'utf8')); } catch (_) { return []; } })());
+function setSlow(name, slow) {
+  if (knownSlow.has(name) === slow) return;
+  slow ? knownSlow.add(name) : knownSlow.delete(name);
+  fs.promises.writeFile(SLOW_FILE, JSON.stringify([...knownSlow])).catch(() => {});
+}
 
 // Newznab categories: 7000 Books (7020 EBook), 3030 Audio/Audiobook.
 const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030] };
@@ -266,6 +276,13 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
   });
   const began = Date.now();
   const settled = new Array(jobs.length).fill(null); // filled in as each one finishes
+  let quickDone;
+  const quick = new Promise((ok) => { quickDone = ok; });
+  // Everyone still working is known to be slow: no point in the next step waiting for them.
+  const settle = (i, v) => {
+    settled[i] = v;
+    if (jobs.every((j, k) => settled[k] || knownSlow.has(j.name))) quickDone();
+  };
   const run = Promise.all(jobs.map((j, i) => tryOnce(j).then((rels) => {
     if (onBatch) {
       const fresh = [];
@@ -286,15 +303,16 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
     const took = Date.now() - began;
     if (took > SEARCH_TIMEOUT_MS) {
       console.error(new Date().toISOString(), 'late', JSON.stringify(query), j.name, 'answered after', Math.round(took / 1000) + 's with', rels?.length ?? 0);
-    } else knownSlow.delete(j.name);
-    settled[i] = { status: 'fulfilled', value: rels };
+    }
+    setSlow(j.name, took > SLOW_MS);
+    settle(i, { status: 'fulfilled', value: rels });
   }).catch((reason) => {
     note(j.name, /abort|timeout/i.test(reason?.message ?? String(reason)) ? 'slow' : 'failed');
-    settled[i] = { status: 'rejected', reason };
+    settle(i, { status: 'rejected', reason });
   })));
   if (opts.late) {
     let timer;
-    await Promise.race([run, new Promise((ok) => { timer = setTimeout(ok, Math.max(0, deadline - Date.now())); })]);
+    await Promise.race([run, quick, new Promise((ok) => { timer = setTimeout(ok, Math.max(0, deadline - Date.now())); })]);
     clearTimeout(timer);
     if (settled.includes(null)) opts.late.push(run);
   } else await run;
@@ -303,7 +321,7 @@ async function searchAll(query, type, deadline = Date.now() + SEARCH_TIMEOUT_MS,
   done.forEach((d, i) => {
     if (d.status !== 'rejected') return;
     const why = d.reason?.message ?? String(d.reason);
-    if (/abort|timeout/i.test(why)) { slow.push(jobs[i].name); knownSlow.add(jobs[i].name); }
+    if (/abort|timeout/i.test(why)) { slow.push(jobs[i].name); setSlow(jobs[i].name, true); }
     else failed.push(why.startsWith(jobs[i].name) ? why : jobs[i].name + ': ' + why);
   });
   const answered = done.length - failed.length - slow.length;
@@ -1058,7 +1076,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.9.1',
+  version: '1.9.2',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

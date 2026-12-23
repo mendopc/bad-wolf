@@ -156,7 +156,14 @@ const readerJs = r'''
   function recheck() { if (laidOut && (pw() !== lastW || Math.floor(window.innerHeight) !== lastH)) relayout(); }
   window.bwGo = function(p) { page = p; show(); };
   window.bwStep = function(d) { page += d; show(); };
-  var cur = {};
+  var cur = {}, warm = 0;
+  // Only the colours: nothing is measured or moved.
+  window.bwColors = function(bg, fg, w) {
+    warm = w || 0;
+    if (!laidOut) return;
+    cur.bg = bg; cur.fg = fg;
+    css(curSize);
+  };
   function css(size) {
     curSize = size; lastW = pw(); lastH = Math.floor(window.innerHeight);
     var c = cur, m = c.margin;
@@ -166,6 +173,7 @@ const readerJs = r'''
       + '#bwv{position:fixed!important;left:0;top:0;width:' + pw() + 'px;height:' + Math.floor(window.innerHeight) + 'px;overflow:hidden!important;}'
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
+      + (warm > 0 ? '#bw img,#bw svg,#bw video{filter:sepia(' + (warm * 0.9).toFixed(2) + ') brightness(' + (1 - warm * 0.2).toFixed(2) + ')!important;}' : '')
       + '#bw p{text-align:justify;}'
       + '#bw .pagenum,#bw .pageno,#bw [class*=pagenum],#bw [role=doc-pagebreak]{display:inline!important;font-size:0!important;line-height:0!important;}'
       + '#bw *{position:static!important;}';

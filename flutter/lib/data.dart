@@ -171,12 +171,45 @@ class Store {
   static set theme(int v) {
     p.setInt('read_theme', v);
     // Remember the last dark and the last light theme, so a Dark/Light switch brings back exactly what you had.
-    if (v == 0 || v == 3) {
+    if (isDarkTheme(v)) {
       p.setInt('read_theme_dark', v);
     } else {
       p.setInt('read_theme_light', v);
     }
   }
+
+  /// Dark, Black, Amber, Red and Gray.
+  static bool isDarkTheme(int v) => const {0, 3, 4, 5, 6}.contains(v);
+
+  // Night: how warm (0 to 1) and how much darker (0 to 0.8) pages are, always and during the night hours.
+  static double get warmth => p.getDouble('warmth') ?? 0;
+  static set warmth(double v) => p.setDouble('warmth', v);
+  static double get extraDim => p.getDouble('extra_dim') ?? 0;
+  static set extraDim(double v) => p.setDouble('extra_dim', v);
+  static bool get softText => p.getBool('soft_text') ?? false;
+  static set softText(bool v) => p.setBool('soft_text', v);
+  static bool get nightOn => p.getBool('night_on') ?? false;
+  static set nightOn(bool v) => p.setBool('night_on', v);
+  static int get nightFrom => p.getInt('night_from') ?? 21 * 60; // minutes after midnight
+  static set nightFrom(int v) => p.setInt('night_from', v);
+  static int get nightTo => p.getInt('night_to') ?? 7 * 60;
+  static set nightTo(int v) => p.setInt('night_to', v);
+  static double get nightWarmth => p.getDouble('night_warmth') ?? 0.5;
+  static set nightWarmth(double v) => p.setDouble('night_warmth', v);
+  static double get nightDim => p.getDouble('night_dim') ?? 0.2;
+  static set nightDim(double v) => p.setDouble('night_dim', v);
+
+  // Battery.
+  static bool get autoSaver => p.getBool('auto_saver') ?? false;
+  static set autoSaver(bool v) => p.setBool('auto_saver', v);
+  static int get autoSaverAt => p.getInt('auto_saver_at') ?? 20;
+  static set autoSaverAt(int v) => p.setInt('auto_saver_at', v);
+  static int get sleepMin => p.getInt('sleep_min') ?? 5;
+  static set sleepMin(int v) => p.setInt('sleep_min', v);
+  static int get dimAfter => p.getInt('dim_after') ?? 0; // seconds, 0 = never
+  static set dimAfter(int v) => p.setInt('dim_after', v);
+  static bool get liteApp => p.getBool('lite_app') ?? false;
+  static set liteApp(bool v) => p.setBool('lite_app', v);
 
   static int get lastDarkTheme => p.getInt('read_theme_dark') ?? 0;
   static int get lastLightTheme => p.getInt('read_theme_light') ?? 2;
@@ -1303,8 +1336,10 @@ class SeriesInfo {
 
 /// "The Dune Series" and "Dune" are one series.
 String seriesKey(String s) {
-  final k = s.toLowerCase().trim().replaceFirst(RegExp(r'^the\s+'), '').replaceFirst(RegExp(r'\s+(series|saga|trilogy|novels)$'), '');
-  return k.isEmpty ? s.toLowerCase().trim() : k;
+  // "Percy Jackson & the Olympians" and "Percy Jackson and the Olympians" too.
+  s = s.toLowerCase().replaceAll('&', ' and ').replaceAll(RegExp(r"['\u2019]"), '').replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim();
+  final k = s.replaceFirst(RegExp(r'^the\s+'), '').replaceFirst(RegExp(r'\s+(series|saga|trilogy|novels)$'), '');
+  return k.isEmpty ? s : k;
 }
 
 class Series {

@@ -6,6 +6,15 @@ import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'data.dart';
 
+/// Fewer effects, to use less power: set above the whole app, read by the pieces that draw them.
+class Lite extends InheritedWidget {
+  final bool on;
+  const Lite({super.key, required this.on, required super.child});
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<Lite>()?.on ?? false;
+  @override
+  bool updateShouldNotify(Lite old) => old.on != on;
+}
+
 // Bumped whenever books or progress change, so every tab redraws.
 final appChanged = ValueNotifier<int>(0);
 void refreshApp() => appChanged.value++;
@@ -127,7 +136,8 @@ class Cover extends StatelessWidget {
     // Decode covers at the size they're shown, not full size: much less work for big lists of results.
     final cw = (width * MediaQuery.devicePixelRatioOf(context)).round();
     // Covers fade in over the blank card instead of popping in.
-    Widget fade(BuildContext _, Widget child, int? frame, bool now) => now
+    final lite = Lite.of(context);
+    Widget fade(BuildContext _, Widget child, int? frame, bool now) => now || (lite && frame != null)
         ? child
         : Stack(fit: StackFit.expand, children: [
             blank,
@@ -189,7 +199,7 @@ class _PressableState extends State<Pressable> {
         onTapDown: (_) => _set(true),
         onTapUp: (_) => _set(false),
         onTapCancel: () => _set(false),
-        child: AnimatedScale(scale: _down ? 0.965 : 1, duration: const Duration(milliseconds: 110), curve: Curves.easeOut, child: widget.child),
+        child: AnimatedScale(scale: _down && !Lite.of(context) ? 0.965 : 1, duration: const Duration(milliseconds: 110), curve: Curves.easeOut, child: widget.child),
       );
 }
 
@@ -353,7 +363,7 @@ class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (MediaQuery.disableAnimationsOf(context) || Lite.of(context)) {
       c.stop();
     } else if (!c.isAnimating) {
       c.repeat();
@@ -367,7 +377,7 @@ class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => MediaQuery.disableAnimationsOf(context)
+  Widget build(BuildContext context) => MediaQuery.disableAnimationsOf(context) || Lite.of(context)
       ? widget.child
       : AnimatedBuilder(
           animation: c,
@@ -388,7 +398,7 @@ class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
 class Aurora extends StatelessWidget {
   const Aurora({super.key});
   @override
-  Widget build(BuildContext context) => const IgnorePointer(
+  Widget build(BuildContext context) => Lite.of(context) ? const SizedBox.shrink() : const IgnorePointer(
         child: SizedBox(
           height: 380,
           width: double.infinity,
@@ -491,7 +501,7 @@ class Backdrop extends StatelessWidget {
           height: height,
           width: double.infinity,
           child: Stack(fit: StackFit.expand, children: [
-            if (cover.isNotEmpty)
+            if (cover.isNotEmpty && !Lite.of(context))
               RepaintBoundary(
                 child: ClipRect(
                   child: ImageFiltered(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -161,7 +162,7 @@ Future<void> matchSeriesCovers(BuildContext context, String series, List<Ebook> 
   final skipped = <String>[];
   var done = 0;
   for (final e in ebooks) {
-    final c = await _editionCover(e.title, e.author);
+    final c = await editionCover(e.title, e.author);
     if (c.isEmpty) {
       skipped.add(e.title);
       continue;
@@ -173,7 +174,7 @@ Future<void> matchSeriesCovers(BuildContext context, String series, List<Ebook> 
     done++;
   }
   for (final b in audio) {
-    final c = await _editionCover(stripAsin(b.title), b.author);
+    final c = await editionCover(stripAsin(b.title), b.author);
     if (c.isEmpty) {
       skipped.add(b.title);
       continue;
@@ -226,7 +227,7 @@ void resetSeriesCovers(List<Ebook> ebooks, List<Book> audio) {
 
 /// One cover per book from Apple's most-rated English edition of it (same author, same title, not a study guide),
 /// so every book of a pack gets the same style. '' if nothing fits.
-Future<String> _editionCover(String title, String author) async {
+Future<String> editionCover(String title, String author) async {
   final t = Meta.clean(title).split(RegExp(r'[:;(\[]')).first.trim();
   if (t.isEmpty) return '';
   try {
@@ -234,6 +235,7 @@ Future<String> _editionCover(String title, String author) async {
     final want = Meta.words(t);
     for (final h in hits) {
       if (Covers.notTheBook.hasMatch(h.title) && !Covers.notTheBook.hasMatch(title)) continue;
+      if (!englishEdition(h)) continue;
       if (author.trim().isNotEmpty && !sameAuthor(author, h.author)) continue;
       final hw = Meta.words(editionless(h.title).split(RegExp(r'[:;(\[]')).first);
       if (hw.length != want.length || !hw.containsAll(want)) continue;
@@ -248,6 +250,33 @@ class Pick {
   final String title, author, cover, series;
   final int? number;
   const Pick(this.title, this.author, this.cover, {this.series = '', this.number});
+
+  /// Remembers which book a TorBox download was picked as, for when it's ready. A copy that wasn't exactly one book
+  /// ([p] is null) clears what an earlier pick left.
+  static void note(Pick? p, String kind, int download) {
+    final k = 'pick_$kind:$download';
+    if (p == null) {
+      Store.p.remove(k);
+      return;
+    }
+    Store.p.setString(k, jsonEncode([p.title, p.author, p.cover, p.series, p.number]));
+    p.remember(kind, download);
+  }
+
+  static Pick? of(String kind, int download) {
+    try {
+      final l = jsonDecode(Store.p.getString('pick_$kind:$download') ?? 'null') as List?;
+      return l == null ? null : Pick(l[0] as String, l[1] as String, l[2] as String, series: l[3] as String, number: l[4] as int?);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The ebook that came out of the download, as the book it was picked for: its name, author, series and number.
+  Ebook use(Ebook e) {
+    if (series.isNotEmpty) Store.setOwnSeries(e.id, series, number ?? Store.ownSeries(e.id)?.$2);
+    return e.copyWith(title: title, author: author.isNotEmpty ? author : e.author, cover: e.cover.isEmpty ? cover : e.cover);
+  }
 
   /// Names the download straight away, so it never shows up under its file name.
   void remember(String kind, int download) {
@@ -517,7 +546,7 @@ Future<void> _finishPack(BuildContext context, ValueNotifier<String> status, Lis
   status.value = 'Getting covers…';
   for (final b in added) {
     try {
-      final c = await _editionCover(b.title, b.author);
+      final c = await editionCover(b.title, b.author);
       if (c.isNotEmpty) {
         final cur = Store.ebooks().where((x) => x.id == b.id).firstOrNull ?? b;
         Store.updateEbook(cur.copyWith(cover: c));

@@ -39,7 +39,7 @@ class Work {
       e,
       b,
       finished: (e != null && (ep >= 0.99 || done.contains('e${e.id}'))) || (b != null && done.contains('a${b.id}')),
-      started: ep > 0 || el > 0 || bl > 0 || (b != null && Store.audioProgress(b.id) != null),
+      started: ep > 0 || bl > 0 || (b != null && Store.audioProgress(b.id) != null),
       along: b != null && (e == null || bl > el) ? bp : ep,
       last: math.max(el, bl),
       series: known.where((s) => s != null && s.isNotEmpty).firstOrNull ?? (known.contains('') ? '' : null),
@@ -124,7 +124,7 @@ class SeriesLists {
     final k = seriesKey(series);
     _mem[k] = books;
     Store.p.setString('serlist_$k', jsonEncode([for (final x in books) {'b': x.book.toJson(), 'y': x.year, 'n': x.number}]));
-    Store.p.setInt('serwhen_$k', DateTime.now().millisecondsSinceEpoch);
+    Store.p.setInt('serwhen2_$k', DateTime.now().millisecondsSinceEpoch);
   }
 
   /// Finds, one at a time in the background, which series each book is in and which books those series have.
@@ -136,12 +136,12 @@ class SeriesLists {
     for (final w in works) {
       final s = w.series ?? '';
       if (s.isEmpty || w.author.isEmpty) continue;
-      final k = seriesKey(s), when = Store.p.getInt('serwhen_$k') ?? 0;
+      final k = seriesKey(s), when = Store.p.getInt('serwhen2_$k') ?? 0;
       if (DateTime.now().millisecondsSinceEpoch - when < 14 * 24 * 3600 * 1000) continue;
       if (_asked.add('l$k|${w.title}')) lists.add(w);
     }
-    if (names.isEmpty && lists.isEmpty) return;
     _busy = true;
+    if (await _englishCovers()) refreshApp();
     final got = <String>{};
     for (final w in names) {
       try {
@@ -160,7 +160,7 @@ class SeriesLists {
         final info = await Series.of(w.title, w.author, background: true).timeout(const Duration(seconds: 60));
         // The catalogs may file this book under another series than the one it's in here: then their list doesn't apply.
         if (info != null && info.books.length > 1 && _sameSeries(info.name, w.series!)) {
-          save(w.series!, info.books);
+          save(w.series!, await _dress(info));
           got.add(seriesKey(w.series!));
           refreshApp();
         }
@@ -171,7 +171,82 @@ class SeriesLists {
     if (names.isNotEmpty) refreshApp();
   }
 
+  /// Fills in what the catalogs leave out, from Apple's US store: book numbers, and English covers.
+  static Future<List<SeriesBook>> _dress(SeriesInfo info) async {
+    final author = info.books.first.book.author;
+    final hints = <String, int>{}, covers = <String, String>{};
+    for (final q in [() => AppleBooks.search('${info.name} $author'), () => AppleBooks.byAuthor(author)]) {
+      try {
+        for (final h in await q().timeout(const Duration(seconds: 12))) {
+          if (!sameWriter(author, h.author) || !englishEdition(h) || isBoxSet(h.title) || Covers.notTheBook.hasMatch(h.title)) continue;
+          final s = SeriesHint.parse(h.title);
+          if (s?.number != null && _sameSeries(s!.series, info.name)) hints.putIfAbsent(Series.posKey(s.title), () => s.number!);
+          if (h.cover.isNotEmpty) covers.putIfAbsent(bookKey(h.title, info.name), () => h.cover);
+        }
+      } catch (_) {}
+    }
+    return [
+      for (final b in numberBooks(info.books, hints)) SeriesBook(b.book.copyWith(cover: covers[bookKey(b.book.title, info.name)] ?? b.book.cover), b.year, b.current, number: b.number),
+    ];
+  }
+
+  /// Open Library's cover for a book can be from any country's edition: swap those for the English one, once per book.
+  /// The old cover is kept, so "Put the original covers back" on the series still works. Covers you picked stay.
+  static Future<bool> _englishCovers() async {
+    var changed = false;
+    final l = [
+      for (final e in Store.ebooks())
+        if (e.cover.contains('covers.openlibrary.org') && !Store.p.containsKey('covhand_${e.id}') && _asked.add('c${e.id}|${e.cover}')) e,
+    ];
+    for (final e in l.take(40)) {
+      final c = await editionCover(e.title, e.author);
+      if (c.isNotEmpty) {
+        final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull;
+        if (cur != null && cur.cover == e.cover) {
+          if (!Store.p.containsKey('origcover_e${e.id}')) Store.p.setString('origcover_e${e.id}', cur.cover);
+          Store.updateEbook(cur.copyWith(cover: c));
+          changed = true;
+        }
+      }
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+    return changed;
+  }
+
   static bool _sameSeries(String a, String b) => seriesKey(a) == seriesKey(b) || Meta.similar(a, b) && Meta.similar(b, a);
+}
+
+/// The words that tell the books of a series apart, without the series' own name: "Percy Jackson and the Olympians: The
+/// Chalice of the Gods" and "The Chalice of the Gods" are one book.
+String bookKey(String title, String series) {
+  final own = Meta.words(series);
+  for (final p in title.split(RegExp(r'[:;()\[\]]|\s[-\u2013\u2014]\s'))) {
+    final w = Meta.words(p.replaceAll(RegExp(r'\b(book|vol(ume)?|part|#)\s*\w+\b|#\s*\d+', caseSensitive: false), ' '));
+    if (w.isNotEmpty && !own.containsAll(w)) return Series.posKey(p.trim());
+  }
+  return Series.posKey(title);
+}
+
+/// Numbers for a series that came without any. [hints] are numbers from store listings, by [Series.posKey] of the title.
+/// Without those it's counted by release, but only when that can't be wrong: every book out in a year of its own.
+List<SeriesBook> numberBooks(List<SeriesBook> l, Map<String, int> hints) {
+  SeriesBook at(SeriesBook b, double? n) => SeriesBook(b.book, b.year, b.current, number: n);
+  final out = <SeriesBook>[];
+  final used = {for (final b in l) if (b.number != null) b.number!};
+  for (final b in l) {
+    final h = b.number == null ? hints[Series.posKey(b.book.title)]?.toDouble() : null;
+    out.add(h != null && used.add(h) ? at(b, h) : b);
+  }
+  if (out.every((b) => b.number != null) || l.any((b) => b.number != null)) return out;
+  final side = RegExp(r'\b(collection|stories|novella|prequel|companion|guide|box|set|omnibus|bundle)\b', caseSensitive: false);
+  final clear = l.length > 1 && {for (final b in l) b.year}.length == l.length && l.every((b) => b.year > 0 && b.year < 9999 && !side.hasMatch(b.book.title) && !isBoxSet(b.book.title));
+  if (!clear) return out;
+  final order = l.toList()..sort((a, b) => a.year.compareTo(b.year));
+  // What the listings do say has to agree with the count.
+  for (final b in out) {
+    if (b.number != null && b.number != order.indexWhere((x) => x.book.title == b.book.title) + 1) return out;
+  }
+  return [for (final (i, b) in order.indexed) at(b, i + 1)];
 }
 
 /// One place in a series: a book you have, or one you don't.
@@ -206,9 +281,12 @@ class Shelf {
     final left = works.toList()..sort(order);
     final known = SeriesLists.of(name);
     final slots = <Slot>[];
+    final keys = {for (final x in known) bookKey(x.book.title, name)};
     for (final x in known) {
-      final k = Series.posKey(x.book.title);
-      final mine = left.where((w) => Series.posKey(w.title) == k).toList();
+      final k = bookKey(x.book.title, name);
+      var mine = left.where((w) => bookKey(w.title, name) == k).toList();
+      // Another name for it, but the same number: it's that book, unless its title says it's a different one of these.
+      if (mine.isEmpty && x.number != null) mine = left.where((w) => w.number?.toDouble() == x.number && !keys.contains(bookKey(w.title, name))).toList();
       left.removeWhere(mine.contains);
       if (mine.isEmpty && isBoxSet(x.book.title)) continue;
       slots.addAll(mine.isEmpty ? [Slot(null, x)] : [for (final w in mine) Slot(w, x)]);
@@ -238,10 +316,11 @@ class Shelf {
       : '${works.length} ${works.length == 1 ? 'book' : 'books'}${finished > 0 ? '  ·  $finished finished' : ''}';
 }
 
-/// The series these books are in, and the books that aren't in one.
+/// The series these books are in, and the books that aren't in one. A book filed under nothing, or alone under some other
+/// name, joins a series that is missing exactly that book by that author.
 (List<Shelf>, List<Work>) shelvesOf(List<Work> works) {
   final groups = <String, List<Work>>{}, names = <String, String>{};
-  final rest = <Work>[];
+  var rest = <Work>[];
   for (final w in works) {
     final s = w.series ?? '';
     if (s.isEmpty) {
@@ -252,7 +331,34 @@ class Shelf {
       groups.putIfAbsent(k, () => []).add(w);
     }
   }
-  return ([for (final k in groups.keys) Shelf.of(names[k]!, groups[k]!)], rest);
+  final shelves = {for (final k in groups.keys) k: Shelf.of(names[k]!, groups[k]!)};
+  final gaps = <String, List<(String, String)>>{}; // book -> the series missing it, and by whom
+  for (final e in shelves.entries) {
+    if (e.value.works.length < 2) continue;
+    for (final x in e.value.slots) {
+      if (x.work == null) (gaps[bookKey(x.title, e.value.name)] ??= []).add((e.key, x.listed!.book.author));
+    }
+  }
+  if (gaps.isEmpty) return (shelves.values.toList(), rest);
+  final alone = [for (final k in groups.keys) if (groups[k]!.length == 1) (k, groups[k]!.first)];
+  final moved = <Work>{};
+  for (final (from, w) in [for (final w in rest) ('', w), ...alone]) {
+    if (w.author.isEmpty) continue;
+    for (final g in gaps.entries) {
+      final to = g.value.where((x) => x.$1 != from && bookKey(w.title, names[x.$1]!) == g.key && sameWriter(x.$2, w.author)).firstOrNull;
+      if (to == null) continue;
+      groups[to.$1]!.add(w);
+      moved.add(w);
+      if (from.isNotEmpty) {
+        groups.remove(from);
+        shelves.remove(from);
+      }
+      break;
+    }
+  }
+  if (moved.isEmpty) return (shelves.values.toList(), rest);
+  rest = [for (final w in rest) if (!moved.contains(w)) w];
+  return ([for (final k in shelves.keys) Shelf.of(names[k]!, groups[k]!)], rest);
 }
 
 // ---------- what the Library shows ----------
@@ -623,7 +729,9 @@ Future<void> _choose(BuildContext context, Work w, {bool select = true}) async {
   }
 }
 
-void _openMissing(BuildContext context, Slot s) => openItem(context, Item.e(s.listed!.book));
+/// The page of a book you don't have. It knows which series and number it's for, so the copy you get lands right here.
+void _openMissing(BuildContext context, Slot s, String series) =>
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => EbookDetail(s.listed!.book, series: series, number: s.listed!.number)));
 
 // ---------- the page ----------
 
@@ -984,7 +1092,7 @@ class _SeriesRowState extends State<_SeriesRow> {
             return Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Pressable(
-                onTap: () => w == null ? _openMissing(context, x) : _tap(context, w),
+                onTap: () => w == null ? _openMissing(context, x, s.name) : _tap(context, w),
                 onLongPress: w == null ? null : () => _hold(context, w),
                 child: SizedBox(
                   width: _w,
@@ -1171,8 +1279,7 @@ void openShelf(BuildContext context, String name) => Navigator.of(context).push(
 
 Shelf? _shelf(String name) {
   final k = seriesKey(name);
-  final l = [for (final w in shelfWorks(0)) if (seriesKey(w.series ?? '') == k) w];
-  return l.isEmpty ? null : Shelf.of(l.first.series!, l);
+  return shelvesOf(shelfWorks(0)).$1.where((s) => seriesKey(s.name) == k).firstOrNull;
 }
 
 /// What you can do with a whole series.
@@ -1247,7 +1354,7 @@ class ShelfPage extends StatelessWidget {
               ]),
               if (next != null)
                 Pressable(
-                  onTap: () => nw != null ? resumeWork(context, nw.item) : _openMissing(context, next),
+                  onTap: () => nw != null ? resumeWork(context, nw.item) : _openMissing(context, next, s.name),
                   child: Panel(
                     margin: const EdgeInsets.fromLTRB(16, 20, 16, 0),
                     padding: const EdgeInsets.all(14),
@@ -1276,7 +1383,7 @@ class ShelfPage extends StatelessWidget {
                   WorkRow(w, number: x.label, select: false)
                 else
                   InkWell(
-                    onTap: () => _openMissing(context, x),
+                    onTap: () => _openMissing(context, x, s.name),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: Row(children: [

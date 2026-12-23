@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bad_wolf/catalog.dart';
+import 'package:bad_wolf/comfort.dart';
 import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/find.dart';
 import 'package:bad_wolf/library.dart';
@@ -414,6 +415,38 @@ void main() {
     await t.pump(const Duration(milliseconds: 100));
     await t.pump(const Duration(milliseconds: 700));
     expect(t.takeException(), isNull, reason: 'after tapping the card');
+    await done(t);
+  });
+
+  testWidgets('night and battery options, in the settings and in the reader', (t) async {
+    await prefs();
+    Store.nightOn = true;
+    Store.autoSaver = true;
+    Store.softText = true;
+    Store.warmth = 0.6;
+    Store.extraDim = 0.5;
+    await phone(t, const DisplaySettings());
+    await scrollAll(t);
+    expect(find.textContaining('Listening', skipOffstage: false), findsNothing);
+    for (var i = 0; i < readerThemes.length; i++) {
+      Comfort.pick(i);
+      expect(Comfort.page.length + Comfort.ink.length, 14);
+      Comfort.filter(pages: true);
+    }
+    Comfort.pick(3);
+    expect(Comfort.page, '#000000');
+    WebViewPlatform.instance = FakeWeb();
+    await phone(t, const EpubReader(Ebook(5, 'Dune', 'Frank Herbert', '', 'https://example.com/x')));
+    showNightSheet(t.element(find.byType(EpubReader)));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Night schedule'), findsOneWidget);
+    await t.drag(find.byType(Slider).last, const Offset(40, 0));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(t.takeException(), isNull);
+    await phone(t, const Lite(on: true, child: Shell()));
+    await phone(t, const ListeningScreen());
+    expect(find.text('Nothing playing'), findsOneWidget);
     await done(t);
   });
 

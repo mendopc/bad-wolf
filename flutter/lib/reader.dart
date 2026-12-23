@@ -7,10 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfx/pdfx.dart';
-import 'package:screen_brightness/screen_brightness.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'comfort.dart';
 import 'data.dart';
 import 'importer.dart';
 import 'pdftoc.dart';
@@ -19,40 +18,10 @@ import 'sync.dart';
 import 'ui.dart';
 
 // Reading choices shared by the reader and the Reading settings.
-const readerThemes = [('Dark', '#121212', '#E6E6E6'), ('Sepia', '#F4ECD8', '#3B2F2F'), ('Light', '#FFFFFF', '#111111'), ('Black', '#000000', '#CFCFCF')];
 const readerSpacings = [('Tight', '1.35'), ('Normal', '1.6'), ('Loose', '1.9')];
 const readerFonts = [('Serif', 'Georgia,serif'), ('Sans', 'Roboto,Helvetica,Arial,sans-serif')];
 const readerMargins = [('Narrow', 12), ('Normal', 22), ('Wide', 36)];
 const pageModes = ['Screen pages', 'Print pages', 'Match print'];
-bool get darkPages => Store.theme == 0 || Store.theme == 3;
-
-bool _awakeOn = false;
-Timer? _idleT;
-
-/// Keeps the screen on while a book is open, and lets it sleep again after a few minutes with no page turn
-/// (2 in battery saver mode). Call it again on every page turn or tap to restart that wait.
-void stayAwake(bool on) {
-  _idleT?.cancel();
-  _idleT = null;
-  try {
-    if (on && Store.keepAwake) {
-      if (!_awakeOn) {
-        WakelockPlus.enable();
-        _awakeOn = true;
-      }
-      _idleT = Timer(Duration(minutes: Store.batterySaver ? 2 : 5), () {
-        try {
-          WakelockPlus.disable();
-        } catch (_) {}
-        _awakeOn = false;
-      });
-    } else {
-      WakelockPlus.disable();
-      _awakeOn = false;
-    }
-  } catch (_) {}
-}
-
 Future<void> openReader(BuildContext context, Ebook e, {bool showBookmarks = false}) {
   Store.addEbook(e);
   Store.markOpened(e.id);
@@ -69,16 +38,6 @@ Future<void> openReader(BuildContext context, Ebook e, {bool showBookmarks = fal
     // The reader saves your place as it closes: look again a moment later so the Home tiles never show a stale count.
     Future.delayed(const Duration(milliseconds: 700), refreshApp);
   });
-}
-
-void applyBrightness(double v) {
-  try {
-    if (v < 0) {
-      ScreenBrightness().resetScreenBrightness();
-    } else {
-      ScreenBrightness().setScreenBrightness(v);
-    }
-  } catch (_) {}
 }
 
 bool isMarked(Ebook e, double frac, int total) {
@@ -220,6 +179,7 @@ class _ReaderChromeState extends State<ReaderChrome> {
               Expanded(
                   child: Text(widget.book.title,
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+              IconButton(tooltip: 'Night: warmth and dimming', icon: Icon(Icons.nightlight_round, color: Comfort.warmth > 0 || Comfort.dim > 0 ? const Color(0xFFF0A445) : Colors.white), onPressed: () => showNightSheet(context)),
               TextButton.icon(
                 onPressed: widget.onMark,
                 icon: Icon(widget.marked ? Icons.bookmark : Icons.bookmark_border, color: widget.marked ? C.accent : Colors.white),
@@ -296,7 +256,6 @@ class EpubReader extends StatefulWidget {
 }
 
 class _EpubReaderState extends State<EpubReader> {
-  static const themes = readerThemes;
   static const spacings = readerSpacings;
   static const fonts = readerFonts;
 
@@ -344,7 +303,19 @@ class _EpubReaderState extends State<EpubReader> {
   }
   double get frac => total > 1 ? page / (total - 1) : 0;
 
-  Color _hex(String h) => Color(int.parse('FF${h.substring(1)}', radix: 16));
+  // Colours, warmth and battery use changed: only the paint, so nothing moves on the page. A slider sends many at once.
+  Timer? _paintT;
+  void _recolor() {
+    if (mounted) setState(() {});
+    _paintT?.cancel();
+    _paintT = Timer(const Duration(milliseconds: 90), () {
+      if (!mounted) return;
+      web.setBackgroundColor(hexColor(Comfort.page));
+      web.runJavaScript('window.bwBattery && window.bwBattery(${Power.saving});$_paint');
+    });
+  }
+
+  String get _paint => "window.bwColors && window.bwColors('${Comfort.page}','${Comfort.ink}',${Comfort.warmth.toStringAsFixed(2)});";
 
   @override
   void initState() {
@@ -352,15 +323,15 @@ class _EpubReaderState extends State<EpubReader> {
     applyBrightness(Store.brightness);
     stayAwake(true);
     _capT = Timer(const Duration(seconds: 4), _reveal); // never keep the book hidden longer than this
-    final t = themes[Store.theme % themes.length];
+    Comfort.changed.addListener(_recolor);
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(_hex(t.$2))
+      ..setBackgroundColor(hexColor(Comfort.page))
       ..addJavaScriptChannel('BWC', onMessageReceived: (m) => _onMessage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         onPageFinished: (_) async {
           await web.runJavaScript(readerJs);
-          await web.runJavaScript('window.bwBattery && window.bwBattery(${Store.batterySaver});');
+          await web.runJavaScript('window.bwBattery && window.bwBattery(${Power.saving});');
           if (_toc.isNotEmpty) await web.runJavaScript('window.bwToc && window.bwToc(${jsonEncode([for (final c in _toc) [c.section, c.frag]])})');
           _restyle();
         },
@@ -460,10 +431,9 @@ class _EpubReaderState extends State<EpubReader> {
   }
 
   void _restyle() {
-    final t = themes[Store.theme % themes.length];
-    web.setBackgroundColor(_hex(t.$2));
+    web.setBackgroundColor(hexColor(Comfort.page));
     fitAsked = false;
-    web.runJavaScript("window.bwSetup && window.bwSetup(${pageMode == 2 && fitted != null ? fitted : fontSize},'${t.$2}','${t.$3}',"
+    web.runJavaScript("${_paint}window.bwSetup && window.bwSetup(${pageMode == 2 && fitted != null ? fitted : fontSize},'${Comfort.page}','${Comfort.ink}',"
         "${Store.progress(e.id)},${spacings[spacingIdx % spacings.length].$2},'${fonts[fontIdx % fonts.length].$2}',"
         "${readerMargins[marginIdx % readerMargins.length].$2})");
     setState(() {});
@@ -496,8 +466,10 @@ class _EpubReaderState extends State<EpubReader> {
 
   @override
   void dispose() {
-    applyBrightness(-1);
+    Comfort.changed.removeListener(_recolor);
+    _paintT?.cancel();
     stayAwake(false);
+    applyBrightness(-1);
     Stats.addReading(DateTime.now().difference(lastTurn));
     _revealT?.cancel();
     _capT?.cancel();
@@ -506,16 +478,16 @@ class _EpubReaderState extends State<EpubReader> {
 
   @override
   Widget build(BuildContext context) {
-    final t = themes[Store.theme % themes.length];
+    final t = readerThemes[Comfort.theme];
     _scr = MediaQuery.of(context).size;
     return Scaffold(
-      backgroundColor: _hex(t.$2),
-      body: Stack(children: [
+      backgroundColor: hexColor(Comfort.page),
+      body: ComfortLayer(menu: menu, child: Stack(children: [
         SafeArea(child: WebViewWidget(controller: web, gestureRecognizers: {Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer())})),
         if (!_ready)
           Positioned.fill(
             child: Container(
-              color: _hex(t.$2),
+              color: hexColor(Comfort.page),
               alignment: Alignment.center,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Cover(e.cover, width: 110, height: 160),
@@ -538,8 +510,7 @@ class _EpubReaderState extends State<EpubReader> {
                 PillButton('A-', onTap: () => _size(-2)),
                 PillButton('A+', onTap: () => _size(2)),
                 PillButton(t.$1, onTap: () {
-                  Store.theme = (Store.theme + 1) % themes.length;
-                  _restyle();
+                  Comfort.pick((Comfort.theme + 1) % readerThemes.length);
                 }),
                 PillButton(fonts[fontIdx % fonts.length].$1, onTap: () {
                   Store.setBookInt(e.id, 'font', (fontIdx + 1) % fonts.length);
@@ -583,7 +554,7 @@ class _EpubReaderState extends State<EpubReader> {
             ],
           ),
         ),
-      ]),
+      ])),
     );
   }
 }
@@ -594,7 +565,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   Ebook get book;
   int page = 0, total = 1;
   bool menu = false;
-  bool dark = darkPages;
+  bool get dark => Comfort.dark;
   List<(String, int, int)> chapters = const []; // label, level, page; empty hides the button
   DateTime lastTurn = DateTime.now();
   // How much to enlarge each page so book margins are trimmed and the text fills the screen.
@@ -616,15 +587,21 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
     Stats.reachedPage(book.id, page, total);
   }
 
+  void _comfort() {
+    if (mounted) setState(() {});
+  }
+
   void readerOpened() {
+    Comfort.changed.addListener(_comfort);
     applyBrightness(Store.brightness);
     stayAwake(true);
     lastTurn = DateTime.now();
   }
 
   void readerClosed() {
-    applyBrightness(-1);
+    Comfort.changed.removeListener(_comfort);
     stayAwake(false);
+    applyBrightness(-1);
     Stats.addReading(DateTime.now().difference(lastTurn));
   }
 
@@ -644,9 +621,10 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
   }
 
   Widget frame(Widget pages, {bool allowDark = false}) {
+    final filter = Comfort.filter(pages: allowDark);
     return Scaffold(
       backgroundColor: Colors.black,
-      body: LayoutBuilder(
+      body: ComfortLayer(menu: menu, child: LayoutBuilder(
         builder: (context, box) => Stack(children: [
           GestureDetector(
             behavior: HitTestBehavior.translucent,
@@ -655,11 +633,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
               child: ClipRect(
                 child: Transform.scale(
                   scale: zooms[zoom % zooms.length].$1,
-                  child: dark && allowDark
-                      ? ColorFiltered(
-                          colorFilter: const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0]),
-                          child: pages)
-                      : pages,
+                  child: filter == null ? pages : ColorFiltered(colorFilter: filter, child: pages),
                 ),
               ),
             ),
@@ -676,10 +650,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
               buttonRows: [
                 [
                   if (allowDark)
-                    PillButton(dark ? 'Dark pages' : 'Light pages', onTap: () {
-                      setState(() => dark = !dark);
-                      Store.theme = dark ? Store.lastDarkTheme : Store.lastLightTheme;
-                    }),
+                    PillButton(dark ? '${readerThemes[Comfort.theme].$1} pages' : 'Light pages', onTap: () => Comfort.pick(dark ? Store.lastLightTheme : Store.lastDarkTheme)),
                   PillButton('Bookmarks', onTap: () => showBookmarks(context, book, total, (f) => goTo((f * (total - 1)).round()))),
                 ],
                 [
@@ -697,7 +668,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
             ),
           ),
         ]),
-      ),
+      )),
     );
   }
 }
@@ -822,7 +793,7 @@ class _PdfReaderState extends State<PdfReader> with PagedReader<PdfReader> {
   void goTo(int p) => ctl?.jumpToPage(p.clamp(0, total - 1).toInt() + 1);
 
   @override
-  void step(int d) => d > 0
+  void step(int d) => Power.saving ? goTo(page + d) : d > 0
       ? ctl?.nextPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic)
       : ctl?.previousPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
 
@@ -881,7 +852,7 @@ class _ComicReaderState extends State<ComicReader> with PagedReader<ComicReader>
   void goTo(int p) => ctl.jumpToPage(p.clamp(0, total - 1).toInt());
 
   @override
-  void step(int d) => d > 0
+  void step(int d) => Power.saving ? goTo(page + d) : d > 0
       ? ctl.nextPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic)
       : ctl.previousPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOutCubic);
 

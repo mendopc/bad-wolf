@@ -695,6 +695,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         backgroundColor: Colors.transparent,
         leading: IconButton(tooltip: 'Close', icon: const Icon(Icons.keyboard_arrow_down, size: 32), onPressed: () => Navigator.of(context).maybePop()),
         title: const Text('Now playing'),
+        actions: [IconButton(tooltip: 'Listening mode', icon: const Icon(Icons.dark_mode_outlined), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ListeningScreen())))],
       ),
       body: Stack(children: [
         Backdrop(b.cover, height: size.height * 0.75),
@@ -847,6 +848,58 @@ class _PlayerScreenState extends State<PlayerScreen> {
           OfflineButton(b, Audio.chapters),
         ]),
       ]),
+    );
+  }
+}
+
+/// Listening mode: an almost black screen with only the big controls, for the dark and for the battery.
+class ListeningScreen extends StatelessWidget {
+  const ListeningScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    const ink = Color(0xFF8A8F98), faint = Color(0xFF4A4F57);
+    final p = Audio.player;
+    Widget big(IconData i, String tip, VoidCallback f, {double size = 64}) => IconButton(tooltip: tip, iconSize: size, padding: const EdgeInsets.all(18), icon: Icon(i, color: ink), onPressed: f);
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: ValueListenableBuilder<Book?>(
+          valueListenable: Audio.current,
+          builder: (context, playing, _) => Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(children: [
+              Align(alignment: Alignment.centerLeft, child: IconButton(tooltip: 'Close', iconSize: 30, icon: const Icon(Icons.close, color: faint), onPressed: () => Navigator.of(context).maybePop())),
+              const Spacer(),
+              Text(playing == null ? 'Nothing playing' : Store.named(playing).title, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: ink, fontSize: 19, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              StreamBuilder<Duration>(
+                // Once a second is plenty here.
+                stream: p.createPositionStream(steps: 1, minPeriod: const Duration(seconds: 1), maxPeriod: const Duration(seconds: 1)),
+                builder: (_, s) {
+                  final left = (p.duration ?? Duration.zero) - (s.data ?? p.position);
+                  final n = (p.currentIndex ?? 0) + 1;
+                  return Text(p.duration == null ? '' : '${Audio.chapters.length > 1 ? 'Chapter $n  ·  ' : ''}${fmtMs(left.isNegative ? 0 : left.inMilliseconds)} left', style: const TextStyle(color: faint, fontSize: 15));
+                },
+              ),
+              const Spacer(),
+              StreamBuilder<PlayerState>(
+                stream: p.playerStateStream,
+                builder: (_, s) {
+                  final on = s.data?.playing ?? p.playing;
+                  return big(on ? Icons.pause_circle_outline : Icons.play_circle_outline, on ? 'Pause' : 'Play', () => on ? p.pause() : p.play(), size: 132);
+                },
+              ),
+              const SizedBox(height: 18),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                big(skipBackIcon(Store.skipSeconds), 'Back ${Store.skipSeconds} seconds', () => p.seek(p.position - Duration(seconds: Store.skipSeconds))),
+                big(skipAheadIcon(Store.skipSeconds), 'Ahead ${Store.skipSeconds} seconds', () => p.seek(p.position + Duration(seconds: Store.skipSeconds))),
+              ]),
+              const Spacer(),
+            ]),
+          ),
+        ),
+      ),
     );
   }
 }

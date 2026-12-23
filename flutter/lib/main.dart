@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:just_audio_background/just_audio_background.dart';
 
+import 'comfort.dart';
 import 'data.dart';
 import 'find.dart';
 import 'library.dart';
@@ -63,6 +64,7 @@ Future<void> main() async {
   );
   await Audio.init();
   runApp(const BadWolfApp());
+  Power.start();
   // Books already in the library without a cover get one in the background.
   Covers.backfill().then((changed) {
     if (changed) refreshApp();
@@ -78,7 +80,11 @@ class BadWolfApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: appTheme(),
         // Very large phone text sizes would push covers and buttons off their rows.
-        builder: (context, child) => MediaQuery.withClampedTextScaling(maxScaleFactor: 1.25, child: child!),
+        builder: (context, child) => ListenableBuilder(
+          listenable: Comfort.changed,
+          child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.25, child: child!),
+          builder: (_, app) => Lite(on: Power.lite, child: app!),
+        ),
         home: const Shell(),
       );
 }
@@ -187,11 +193,12 @@ class _ShellState extends State<Shell> {
           ClipRRect(
             borderRadius: BorderRadius.circular(26),
             child: BackdropFilter(
+              enabled: !Lite.of(context),
               filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
               child: Container(
                 height: 64,
                 padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(color: const Color(0xC7141A23), borderRadius: BorderRadius.circular(26), border: Border.all(color: const Color(0x22FFFFFF))),
+                decoration: BoxDecoration(color: Color(Lite.of(context) ? 0xFF141A23 : 0xC7141A23), borderRadius: BorderRadius.circular(26), border: Border.all(color: const Color(0x22FFFFFF))),
                 child: Stack(fit: StackFit.expand, children: [
                   AnimatedAlign(
                     duration: const Duration(milliseconds: 260),

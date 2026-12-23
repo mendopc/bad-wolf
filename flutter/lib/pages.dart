@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
 import 'catalog.dart';
+import 'comfort.dart';
 import 'data.dart';
 import 'find.dart';
 import 'importer.dart';
@@ -108,7 +109,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.6.0';
+const appVersion = '0.6.1';
 
 Widget _head(String t, [String sub = '']) => Padding(
       padding: const EdgeInsets.fromLTRB(2, 26, 2, 10),
@@ -158,17 +159,15 @@ class ReadingSettings extends StatefulWidget {
 class _ReadingSettingsState extends State<ReadingSettings> {
   @override
   Widget build(BuildContext context) {
-    final th = readerThemes[Store.theme % readerThemes.length];
-    Color hex(String h) => Color(int.parse('FF${h.substring(1)}', radix: 16));
     return _page('Reading', [
       _head('Preview'),
       Container(
         padding: EdgeInsets.symmetric(horizontal: readerMargins[Store.margin % readerMargins.length].$2.toDouble(), vertical: 16),
-        decoration: BoxDecoration(color: hex(th.$2), borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
+        decoration: BoxDecoration(color: hexColor(Comfort.page), borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
         child: Text(
           'It was a bright cold day in April, and the wolf had read three chapters before breakfast. Turn the page and the next one snaps into place.',
           style: TextStyle(
-            color: hex(th.$3),
+            color: hexColor(Comfort.ink),
             fontSize: Store.fontSize.toDouble() * 0.85,
             height: double.parse(readerSpacings[Store.spacing % readerSpacings.length].$2),
             fontFamily: Store.font == 0 ? 'Georgia' : null,
@@ -219,59 +218,136 @@ class DisplaySettings extends StatefulWidget {
 }
 
 class _DisplaySettingsState extends State<DisplaySettings> {
+  void _set(VoidCallback f) => setState(() {
+        f();
+        Comfort.touch();
+      });
+
+  @override
+  void initState() {
+    super.initState();
+    Comfort.changed.addListener(_changed);
+    Power.check();
+  }
+
+  @override
+  void dispose() {
+    Comfort.changed.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  Widget _card(Widget child) => Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 14, 12),
+      decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.stroke)),
+      child: Material(type: MaterialType.transparency, child: child));
+
   @override
   Widget build(BuildContext context) {
     final b = Store.brightness;
+    const sleeps = [1, 2, 5, 10], dims = [0, 30, 60, 120], lows = [10, 20, 30, 50];
     return _page('Display', [
-      _head('Reading theme', 'Page colors for ebooks. PDFs and comics use Dark or Light.'),
-      Wrap(spacing: 10, runSpacing: 10, children: [
-        for (var i = 0; i < readerThemes.length; i++)
-          GestureDetector(
-            onTap: () => setState(() => Store.theme = i),
-            child: Container(
-              width: 74,
-              height: 92,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: Color(int.parse('FF${readerThemes[i].$2.substring(1)}', radix: 16)),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: i == Store.theme % readerThemes.length ? C.accent : C.stroke, width: i == Store.theme % readerThemes.length ? 3 : 1),
+      _head('Reading theme', 'Page colors for ebooks. PDFs follow it too; comics only get warmer and dimmer.'),
+      LayoutBuilder(builder: (context, box) {
+        final w = (box.maxWidth - 30) / 4;
+        return Wrap(spacing: 10, runSpacing: 10, children: [
+          for (final (i, t) in readerThemes.indexed)
+            Semantics(
+              button: true,
+              selected: i == Comfort.theme,
+              child: GestureDetector(
+                onTap: () => Comfort.pick(i),
+                child: Container(
+                  width: w,
+                  height: 84,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: hexColor(t.$2),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: i == Comfort.theme ? C.accent : C.stroke, width: i == Comfort.theme ? 3 : 1),
+                  ),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Text('Aa', style: TextStyle(color: hexColor(t.$3), fontSize: 22, fontFamily: 'Georgia')),
+                    Text(t.$1, style: TextStyle(color: hexColor(t.$3), fontSize: 12)),
+                  ]),
+                ),
               ),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Text('Aa', style: TextStyle(color: Color(int.parse('FF${readerThemes[i].$3.substring(1)}', radix: 16)), fontSize: 22, fontFamily: 'Georgia')),
-                Text(readerThemes[i].$1, style: TextStyle(color: Color(int.parse('FF${readerThemes[i].$3.substring(1)}', radix: 16)), fontSize: 12)),
-              ]),
             ),
-          ),
+        ]);
+      }),
+      const SizedBox(height: 14),
+      // What a page looks like with everything below.
+      Stack(children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(18, 15, 18, 15),
+          decoration: BoxDecoration(color: hexColor(Comfort.page), borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
+          child: Text('The wolf turned another page, and the room stayed dark enough to sleep in.',
+              style: TextStyle(color: hexColor(Comfort.ink), fontSize: 16, height: 1.5, fontFamily: 'Georgia', fontFamilyFallback: const ['Times New Roman', 'serif'])),
+        ),
+        if (Comfort.dim > 0)
+          Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(color: Color.fromRGBO(0, 0, 0, Comfort.dim), borderRadius: BorderRadius.circular(14)))),
       ]),
       _head('Brightness while reading', b < 0 ? 'Auto (follows your phone)' : '${(b * 100).round()}%'),
       Row(children: [
-        Expanded(
-          child: Slider(
-            value: b < 0 ? 0.5 : b,
-            min: 0.02,
-            onChanged: (v) => setState(() => Store.brightness = v),
-          ),
-        ),
+        Expanded(child: Slider(value: b < 0 ? 0.5 : b, min: 0.02, onChanged: (v) => setState(() => Store.brightness = v))),
         TextButton(
           onPressed: () => setState(() => Store.brightness = -1),
           child: Text(b < 0 ? 'Auto ✓' : 'Auto', style: const TextStyle(color: C.text)),
         ),
       ]),
-      _toggle('Keep the screen on while reading', "Your phone won't lock while a book is open.", Store.keepAwake, (v) => setState(() => Store.keepAwake = v)),
-      _toggle('Battery saver reading', 'Instant page turns, the screen sleeps after 2 idle minutes, and the Black theme (pure black pixels use no power on an OLED screen).', Store.batterySaver, (v) => setState(() {
-          if (v) {
-            Store.p.setInt('bs_prev_theme', Store.theme);
-            Store.theme = 3;
-          } else {
-            final prev = Store.p.getInt('bs_prev_theme');
-            if (prev != null) Store.theme = prev;
-            Store.p.remove('bs_prev_theme');
-          }
-          Store.batterySaver = v;
-        })),
+      _head('Night', 'Warmer pages have less blue light. Only pages inside Bad Wolf change; your phone\u2019s own night mode covers everything.'),
+      _card(const NightControls()),
+      _head('Battery', Power.auto ? 'Saving right now${Power.level >= 0 ? ', at ${Power.level}%' : ''}' : 'The screen uses the most while you read, so dimming and sleep save the most.'),
+      _card(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _line('Battery saver', 'Instant page turns, the screen sleeps after 2 minutes at most, the Black theme and fewer effects.', Store.batterySaver, (v) => _set(() {
+              if (v) {
+                Store.p.setInt('bs_prev_theme', Store.theme);
+                Store.theme = 3;
+              } else {
+                final prev = Store.p.getInt('bs_prev_theme');
+                if (prev != null) Store.theme = prev;
+                Store.p.remove('bs_prev_theme');
+              }
+              Store.batterySaver = v;
+            })),
+        _line('Turn it on by itself', 'When the battery is low, or your phone is in Low Power Mode. Off again once you charge.', Store.autoSaver, (v) {
+          setState(() => Store.autoSaver = v);
+          Power.check();
+        }),
+        if (Store.autoSaver)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _choices([for (final x in lows) 'At $x%'], lows.indexOf(Store.autoSaverAt), (i) {
+              setState(() => Store.autoSaverAt = lows[i]);
+              Power.check();
+            }),
+          ),
+        _line('Lighter app', 'Turns off blurs, glows and most small animations.', Store.liteApp, (v) => _set(() => Store.liteApp = v)),
+        _line('Keep the screen on while reading', "Your phone won't lock until the time below runs out.", Store.keepAwake, (v) => setState(() => Store.keepAwake = v)),
+        if (Store.keepAwake) ...[
+          const Padding(padding: EdgeInsets.only(top: 6, bottom: 8), child: Text('Let it sleep after', style: TextStyle(color: C.muted, fontSize: 13.5))),
+          _choices([for (final x in sleeps) '$x min'], sleeps.indexOf(Store.sleepMin), (i) => setState(() => Store.sleepMin = sleeps[i])),
+          if (Power.saving && Store.sleepMin > 2)
+            const Padding(padding: EdgeInsets.only(top: 7), child: Text('2 minutes for now, while the battery saver is on.', style: TextStyle(color: C.amber, fontSize: 13))),
+        ],
+        const Padding(padding: EdgeInsets.only(top: 14, bottom: 8), child: Text('Dim the screen when idle for', style: TextStyle(color: C.muted, fontSize: 13.5))),
+        _choices([for (final x in dims) x == 0 ? 'Never' : (x < 60 ? '$x sec' : '${x ~/ 60} min')], dims.indexOf(Store.dimAfter), (i) => setState(() => Store.dimAfter = dims[i])),
+        const Padding(padding: EdgeInsets.only(top: 7), child: Text('A tap brings it back without turning the page. If you read slowly, pick a longer time.', style: TextStyle(color: C.muted, fontSize: 13))),
+      ])),
     ]);
   }
+
+  Widget _line(String t, String sub, bool v, ValueChanged<bool> f) => SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(t, style: const TextStyle(color: C.text, fontSize: 15, fontWeight: FontWeight.w600)),
+        subtitle: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13, height: 1.35)),
+        value: v,
+        onChanged: f,
+      );
 }
 
 // ---------- Audio ----------
@@ -881,7 +957,11 @@ class AboutPage extends StatelessWidget {
 
 class EbookDetail extends StatefulWidget {
   final Ebook book;
-  const EbookDetail(this.book, {super.key});
+
+  /// The series it was opened from, and its number there, when it's known.
+  final String series;
+  final double? number;
+  const EbookDetail(this.book, {super.key, this.series = '', this.number});
   @override
   State<EbookDetail> createState() => _EbookDetailState();
 }
@@ -1060,7 +1140,10 @@ class _EbookDetailState extends State<EbookDetail> {
 
   Future<Ebook> _fromTorBox(String kind, int dl, int file, String name) async {
     final bytes = await Net.bytes(TorBox.fileUrl(Store.apiKey, kind, dl, file));
-    return Importer.importBytes(bytes, name);
+    final got = await Importer.importBytes(bytes, name);
+    // The copy picked for this very book, opened again from TorBox.
+    final pick = Pick.of(kind, dl);
+    return pick != null && Meta.similar(pick.title, '${got.title} $name') ? pick.use(got) : got;
   }
 
   @override
@@ -1126,7 +1209,7 @@ class _EbookDetailState extends State<EbookDetail> {
               ),
             if (addonSources != null) ...[
               _heading('Copies'),
-              addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil, startAudio: audioBook, pages: pages, series: series),
+              addonSourcesSection(context, addonSources, title: e.title, author: e.author, cover: e.cover, notOutUntil: notOutUntil, startAudio: audioBook, pages: pages, series: series, inSeries: widget.series, number: widget.number),
             ],
             if (catalog) ...[
               // Each kind of copy shows the moment it's found: your own TorBox copies don't wait for the free libraries.

@@ -1,11 +1,14 @@
 import 'dart:io';
 
 import 'package:bad_wolf/catalog.dart';
+import 'package:bad_wolf/comfort.dart';
 import 'package:bad_wolf/data.dart';
+import 'package:bad_wolf/library.dart';
 import 'package:bad_wolf/packs.dart';
 import 'package:bad_wolf/pdftoc.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 var _n = 0;
 CatBook book(String title, String author, {int year = 0, int ratings = 0, int editions = 0, String series = '', int pages = 0, bool apple = false}) =>
@@ -148,6 +151,58 @@ void main() {
     expect(seriesKey('The Dune Series'), seriesKey('Dune'));
     expect(messyAudioName('A Court of Mist and Fury'), isFalse);
     expect(messyAudioName('Sarah J. Maas - A Court of Mist and Fury (A Court of Thorns and'), isTrue);
+  });
+
+  test('night hours and when the battery saver starts', () {
+    expect([for (final h in [20, 21, 23, 0, 6, 7, 12]) Comfort.inHours(h * 60, 21 * 60, 7 * 60)], [false, true, true, true, true, false, false]);
+    expect([for (final h in [8, 9, 16, 17]) Comfort.inHours(h * 60, 9 * 60, 17 * 60)], [false, true, true, false]);
+    bool save(int level, {bool low = false, bool charging = false}) => Power.shouldSave(level: level, lowPower: low, charging: charging, below: 20);
+    expect([save(20), save(21), save(10, charging: true), save(80, low: true), save(-1)], [true, false, false, true, false]);
+    expect(warmTint(0), [1, 1, 1]);
+    expect(warmTint(1)[2], lessThan(0.2));
+  });
+
+  test('numbers for a series that came without any', () {
+    SeriesBook b(String t, int y, [double? n]) => SeriesBook(Ebook(y, t, 'Veronica Roth', '', 'ol:$y'), y, false, number: n);
+    List<double?> n(List<SeriesBook> l, [Map<String, int> h = const {}]) => [for (final x in numberBooks(l, h)) x.number];
+    final d = [b('Divergent', 2011), b('Insurgent', 2012), b('Allegiant', 2013)];
+    expect(n(d), [1, 2, 3]);
+    expect(n(d, {Series.posKey('Insurgent'): 2}), [1, 2, 3]);
+    expect(n(d, {Series.posKey('Insurgent'): 3}), [null, 3, null]); // the listing disagrees: only what it says
+    expect(n([b('A', 2011), b('B', 2011)]), [null, null]);
+    expect(n([...d, b('Four: A Divergent Collection', 2014)]), [null, null, null, null]);
+    expect(n([b('A', 2011, 1), b('B', 2012)]), [1, null]);
+  });
+
+  test('a book joins the series that is missing it', () async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    const rr = 'Rick Riordan', pj = 'Percy Jackson & the Olympians', full = 'Percy Jackson and the Olympians: The Chalice of the Gods';
+    expect(seriesKey(pj), seriesKey('Percy Jackson and the Olympians'));
+    expect(bookKey(full, pj), bookKey('The Chalice of the Gods', pj));
+    expect(bookKey('Divergent', 'Divergent'), Series.posKey('Divergent'));
+    SeriesBook b(int i, String t, double n) => SeriesBook(Ebook(900 + i, t, rr, '', 'ol:$i'), 2004 + i, false, number: n);
+    SeriesLists.save(pj, [b(1, 'The Lightning Thief', 1), b(2, 'The Sea of Monsters', 2), b(6, 'The Chalice of the Gods', 6)]);
+    for (final (i, t) in ['The Lightning Thief', 'The Sea of Monsters'].indexed) {
+      Store.addEbook(Ebook(i + 1, t, rr, '', 'local:$i'));
+      Store.setOwnSeries(i + 1, pj, i + 1);
+    }
+    List<(String, bool)> slots() => [for (final x in shelvesOf(shelfWorks(0)).$1.first.slots) (x.label, x.work != null)];
+    expect(slots(), [('#1', true), ('#2', true), ('#6', false)]);
+    // Added before, under the file's own name and no series; then under some other series name.
+    Store.addEbook(const Ebook(3, full, rr, '', 'local:3'));
+    expect(slots(), [('#1', true), ('#2', true), ('#6', true)]);
+    Store.setOwnSeries(3, 'Camp Half-Blood Chronicles', null);
+    expect(slots(), [('#1', true), ('#2', true), ('#6', true)]);
+    expect(shelvesOf(shelfWorks(0)).$1.length, 1);
+    Store.updateEbook(const Ebook(3, full, 'Someone Else', '', 'local:3'));
+    expect(slots().last, ('#6', false));
+    // Picked from the + now: it takes the book's name, series and number.
+    Pick.note(const Pick('The Chalice of the Gods', rr, 'c', series: pj, number: 6), 'torrents', 44);
+    final got = Pick.of('torrents', 44)!.use(const Ebook(4, 'rr_pjo6_retail', 'Riordan, R', '', 'local:4'));
+    expect((got.title, got.author, got.cover, Store.ownSeries(4)), ('The Chalice of the Gods', rr, 'c', (pj, 6)));
+    Pick.note(null, 'torrents', 44);
+    expect(Pick.of('torrents', 44), isNull);
   });
 
   test('a graphic novel is not the novel', () {

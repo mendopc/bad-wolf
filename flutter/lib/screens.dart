@@ -49,7 +49,8 @@ String readLabel(Item i) {
   final e = i.ebook;
   if (e != null) {
     final pct = (Store.progress(e.id) * 100).round();
-    return pct >= 99 ? 'Finished' : '$pct% read';
+    // Opened, or a page or two in.
+    return pct >= 99 ? 'Finished' : (pct < 1 ? 'Just started' : '$pct% read');
   }
   final pr = Store.audioProgress(i.audio!.id);
   return pr == null ? 'Audiobook' : 'Chapter ${pr.chapter + 1}  ·  ${fmtMs(pr.positionMs)}';
@@ -1146,6 +1147,7 @@ Future<void> changeCover(BuildContext context, Ebook e) async {
   if (pick == null) return;
   final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
   Store.updateEbook(cur.copyWith(cover: pick));
+  Store.p.setBool('covhand_${e.id}', true); // yours: nothing automatic replaces it
   refreshApp();
   if (context.mounted) toast(context, 'Cover changed');
 }
@@ -1186,7 +1188,7 @@ class BookListPage extends StatelessWidget {
 
   Future<List<(Item, String)>> _load() async {
     final ebooks = Store.ebooks();
-    String pct(Ebook e) => '${(Store.progress(e.id) * 100).round()}% read';
+    String pct(Ebook e) => Store.progress(e.id) > 0 ? readLabel(Item.e(e)) : 'Not started';
     switch (kind) {
       case ListKind.device:
         return [for (final e in ebooks.where((e) => e.isLocal)) (Item.e(e), e.author.isEmpty ? pct(e) : '${e.author}  ·  ${pct(e)}')];

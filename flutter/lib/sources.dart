@@ -259,12 +259,12 @@ class SourceFeed extends ChangeNotifier {
 
 /// Every copy found for a book. Hidden when no addon offers sources.
 Widget addonSourcesSection(BuildContext context, SourceFeed? feed,
-    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false, bool startAudio = false, int pages = 0, Future<SeriesInfo?>? series}) {
+    {required String title, required String author, required String cover, DateTime? notOutUntil, bool audioOnly = false, bool startAudio = false, int pages = 0, Future<SeriesInfo?>? series, String inSeries = '', double? number}) {
   if (feed == null) return const SizedBox.shrink();
   return FutureBuilder<SeriesInfo?>(
     future: series,
     builder: (context, s) => CopiesPanel(feed,
-        title: title, author: author, cover: cover, series: s.data?.name ?? '', notOutUntil: notOutUntil, audioOnly: audioOnly, startAudio: startAudio, pages: pages),
+        title: title, author: author, cover: cover, series: inSeries.isNotEmpty ? inSeries : (s.data?.name ?? ''), number: number ?? s.data?.books.where((b) => b.current).firstOrNull?.number, notOutUntil: notOutUntil, audioOnly: audioOnly, startAudio: startAudio, pages: pages),
   );
 }
 
@@ -275,7 +275,7 @@ class CopiesPanel extends StatefulWidget {
   final SourceFeed feed;
   final String title, author, cover;
   final String series; // '' when unknown
-  final int? number;
+  final num? number;
   final String audioCover; // the audiobook's own cover, when it has one
   final DateTime? notOutUntil;
 
@@ -444,7 +444,7 @@ class _CopiesPanelState extends State<CopiesPanel> {
     if (_fit(r) != CopyFit.exact || widget.author.isEmpty) return null;
     final part = partOf(r.src.release);
     return Pick(part.isEmpty || partOf(widget.title).isNotEmpty ? widget.title : '${widget.title} ($part)', widget.author, widget.audioCover.isNotEmpty ? widget.audioCover : widget.cover,
-        series: widget.series, number: widget.number);
+        series: widget.series, number: widget.number == widget.number?.roundToDouble() ? widget.number?.round() : null);
   }
 
   @override
@@ -1003,7 +1003,10 @@ int _stableId(String s) {
 Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId, Pick? pick}) async {
   switch (s.kind) {
     case 'epub':
-      return addAndOpen(context, () async => Importer.importBytes(await Net.bytes(s.url), '$title.epub'), 'Downloading…');
+      return addAndOpen(context, () async {
+        final got = await Importer.importBytes(await Net.bytes(s.url), '$title.epub');
+        return pick?.use(got) ?? got;
+      }, 'Downloading…');
     case 'html':
       return openReader(context, Ebook(_stableId('html:${s.url}'), title, author, cover, s.url));
     case 'audio':
@@ -1015,7 +1018,7 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
     case 'magnet':
     case 'torrent':
       if (ownedId != null) {
-        pick?.remember('torrents', ownedId);
+        Pick.note(pick, 'torrents', ownedId);
         return _fromOwned(context, ownedId);
       }
       return _viaTorBox(context, s, title, pick);
@@ -1039,12 +1042,12 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick?
     if (context.mounted) toast(context, 'TorBox: ${x.toString().replaceFirst('Exception: ', '')}');
     return;
   }
-  if (id != null) pick?.remember('torrents', id);
+  if (id != null) Pick.note(pick, 'torrents', id);
   refreshApp();
   if (!context.mounted) return;
   if (id == null) {
     id = await _findSent('torrents', title);
-    if (id != null) pick?.remember('torrents', id);
+    if (id != null) Pick.note(pick, 'torrents', id);
   }
   if (id == null) {
     if (context.mounted) toast(context, 'Sent. You can watch it in Downloads.');
@@ -1085,12 +1088,12 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title,
     }
     return;
   }
-  if (id != null) pick?.remember('usenet', id);
+  if (id != null) Pick.note(pick, 'usenet', id);
   refreshApp();
   if (!context.mounted) return;
   if (id == null) {
     id = await _findSent('usenet', title);
-    if (id != null) pick?.remember('usenet', id);
+    if (id != null) Pick.note(pick, 'usenet', id);
   }
   if (id == null) {
     if (context.mounted) toast(context, 'Sent. You can watch it in Downloads.');
@@ -1196,7 +1199,10 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
   }
   final pick = splitPack(books).isNotEmpty ? splitPack(books).first.file : books.first;
   if (!context.mounted) return;
-  await addAndOpen(context, () async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name),
+  await addAndOpen(context, () async {
+    final got = await Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, pick.fileId)), pick.name);
+    return Pick.of(kind, id)?.use(got) ?? got; // under the name and series of the book you picked, not what the file says
+  },
       'Downloading from TorBox…');
 }
 

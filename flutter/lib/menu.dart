@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'comfort.dart';
 import 'data.dart';
 import 'pages.dart';
 import 'reader.dart';
@@ -71,7 +72,7 @@ class _SideMenuState extends State<SideMenu> {
   @override
   Widget build(BuildContext context) {
     final tab = shellTab.value, kind = libraryKind.value;
-    final theme = readerThemes[Store.theme % readerThemes.length].$1;
+    final theme = readerThemes[Comfort.theme].$1;
     final problems = Problems.all().length;
     final addons = Addons.all();
     final connected = Store.apiKey.isNotEmpty;
@@ -103,7 +104,7 @@ class _SideMenuState extends State<SideMenu> {
               _row(Icons.text_fields, 'Reading', () => _open(const ReadingSettings()),
                   sub: 'Text size ${Store.fontSize}  \u00b7  ${readerFonts[Store.font % readerFonts.length].$1}  \u00b7  ${pageModes[Store.pageMode % pageModes.length]}'),
               _row(Icons.brightness_6_outlined, 'Display', () => _open(const DisplaySettings()),
-                  sub: '$theme theme  \u00b7  brightness ${Store.brightness < 0 ? 'auto' : '${(Store.brightness * 100).round()}%'}'),
+                  sub: '$theme theme  \u00b7  ${Comfort.night ? 'night schedule on' : 'brightness ${Store.brightness < 0 ? 'auto' : '${(Store.brightness * 100).round()}%'}'}${Power.saving ? '  \u00b7  saving battery' : ''}'),
               _row(Icons.graphic_eq, 'Audio', () => _open(const AudioSettings()), sub: 'Speed ${Store.speed}x  \u00b7  skip ${Store.skipSeconds}s'),
               _row(Icons.bar_chart, 'Stats', () => _open(const StatsScreen()),
                   sub: '${fmtDuration(Stats.readMs + Stats.listenMs)} in all  \u00b7  ${Stats.streak > 0 ? '${Stats.streak}-day streak' : 'no streak yet'}'),

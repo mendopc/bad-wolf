@@ -1903,6 +1903,7 @@ function mp3Ms(b, size) {
   return 0;
 }
 
+let factsWhy = '';
 const factsKept = new Map(); // download file -> what's written in it
 async function factsOf(kind, dl, f) {
   const k = kind + ':' + dl + ':' + f.id;
@@ -1921,7 +1922,7 @@ async function factsOf(kind, dl, f) {
     facts = readFacts(await part(0, 65536), f.size ?? 0);
     // A big cover picture sits before the sound: the length is behind it.
     if (facts && !facts.ms && facts.soundAt > 60000) facts.ms = mp3Ms(await part(facts.soundAt, 8192), (f.size ?? 0) - facts.soundAt);
-  } catch (_) { return null; } // not kept: it may work next time
+  } catch (e) { factsWhy = e.message; return null; } // not kept: it may work next time
   factsKept.set(k, facts);
   while (factsKept.size > 4000) factsKept.delete(factsKept.keys().next().value);
   return facts;
@@ -1994,6 +1995,7 @@ async function identify(s, x) {
       if (facts && !facts.title && no && numOf(f) === no[1] && s.ms > 0 && facts.ms > 0 && Math.abs(facts.ms - s.ms) < 5000) byNumber = f;
     }
   }
+  if (!byNumber) console.error(new Date().toISOString(), 'line', JSON.stringify(s.title), Math.round(s.ms / 1000) + ' s, number', JSON.stringify(no), 'not in', JSON.stringify(x.name), 'where the files say', JSON.stringify(blank.slice(0, 24).map((f) => { const k = factsKept.get(x.kind + ':' + x.id + ':' + f.id); return k ? [nameOf(f).slice(-10), k.artist.slice(0, 30), k.title.slice(0, 60), Math.round(k.ms / 1000)].join(' | ') : 'could not be read'; })), factsWhy);
   return byNumber;
 }
 
@@ -2253,7 +2255,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.3',
+  version: '2.4.4',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

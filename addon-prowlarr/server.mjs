@@ -1433,6 +1433,7 @@ const isDead = (k) => Date.now() - (line.dead.get(k) ?? 0) < DEAD_MS;
 try {
   const j = JSON.parse(fs.readFileSync(LINE_FILE, 'utf8'));
   for (const s of j.songs) line.songs.set(s.id, s);
+  for (const s of j.songs) for (const d of s.dls ?? []) { d.at = Math.min(d.at, Date.now()); d.moved = Math.min(d.moved, Date.now()); }
   line.adds = j.adds ?? [];
   line.paused = j.paused === true;
   Object.assign(learned.speeds, j.speeds);
@@ -1695,11 +1696,12 @@ let looking = false, workedAt = Date.now();
 // How far everything is: what's in, what's stuck.
 async function lookLine() {
   const get = [...line.songs.values()].filter((s) => s.state === 'get');
-  if (looking || !get.length) return;
+  if (looking) return;
+  if (!get.length) { workedAt = Date.now(); return; } // nothing was waited for: no time was lost
   looking = true;
   try {
     const gap = Date.now() - workedAt; // the PC slept: that time says nothing about a download being stuck
-    if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) { d.moved += gap; d.at += gap; }
+    if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) if (d.at < workedAt) { d.moved = Math.min(Date.now(), d.moved + gap); d.at = Math.min(Date.now(), d.at + gap); }
     workedAt = Date.now();
     await readBox();
     for (const s of get) {
@@ -1825,7 +1827,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.2.1',
+  version: '2.2.2',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

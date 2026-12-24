@@ -69,20 +69,18 @@ jobs:
           path: BadWolf.apk
 
   ios:
+    # Every kind of Mac at once: GitHub sometimes has none of one kind for hours. A request nobody answers ends itself
+    # after 15 minutes, so the release waits that long at most.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel, macos-latest, macos-26]
     uses: ./.github/workflows/ios.yml
     with:
-      os: macos-26-intel
-
-  # Another kind of Mac, only when the first one failed or GitHub had none free.
-  ios-backup:
-    needs: ios
-    if: always() && needs.ios.result != 'success'
-    uses: ./.github/workflows/ios.yml
-    with:
-      os: macos-15-intel
+      os: ${{ matrix.os }}
 
   release:
-    needs: [android, ios, ios-backup]
+    needs: [android, ios]
     if: always() && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:

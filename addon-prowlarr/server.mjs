@@ -1482,7 +1482,10 @@ async function dropDownload(d) {
 
 const copyKey = (c) => c.infoHash || (c.kind + '|' + c.title + '|' + c.size).toLowerCase();
 // A site's number of people sharing is often old: one or two usually means nobody is left.
-const soon = (c) => c.score + (c.kind !== 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit === 'song' ? 9 : 0) + (c.fit === 'disco' ? -12 : 0) + (c.kind === 'nzb' ? 9 : 0);
+// Everything by an artist is gigabytes: only worth it when several of their songs are waiting.
+const soon = (c, many) => c.score + (c.kind !== 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit === 'song' ? 9 : 0) + (c.fit === 'disco' ? (many ? -5 : -60) : 0) + (c.kind === 'nzb' ? 9 : 0);
+const leadOf = (s) => musicWords(s.artist.split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0]).join(' ');
+const MANY = 4;
 
 // How many people share a copy, asked of TorBox before it's added. Null when it can't tell.
 async function sharedBy(hash) {
@@ -1568,7 +1571,8 @@ async function startSong(s) {
       }
     }
   }
-  const best = await firstAlive([...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0) && !(c.fit === 'disco' && c.size > 12e9)).sort((a, b) => soon(b) - soon(a)));
+  const many = [...line.songs.values()].filter((x) => (x.state === 'wait' || x.state === 'get') && leadOf(x) === leadOf(s)).length >= MANY;
+  const best = await firstAlive([...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0) && !(c.fit === 'disco' && c.size > 12e9)).sort((a, b) => soon(b, many) - soon(a, many)));
   if (!best) { s.state = 'none'; s.at = Date.now(); return; }
   try {
     const before = new Set(box.keys());
@@ -1582,18 +1586,17 @@ async function startSong(s) {
   }
 }
 
-let working = false;
-let workedAt = Date.now();
-async function workLine() {
-  if (working || line.paused || !torboxKey()) return;
-  const wait = [...line.songs.values()].filter((s) => s.state === 'wait'), get = [...line.songs.values()].filter((s) => s.state === 'get');
-  if (!wait.length && !get.length) return;
-  working = true;
+let looking = false, workedAt = Date.now();
+// How far everything is: what's in, what's stuck.
+async function lookLine() {
+  const get = [...line.songs.values()].filter((s) => s.state === 'get');
+  if (looking || !get.length) return;
+  looking = true;
   try {
     const gap = Date.now() - workedAt; // the PC slept: that time says nothing about a download being stuck
     if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) d.moved += gap;
     workedAt = Date.now();
-    if (get.length || Date.now() - boxAt > 60000) await readBox();
+    await readBox();
     for (const s of get) {
       for (const d of [...s.dls]) {
         const x = box.get(d.kind + ':' + d.id);
@@ -1605,9 +1608,10 @@ async function workLine() {
         }
         const failed = x && !isDone(x) && /^(failed|error)/i.test(x.download_state ?? '') && Date.now() - d.at > 60000;
         // Nobody shares it, whatever the site said.
-        const nobody = x && d.kind === 'torrents' && !isDone(x) && !(x.seeds > 0) && (!(x.peers > 0) || /^stalled/i.test(x.download_state ?? '')) && Date.now() - d.moved > NOBODY_MS;
+        const nobody = x && d.kind === 'torrents' && !isDone(x) && p < 0.99 && !(x.seeds > 0) && (!(x.peers > 0) || /^stalled/i.test(x.download_state ?? '')) && Date.now() - d.moved > NOBODY_MS;
         if (nobody) line.dead.set(d.key, Date.now());
-        if (failed || nobody || Date.now() - d.moved > (d.last > 0 ? 5 : 3) * 60000) {
+        // At 100% it's being checked and unpacked: that takes longer.
+        if (failed || nobody || Date.now() - d.moved > (d.last >= 0.99 ? 20 : d.last > 0 ? 5 : 3) * 60000) {
           s.bad.push(d.key);
           s.dls = s.dls.filter((y) => y !== d);
           await dropDownload(d);
@@ -1615,39 +1619,70 @@ async function workLine() {
         }
       }
     }
-    // Albums that cover the most waiting songs first; a song moved to the top before everything.
-    const next = [...line.songs.values()].filter((s) => s.state === 'wait' && s.until < Date.now());
-    const group = (s) => (s.artist + '|' + (s.album || s.title)).toLowerCase(), size = new Map();
-    for (const s of next) size.set(group(s), (size.get(group(s)) ?? 0) + 1);
-    next.sort((a, b) => (a.at === 0 ? 0 : 1) - (b.at === 0 ? 0 : 1) || size.get(group(b)) - size.get(group(a)) || a.at - b.at);
-    line.adds = line.adds.filter((t) => Date.now() - t < 3600e3);
-    const began = Date.now();
-    // An album on its way for one song brings its other songs too: those wait for it.
-    const started = new Set([...line.songs.values()].filter((s) => s.dls.some((d) => d.fit !== 'song')).map(group));
-    for (const s of next) {
-      const mine = new Set([...line.songs.values()].flatMap((x) => x.dls.map((d) => d.kind + d.id))).size;
-      // Six for music, and never TorBox's last spots: books and a song you tap need room too.
-      if (mine >= 6 || busyBox() >= 8 || line.adds.length >= 48 || line.fullUntil > Date.now() || Date.now() - began > 45000 || line.paused) break;
-      if (started.has(group(s))) continue;
-      try {
-        await startSong(s);
-        if (s.dls.some((d) => d.fit !== 'song')) started.add(group(s));
-        if (s.state === 'get' || boxAt === 0) await readBox();
-      } catch (e) {
-        if (e instanceof Full) { line.fullUntil = Date.now() + 90000; break; }
-        // TorBox or a site had a hiccup: the same copy again in a bit.
-        s.until = Date.now() + 60000 * Math.min(10, 1 + (s.slips = (s.slips ?? 0) + 1));
-        if (s.slips % 4 === 0) s.tries++;
-        if (s.tries > 5) s.state = 'none';
-        console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), e.message);
-      }
-    }
     // Forget what the phone never came back for.
     for (const s of [...line.songs.values()]) if ((s.state === 'ready' || s.state === 'none') && Date.now() - s.at > 7 * 86400e3) line.songs.delete(s.id);
   } finally {
-    working = false;
+    looking = false;
     saveLine();
   }
+}
+
+const group = (s) => leadOf(s) + '|' + musicWords(plainName(s.album || s.title)).join(' ');
+const busyWith = new Set(); // songs being started right now
+
+// The next song to start, or null when there's no room or nothing to do.
+function nextSong() {
+  const now = Date.now(), all = [...line.songs.values()];
+  line.adds = line.adds.filter((t) => now - t < 3600e3);
+  const mine = new Set(all.flatMap((x) => x.dls.map((d) => d.kind + d.id))).size + busyWith.size;
+  // Six for music, and never TorBox's last spots: books and a song you tap need room too.
+  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.adds.length + busyWith.size >= 48 || line.fullUntil > now || line.paused) return null;
+  // An album on its way for one song brings its other songs too, and a discography everything by the artist: those wait for it.
+  const albums = new Set([...busyWith].map(group)), artists = new Set();
+  for (const s of all) for (const d of s.dls) if (d.fit === 'disco') artists.add(leadOf(s)); else if (d.fit !== 'song') albums.add(group(s));
+  const next = all.filter((s) => s.state === 'wait' && s.until < now && !busyWith.has(s) && !artists.has(leadOf(s)) && !albums.has(group(s)));
+  const size = new Map();
+  for (const s of next) size.set(group(s), (size.get(group(s)) ?? 0) + 1);
+  // A song moved to the top first, then albums that cover the most waiting songs.
+  next.sort((a, b) => (a.at === 0 ? 0 : 1) - (b.at === 0 ? 0 : 1) || size.get(group(b)) - size.get(group(a)) || a.at - b.at);
+  return next[0] ?? null;
+}
+
+async function startNext() {
+  for (let s; (s = nextSong()); ) {
+    busyWith.add(s);
+    try {
+      await startSong(s);
+      if (s.state === 'get' || boxAt === 0) await readBox();
+      if (!line.songs.has(s.id)) for (const d of s.dls) await dropDownload(d); // taken out of the line meanwhile
+    } catch (e) {
+      if (e instanceof Full) line.fullUntil = Date.now() + 90000;
+      else {
+        // TorBox or a site had a hiccup: the same copy again in a bit.
+        s.until = Date.now() + 60000 * Math.min(10, 1 + (s.slips = (s.slips ?? 0) + 1));
+        if (s.slips % 4 === 0) s.tries++;
+        if (s.tries > 5) { s.state = 'none'; s.at = Date.now(); }
+        console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), e.message);
+      }
+    } finally {
+      busyWith.delete(s);
+      saveLine();
+    }
+  }
+}
+
+let starters = 0;
+async function workLine() {
+  if (!torboxKey() || line.paused || ![...line.songs.values()].some((s) => s.state === 'wait' || s.state === 'get')) return;
+  const checked = lookLine();
+  if (Date.now() - boxAt > 60000 && !looking) await readBox();
+  // Three songs are worked out side by side, so one slow search doesn't hold up the rest.
+  while (starters < 3 && nextSong()) {
+    starters++;
+    startNext().catch((e) => console.error(new Date().toISOString(), 'line', e.message)).finally(() => starters--);
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
+  await checked;
 }
 
 async function searchItems(type, q) {
@@ -1672,7 +1707,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.1.0',
+  version: '2.1.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

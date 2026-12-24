@@ -14,4 +14,4 @@ jobs:
   ios:
     uses: ./.github/workflows/ios.yml
     with:
-      os: macos-26-intel
+      os: macos-15

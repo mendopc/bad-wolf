@@ -203,7 +203,7 @@ void main() {
     await phone(t, Scaffold(body: ListPage(Mu.lists.last)));
     final row = find.byType(SongRow).first;
     await t.scrollUntilVisible(find.byType(SongRow), 120, scrollable: find.byType(Scrollable).first);
-    await t.drag(find.byType(CustomScrollView), const Offset(0, -200));
+    await t.ensureVisible(row);
     await t.pump(const Duration(milliseconds: 300));
     await t.longPress(find.descendant(of: row, matching: find.byType(Text)).first);
     await t.pump(const Duration(milliseconds: 600));

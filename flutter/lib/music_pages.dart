@@ -1942,7 +1942,7 @@ class _UpNext extends StatelessWidget {
           subtitle: Row(children: [
             Flexible(child: Text(l[i].artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFD5DBE5), fontSize: 13))),
             const SizedBox(width: 8),
-            StageBadge(l[i]),
+            Flexible(child: StageBadge(l[i])),
           ]),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
             IconButton(tooltip: 'Remove', icon: const Icon(Icons.close, size: 20), onPressed: () => Tunes.dropNext(i)),

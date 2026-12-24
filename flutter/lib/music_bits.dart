@@ -73,6 +73,7 @@ class StageBadge extends StatelessWidget {
     final turning = s == Stage.looking || s == Stage.getting || s == Stage.saving;
     return Container(
       height: 21,
+      constraints: const BoxConstraints(maxWidth: 200),
       padding: const EdgeInsets.fromLTRB(5, 0, 8, 0),
       decoration: BoxDecoration(color: color.withValues(alpha: 0.17), borderRadius: BorderRadius.circular(11)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -81,7 +82,7 @@ class StageBadge extends StatelessWidget {
         else
           Icon(icon, size: 14, color: color),
         const SizedBox(width: 4),
-        Text(word, style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.1)),
+        Flexible(child: Text(word, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.1))),
       ]),
     );
   }

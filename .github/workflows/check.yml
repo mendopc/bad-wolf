@@ -63,6 +63,7 @@ jobs:
         run: |
           flutter build apk --release
       - name: Pictures of the main pages (printed into the log, never fails the check)
+        if: ${{ !cancelled() }}
         working-directory: flutter
         continue-on-error: true
         run: flutter test test/shots_test.dart || true

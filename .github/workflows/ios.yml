@@ -28,9 +28,21 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+      # Takes a minute; it once froze for over twenty.
       - name: Create platform folders
+        id: folders
+        timeout-minutes: 5
+        continue-on-error: true
         working-directory: flutter
         run: flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
+      - name: Create platform folders (second try)
+        if: steps.folders.outcome != 'success'
+        timeout-minutes: 8
+        working-directory: flutter
+        run: |
+          pkill -f flutter_tools || true
+          rm -f "$FLUTTER_ROOT/bin/cache/lockfile"
+          flutter create --org app.badwolf --project-name bad_wolf --platforms=android,ios .
       - name: App icon
         working-directory: flutter
         run: dart run flutter_launcher_icons

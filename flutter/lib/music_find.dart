@@ -34,7 +34,7 @@ class Wait {
   final List<String> tried;
   double last;
   int moved;
-  Wait(this.kind, this.dl, this.at, this.tried, {this.last = 0, int? moved}) : moved = moved ?? at;
+  Wait(this.kind, this.dl, this.at, this.tried, {this.last = 0}) : moved = Mu.now;
   factory Wait.fromJson(List j) => Wait('${j[0]}', (j[1] as num).toInt(), (j[2] as num).toInt(), [for (final x in j[3] as List) '$x']);
   List toJson() => [kind, dl, at, tried];
 }
@@ -229,7 +229,7 @@ class Finder {
     if (had.isNotEmpty) {
       await _check(had);
       final c = _instant(s, had, not);
-      if (c != null) return (c, const []);
+      if (c != null) return (c, const <Cand>[]);
     }
     final all = <Cand>[];
     var cut = false;
@@ -243,7 +243,7 @@ class Finder {
           _remember(s, fresh);
           await _check(fresh);
           final c = _instant(s, fresh, not);
-          if (c != null) return (c, const []);
+          if (c != null) return (c, const <Cand>[]);
         }
       } on CutShort {
         cut = true;
@@ -484,6 +484,7 @@ class Finder {
   static final _queued = <String, Song>{};
   static Timer? _tick;
   static bool _ticking = false;
+  static int _tockAt = 0;
 
   static void _saveWaits() => Store.p.setString('mu_waits', jsonEncode({for (final e in waits.entries) e.key: [for (final w in e.value) w.toJson()]}));
 
@@ -516,6 +517,16 @@ class Finder {
       return;
     }
     _ticking = true;
+    // The app was asleep in between: that time says nothing about a download being stuck.
+    final gap = _tockAt == 0 ? 0 : Mu.now - _tockAt - 8000;
+    if (gap > 20000) {
+      for (final l in waits.values) {
+        for (final w in l) {
+          w.moved += gap;
+        }
+      }
+    }
+    _tockAt = Mu.now;
     try {
       final by = <(String, int), List<String>>{};
       for (final e in waits.entries) {

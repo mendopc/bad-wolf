@@ -59,7 +59,9 @@ class CoverFiles {
     if (f != null) return Future.value(f);
     final m = _missed[src];
     if (m != null && DateTime.now().difference(m).inMinutes < 5) return Future.value(null);
-    return _busy[src] ??= _get(src).whenComplete(() => _busy.remove(src));
+    return _busy[src] ??= _get(src).whenComplete(() {
+          _busy.remove(src); // no arrow here: handing back the removed future would make it wait for itself
+        });
   }
 
   static Future<void> _turn(String src) {

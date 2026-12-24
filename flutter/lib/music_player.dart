@@ -58,6 +58,11 @@ class Tunes {
     Keeper.start();
     Keeper.ready.add((s) {
       if (!on.value) return;
+      if (s.id == _wish) {
+        _wish = null;
+        _bring(s);
+        return;
+      }
       // One that was stepped over can come next now.
       for (final i in _skipped.toList()) {
         if (i < _order.length && _songs[_order[i]].id == s.id && i > _at) _skipped.remove(i);
@@ -84,6 +89,7 @@ class Tunes {
       _at = at;
       now.value = _songs[_order[_at]];
       _began = Mu.now;
+      if (_wish == null) note.value = null;
       line.value++;
       _save();
       _fill();
@@ -166,7 +172,7 @@ class Tunes {
   }
 
   /// Where a song plays from: the phone when it's there, else TorBox. Null when it isn't ready.
-  static Future<AudioSource?> _source(Song s, {bool wait = false}) async {
+  static Future<AudioSource?> _source(Song s, {bool wait = false, bool tapped = false}) async {
     Uri? uri;
     final f = Mu.path(s);
     if (f != null && File(f).existsSync()) {
@@ -181,7 +187,7 @@ class Tunes {
     }
     if (uri == null) {
       if (Mu.offline) return null;
-      final c = Mu.copies[s.id] ?? (wait ? await Finder.get(s, fast: true) : null);
+      final c = Mu.copies[s.id] ?? (wait ? await Finder.get(s, fast: true, tapped: tapped) : null);
       if (c == null) return null;
       uri = Uri.parse(Finder.url(c));
     }
@@ -206,6 +212,7 @@ class Tunes {
       unawaited(player.setSpeed(1));
     }
     note.value = null;
+    _wish = null;
     starting.value = true;
     line.value++;
     try {
@@ -215,7 +222,7 @@ class Tunes {
         now.value = s;
         AudioSource? src;
         try {
-          src = await _source(s, wait: true);
+          src = await _source(s, wait: true, tapped: picked && i == tapped);
         } on NoSignal {
           src = null;
         } catch (e) {
@@ -249,7 +256,9 @@ class Tunes {
         _began = Mu.now;
         if (picked && i != tapped) {
           final t = _songs[_order[tapped]];
-          note.value = Mu.step(t).$1 == Stage.missing ? 'No copy of "${t.title}" was found, so this one plays instead.' : '"${t.title}" is being fetched. It plays as soon as it\u2019s ready.';
+          final gone = Mu.step(t).$1 == Stage.missing;
+          note.value = gone ? 'No copy of "${t.title}" was found' : 'Fetching "${t.title}", it plays next';
+          if (!gone) _wish = t.id;
         }
         starting.value = false;
         if (go) unawaited(player.play());
@@ -277,6 +286,22 @@ class Tunes {
   }
 
   static String? _waiting; // starts by itself once it's ready
+  static String? _wish; // the song you tapped, while another plays because it wasn't ready
+
+  /// The song you tapped has come in: it plays next.
+  static void _bring(Song s) {
+    final k = _order.indexWhere((i) => _songs[i].id == s.id);
+    if (k < 0 || k == _at) return;
+    final x = _order.removeAt(k);
+    if (k < _at) {
+      _order.insert(_at, x);
+      _rebase(_at - 1);
+    } else {
+      _order.insert(_at + 1, x);
+    }
+    note.value = '"${s.title}" is ready and plays next';
+    _relay();
+  }
   static final _retried = <String>{};
 
   static void _dropFile(Song s) {

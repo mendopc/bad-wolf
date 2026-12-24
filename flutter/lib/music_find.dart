@@ -303,20 +303,22 @@ class Finder {
 
   /// The song's file in TorBox, found and added if it has to be. Null when it isn't ready yet: it's then being fetched
   /// (its badge says so), or there is no copy.
-  static Future<Copy?> get(Song s, {bool fast = false}) {
+  /// [tapped]: somebody is waiting for this very song, so it doesn't stand in line behind the others.
+  static Future<Copy?> get(Song s, {bool fast = false, bool tapped = false}) {
     final c = Mu.copies[s.id];
     if (c != null) return Future.value(c);
-    return _busy[s.id] ??= _get(s, fast).whenComplete(() {
+    return _busy[s.id] ??= _get(s, fast, tapped).whenComplete(() {
       _busy.remove(s.id);
     });
   }
 
-  static Future<Copy?> _get(Song s, bool fast) async {
+  static Future<Copy?> _get(Song s, bool fast, bool tapped) async {
     if (key.isEmpty) {
       _trouble('Connect TorBox in the menu to play music.');
       return null;
     }
     if (waits.containsKey(s.id)) return null;
+    if (tapped) _queued.remove(s.id);
     _lookLine.removeWhere((x) => x.id == s.id);
     Mu.learn(s);
     Mu.setLive(s.id, Stage.looking);
@@ -337,7 +339,7 @@ class Finder {
           return null;
         }
         Mu.look(s.id, 'u');
-        if (!_room()) {
+        if (!_room(tapped)) {
           Mu.setLive(s.id, Stage.queued);
           _queued[s.id] = s;
           _tickOn();
@@ -379,10 +381,10 @@ class Finder {
     Mu.save(['copies', 'looks']);
   }
 
-  // At most 45 new things an hour, and never more than six at once, so there's always room for books.
-  static bool _room() {
+  // At most 45 new things an hour, and never more than six at once, so there's always room for books and for a song you tap.
+  static bool _room([bool tapped = false]) {
     final l = [for (final x in Store.p.getStringList('mu_adds') ?? const <String>[]) int.tryParse(x) ?? 0].where((t) => Mu.now - t < 3600000).toList();
-    return l.length < 45 && {for (final w in waits.values) '${w.kind}${w.dl}'}.length < 6;
+    return l.length < (tapped ? 55 : 45) && {for (final w in waits.values) '${w.kind}${w.dl}'}.length < (tapped ? 9 : 6);
   }
 
   static void _added() {

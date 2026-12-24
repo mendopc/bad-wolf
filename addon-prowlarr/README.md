@@ -110,4 +110,5 @@ Check it at http://localhost:7171/health. It should say `{"ok":true}`.
 - Feeds that don't know the book categories are asked again without them. Results are still checked against the book's title and author.
 - Usenet (NZB) results are skipped, because TorBox needs a torrent.
 - Searches go to every indexer at once, so a book page can take up to about 45 seconds to show results. Slow or broken indexers are the usual cause. Disable them, or list your good Prowlarr ones in `INDEXER_IDS`.
-- Logs: `addon.log` next to `server.mjs`.
+- Logs: `addon.log` next to `server.mjs`. `phone-status.json` holds what the app is waiting for and what went wrong there; it stays on this PC.
+- Updates: replace `server.mjs` and it starts itself again within seconds. It also starts again after a crash.

@@ -26,6 +26,8 @@ void main() {
     final a = 'a' * 40, b = 'b' * 40, w = 'c' * 40, h2 = 'd' * 40;
     final asked = <String>[], added = <String>[], gone = <String>[], handed = <String>[], news = <String>[], pcIds = <String>{};
     var busy = true, pcKey = false, knows = false;
+    Map? told;
+    final byNumber = <String>{};
     var later = 0;
     final song = [0xFF, 0xFB, ...List.filled(5000, 1)];
     http.StreamedResponse res(Object j, [int code = 200]) => http.StreamedResponse(Stream.value(j is List<int> ? j : utf8.encode(j is String ? j : jsonEncode(j))), code);
@@ -131,14 +133,16 @@ void main() {
       }
       if (u.path.endsWith('music-line.json')) {
         final j = jsonDecode(await utf8.decodeStream(body)) as Map;
+        if (j['phone'] is Map) told = j['phone'] as Map;
         for (final x in (j['add'] as List? ?? const [])) {
           handed.add('${x['title']}');
           pcIds.add('${x['id']}');
+          if ('${x['title']}'.startsWith('Nameless')) byNumber.add('${x['id']}');
         }
         for (final x in (j['remove'] as List? ?? const [])) {
           pcIds.remove('$x');
         }
-        return res({'key': pcKey, 'paused': false, 'songs': {for (final x in pcIds) x: ['ready', 1, 'torrents', 21]}});
+        return res({'key': pcKey, 'paused': false, 'songs': {for (final x in pcIds) x: ['ready', 1, 'torrents', 21, if (byNumber.contains(x)) ...['f' * 40, [77, 'Blank/02.mp3', 6000000]]]}});
       }
       if (u.path.endsWith('controltorrent')) {
         final j = jsonDecode(await utf8.decodeStream(body)) as Map;
@@ -335,6 +339,26 @@ void main() {
       }
       expect(Mu.copies[pc.id]!.file, 9);
       expect(pcIds, isEmpty);
+
+      // One you tap goes to the PC too. It looked inside "02.mp3", so the phone just takes the file it names.
+      final num2 = s('Nameless Two', 'Blankers');
+      await Finder.get(num2, fast: true, tapped: true);
+      for (var i = 0; i < 20 && Mu.copies[num2.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect((Mu.copies[num2.id]!.file, Mu.copies[num2.id]!.name), (77, 'Blank/02.mp3'));
+
+      // What still waits on the phone, from before the PC took over, is handed to it: nothing gets stuck here.
+      final left = s('Nameless Leftover', 'Blankers');
+      Mu.learn(left);
+      Finder.waits[left.id] = [Wait('torrents', 404, Mu.now - 9000000, ['old'])];
+      expect(await Finder.toPc([s('For The PC', 'Someone Else')]), isTrue);
+      for (var i = 0; i < 30 && Mu.copies[left.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(Mu.copies[left.id]!.file, 77);
+      expect(Finder.waits.containsKey(left.id), isFalse);
+      expect(told?['problems'], isA<List>());
 
       // Taking a song out of a kept playlist frees its room.
       final f = Mu.path(one)!;

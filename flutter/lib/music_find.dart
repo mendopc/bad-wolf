@@ -503,11 +503,14 @@ class Finder {
     Mu.setLive(s.id, Stage.looking);
     final soFar = <Cand>[];
     Future<void>? early;
-    final timer = tapped ? Timer(const Duration(seconds: 5), () => early = _early(s, soFar)) : null;
+    Timer? timer;
     try {
       await _fill();
       final own = _own(s);
       if (own != null) return _have(s, own);
+      // Tapped: the PC gets going at once, while this phone looks whether TorBox has it ready. Whoever has it first wins.
+      final pc = tapped && await toPc([s], rank: 0);
+      if (tapped && !pc) timer = Timer(const Duration(seconds: 5), () => early = _early(s, soFar));
       var wide = false;
       for (var i = 0; i < 5; i++) {
         final (now, found) = await _pick(s, fast: fast, wide: wide, into: soFar);
@@ -530,6 +533,11 @@ class Finder {
           }
           _badCopy(s, now.key);
           continue;
+        }
+        // The PC has it in hand: it does the rest.
+        if (_pc.contains(s.id)) {
+          Mu.look(s.id, 'u');
+          return null;
         }
         // The slow ones from before only when nothing else is left, and then with more patience.
         final slow = _slow[s.id] ?? const <String>{};
@@ -594,7 +602,7 @@ class Finder {
       return null;
     } finally {
       timer?.cancel();
-      if (Mu.live[s.id]?.$1 == Stage.looking) Mu.clearLive(s.id);
+      if (Mu.live[s.id]?.$1 == Stage.looking) _pc.contains(s.id) ? Mu.setLive(s.id, Stage.getting) : Mu.clearLive(s.id);
     }
   }
 
@@ -642,6 +650,7 @@ class Finder {
     _slow.remove(s.id);
     _hard.remove(s.id);
     _fails.remove(s.id);
+    _again.remove(s.id);
     _doneAt.add(Mu.now);
     Mu.copies[s.id] = c;
     Mu.look(s.id, 'c');
@@ -842,7 +851,7 @@ class Finder {
   static final _queued = <String, Song>{};
   static Timer? _tick;
   static bool _ticking = false;
-  static int _tockAt = 0;
+  static int _tockAt = 0, _beat = 0;
 
   static void _saveWaits() => Store.p.setString('mu_waits', jsonEncode({for (final e in waits.entries) e.key: [for (final w in e.value) w.toJson()]}));
 
@@ -870,7 +879,7 @@ class Finder {
     if (waits.isNotEmpty || _queued.isNotEmpty || _pc.isNotEmpty) _tickOn();
   }
 
-  static void _tickOn() => _tick ??= Timer.periodic(const Duration(seconds: 8), (_) => _tock());
+  static void _tickOn() => _tick ??= Timer.periodic(const Duration(seconds: 4), (_) => _tock());
 
   static Future<void> _tock() async {
     if (_ticking || key.isEmpty) return;
@@ -882,7 +891,7 @@ class Finder {
     }
     _ticking = true;
     // The app was asleep in between: that time says nothing about a download being stuck.
-    final gap = _tockAt == 0 ? 0 : Mu.now - _tockAt - 8000;
+    final gap = _tockAt == 0 ? 0 : Mu.now - _tockAt - 4000;
     if (gap > 20000) {
       for (final l in waits.values) {
         for (final w in l) {
@@ -899,10 +908,14 @@ class Finder {
           (by[(w.kind, w.dl)] ??= []).add(e.key);
         }
       }
-      for (final g in by.entries) {
-        await _progress(g.key.$1, g.key.$2, g.value);
+      if (++_beat.isOdd) {
+        for (final g in by.entries) {
+          await _progress(g.key.$1, g.key.$2, g.value);
+        }
       }
       await _askPc();
+      await _handOver();
+      await report();
       unawaited(_pump());
     } finally {
       _ticking = false;
@@ -1028,7 +1041,7 @@ class Finder {
       Mu.learn(s);
       _queued.remove(s.id);
       _pc.add(s.id);
-      Mu.setLive(s.id, Stage.queued);
+      Mu.setLive(s.id, rank == 0 ? Stage.getting : Stage.queued);
     }
     _savePc();
     _saveLine();
@@ -1037,7 +1050,49 @@ class Finder {
     return true;
   }
 
-  static final _told = <String, int>{};
+  static final _told = <String, int>{}, _again = <String, int>{};
+
+  /// With a PC that fetches, nothing waits on this phone: whatever still does is handed over, so it can't get stuck here.
+  static Future<void> _handOver() async {
+    if (!pcHelps || paused || (waits.isEmpty && _queued.isEmpty)) return;
+    final l = <Song>[..._queued.values];
+    for (final e in waits.entries) {
+      // Nearly in: that one may finish.
+      if (Mu.songs[e.key] != null && !e.value.any((w) => w.last > 0.5 && Mu.now - w.moved < 120000)) l.add(Mu.songs[e.key]!);
+    }
+    if (l.isEmpty) return;
+    final tapped = [for (final s in l) if (Mu.now - (_tappedAt[s.id] ?? 0) < 30 * 60000) s], rest = [for (final s in l) if (!tapped.contains(s)) s];
+    for (final (part, rank) in [(tapped, 0), (rest, 3)]) {
+      if (part.isEmpty || !await toPc(part, rank: rank)) continue;
+      for (final s in part) {
+        _unwait(s.id);
+        Mu.setLive(s.id, Stage.queued);
+      }
+    }
+  }
+
+  static int _reportAt = 0;
+  static String _reported = '';
+
+  /// Tells your own PC what this phone is waiting for and what went wrong, so a problem can be looked up instead of guessed at.
+  static Future<void> report() async {
+    if (!pcHelps || Mu.now - _reportAt < 60000) return;
+    _reportAt = Mu.now;
+    final now = {
+      'app': version,
+      'waits': {for (final e in waits.entries) Mu.songs[e.key]?.title ?? e.key: [for (final w in e.value) {'kind': w.kind, 'id': w.dl, 'minutes': (Mu.now - w.at) ~/ 60000, 'part': w.last}]},
+      'line': [for (final s in _queued.values.take(50)) '${s.artist} - ${s.title}'],
+      'onPc': _pc.length,
+      'notFound': [for (final e in Mu.looks.entries) if (e.value.$1 == 'x' && Mu.songs[e.key] != null) '${Mu.songs[e.key]!.artist} - ${Mu.songs[e.key]!.title}'].take(100).toList(),
+      'trouble': trouble,
+      'problems': Problems.all().take(40).toList(),
+    };
+    final t = jsonEncode(now);
+    if (t == _reported) return;
+    if (await _tellPc({'phone': now}) != null) _reported = t;
+  }
+
+  static String version = '';
 
   /// What's playing now, or comes after it, goes before the rest of the PC's line.
   static void first(List<Song> l) {
@@ -1126,7 +1181,7 @@ class Finder {
 
   /// Asks the PC how far it is, and takes over what's in.
   static Future<void> _askPc() async {
-    if (_pc.isEmpty || Mu.now - _pcAt < 7000) return;
+    if (_pc.isEmpty || Mu.now - _pcAt < 3500) return;
     _pcAt = Mu.now;
     final j = await _tellPc(const {});
     if (j == null) {
@@ -1147,6 +1202,11 @@ class Finder {
     for (final id in _pc.toList()) {
       final x = all[id], s = Mu.songs[id];
       if (s == null || x is! List) {
+        // The PC doesn't know about it (any more): told again, a few times.
+        if (s != null && (_again[id] = (_again[id] ?? 0) + 1) <= 3) {
+          unawaited(toPc([s], rank: Mu.now - (_tappedAt[id] ?? 0) < 30 * 60000 ? 0 : 3));
+          continue;
+        }
         _pc.remove(id);
         Mu.clearLive(id);
         continue;
@@ -1155,7 +1215,15 @@ class Finder {
         case 'get':
           Mu.setLive(id, Stage.getting, (x[1] as num).toDouble());
         case 'ready':
-          final (c, there) = await _fileIn(s, '${x[2]}', (x[3] as num).toInt(), '');
+          Copy? c;
+          var there = false;
+          if (x.length > 5 && x[5] is List && (x[5] as List).length > 2) {
+            // The PC looked inside and knows which file it is.
+            final f = x[5] as List, h = '${x[4]}'.toLowerCase();
+            c = Copy('${x[2]}', (x[3] as num).toInt(), (f[0] as num).toInt(), '${f[1]}', hash: RegExp(r'^[0-9a-f]{40}$').hasMatch(h) ? h : '', size: (f[2] as num).toInt());
+          } else {
+            (c, there) = await _fileIn(s, '${x[2]}', (x[3] as num).toInt(), '');
+          }
           if (c == null && !there) continue;
           if (c == null && x.length > 4 && '${x[4]}'.isNotEmpty && (_bad[id]?.length ?? 0) < 8) {
             // It came in without the song: that copy is out, and the PC goes on with the next one.
@@ -1455,6 +1523,7 @@ class Keeper {
       await _lookInside();
     });
     _daily ??= Timer.periodic(const Duration(hours: 6), (_) => Finder.retryMissing().catchError((_) {}));
+    Timer.periodic(const Duration(seconds: 65), (_) => Finder.report().catchError((_) {}));
   }
 
   static Future<void> _lookInside() async {

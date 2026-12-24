@@ -75,6 +75,7 @@ Future<void> main() async {
     Mu.flush();
     Mu.away = true;
   }, onResume: Mu.back);
+  Finder.version = appVersion;
   Keeper.wake();
   SeriesGet.restore();
   CoverFiles.trim();

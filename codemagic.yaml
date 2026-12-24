@@ -58,5 +58,9 @@ workflows:
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
           zip -qr ../BadWolf.ipa Payload
+          # On an iPhone, Codemagic offers to install an .ipa instead of downloading it, which an unsigned app can't do.
+          # The same file inside a .zip downloads normally: tap it in Files to unpack it.
+          cd .. && zip -q BadWolf-iPhone.zip BadWolf.ipa
     artifacts:
+      - BadWolf-iPhone.zip
       - BadWolf.ipa

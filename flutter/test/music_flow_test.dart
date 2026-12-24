@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/music.dart';
 import 'package:bad_wolf/music_find.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide Finder;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';

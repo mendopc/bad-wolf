@@ -1127,8 +1127,9 @@ function samePack(series, author, releaseName) {
 
 // ---------- music ----------
 //
-// GET music.json?artist=&title=&album=&fast=1 answers with one line of JSON per batch, best copies first:
+// GET music.json?artist=&title=&album=&fast=1&wide=1 answers with one line of JSON per batch, best copies first:
 //   {"sources":[{kind,url,infoHash,seeders,size,format,fit,title,indexer}]}   fit: song, album or disco (everything by the artist)
+// The first line has "speeds": megabytes a second to expect, by how many people share a copy (t1 to t5) or from Usenet (u).
 // The app picks the copy itself: one TorBox already has cached beats everything else.
 
 // Names censor words in different ways ("F*CK LOVE", "Fck Love", "Fuck Love"): bring them to one spelling.
@@ -1167,6 +1168,11 @@ function musicFit(rel, artist, title, album) {
   const video = NOT_MUSIC.exec(n);
   if (video && !musicWords(title + ' ' + album).includes(video[0].toLowerCase())) return '';
   const have = musicWords(n), who = musicWords(artist);
+  // A soundtrack or a compilation goes by its own name, without the artist.
+  if (!who.length) {
+    const c = musicWords(plainName(album));
+    return c.length > 1 && c.join('').length > 7 && inOrder(have, c) >= 0 ? 'album' : '';
+  }
   const at = inOrder(have, who);
   if (at < 0 && !(who.length > 1 && inOrder([have.join('')], [who.join('')]) === 0)) return '';
   const rest = at < 0 ? have : [...have.slice(0, at), '|', ...have.slice(at + who.length)];
@@ -1194,16 +1200,70 @@ function musicFormat(name) {
   return '';
 }
 
-// How soon a copy TorBox doesn't have yet would be ready: people sharing it, then a small size, then a format that streams well.
+// ---- how long a copy takes ----
+//
+// What finishes first wins, however many people share it: 100 MB from two people is in long before 5 GB from two hundred.
+// Megabytes a second by how many share it ('u' is Usenet). These are guesses to begin with; real downloads correct them.
+const SPEED = { t1: 0.7, t2: 1.5, t3: 3, t4: 5, t5: 7, u: 8 };
+const learned = { speeds: {}, sites: {} }; // speed -> [downloads, average], site -> [came in, didn't]
+const speedKey = (nzb, seeds) => (nzb ? 'u' : seeds < 2 ? 't1' : seeds < 5 ? 't2' : seeds < 15 ? 't3' : seeds < 50 ? 't4' : 't5');
+function speedOf(k) {
+  const [n, avg] = learned.speeds[k] ?? [0, 0];
+  return (SPEED[k] * 3 + avg * n) / (3 + n);
+}
+const speeds = () => Object.fromEntries(Object.keys(SPEED).map((k) => [k, Math.round(speedOf(k) * 100) / 100]));
+// A download came in, or it didn't.
+function learn(d, ok) {
+  if (d.site) (learned.sites[d.site] ??= [0, 0])[ok ? 0 : 1]++;
+  const secs = (Date.now() - d.at) / 1000, mb = (d.size ?? 0) / 1e6;
+  // Small ones say little about speed, and in within seconds means TorBox had it after all.
+  if (!ok || mb < 20 || secs < 20) return;
+  const k = speedKey(d.kind === 'usenet', d.seeds ?? 1), had = learned.speeds[k] ?? [0, 0], n = Math.min(had[0], 19);
+  learned.speeds[k] = [n + 1, (had[1] * n + Math.min(60, mb / Math.max(5, secs - (d.kind === 'usenet' ? 60 : 25)))) / (n + 1)];
+}
+// Seconds until it would be in. sure: TorBox itself just said how many people share it.
+function takes({ nzb, seeds, size, fit, format, site }, sure) {
+  const mb = size > 0 ? size / 1e6 : { song: 12, album: 150 }[fit] ?? 3000;
+  let t = (nzb ? 60 : 25) + mb / speedOf(speedKey(nzb, seeds));
+  if (format === 'FLAC') t *= 1.4; // an MP3 when there's a choice
+  // A site's number is often old, and one or two on it usually means nobody is left.
+  if (!nzb && !sure) t = t * (seeds < 3 ? 5 : 2) + 60;
+  const [ok, bad] = learned.sites[site] ?? [0, 0];
+  return t / Math.max(0.3, (ok + 4) / (ok + bad + 4));
+}
+const HUGE = 2e9, TOO_BIG = 3e9;
+// Everything by an artist, or anything that size: only when there's nothing smaller.
+const isHuge = (c) => c.fit === 'disco' || c.size > HUGE;
+
 function musicScore(rel, fit) {
-  const seeds = rel.usenet ? 25 : Math.min(rel.seeders ?? 0, 60);
-  const mb = (rel.size ?? 0) / 1e6;
-  let s = Math.log2(seeds + 1) * 10;
-  if (!rel.usenet && !(rel.seeders > 0)) s -= 40;
-  s -= Math.min(40, Math.log2(1 + mb / 100) * 6);
-  s += { album: 8, song: 6, disco: -8 }[fit] ?? 0;
-  s += { MP3: 6, M4A: 6, '': 0, FLAC: -3 }[musicFormat(rel.title ?? '')] ?? 0;
-  return s;
+  const t = takes({ nzb: rel.usenet, seeds: rel.seeders ?? 0, size: rel.size, fit, format: musicFormat(rel.title ?? ''), site: rel.indexer }, false);
+  return 120 - 10 * Math.log2(t) - (!rel.usenet && !(rel.seeders > 0) ? 60 : 0) - (isHuge({ fit, size: rel.size }) ? 60 : 0);
+}
+
+// The other places a song is on (a single, an EP, a soundtrack, a best-of), from Apple's catalog: [{ album, artist }].
+// The artist is '' for something by several artists.
+const APPLE = env('APPLE_BASE', 'https://itunes.apple.com').replace(/\/+$/, '');
+const placesKept = new Map();
+async function otherPlaces(artist, title, album) {
+  const who = musicWords(artist), t = musicWords(plainName(title)).join(' '), k = who.join(' ') + '|' + t;
+  if (!who.length || !t) return [];
+  let l = placesKept.get(k);
+  if (!l) {
+    try {
+      const u = APPLE + '/search?media=music&entity=song&limit=50&term=' + encodeURIComponent(artist + ' ' + plainName(title));
+      const j = await (await fetch(u, { signal: AbortSignal.timeout(5000) })).json();
+      l = [];
+      for (const x of j.results ?? []) {
+        if (musicWords(plainName(x.trackName)).join(' ') !== t || inOrder(musicWords(x.artistName), who) < 0 || !x.collectionName) continue;
+        const by = x.collectionArtistName, name = plainName(x.collectionName), w = musicWords(name).join(' ');
+        if (w && !l.some((y) => y.w === w)) l.push({ album: name, w, artist: by && inOrder(musicWords(by), who) < 0 ? '' : artist });
+      }
+      placesKept.set(k, l);
+      while (placesKept.size > 2000) placesKept.delete(placesKept.keys().next().value);
+    } catch (_) { return []; }
+  }
+  const own = musicWords(plainName(album)).join(' ');
+  return l.filter((x) => x.w !== own).slice(0, 4);
 }
 
 // Answers are kept for a few hours: ten songs from one album ask the same question ten times.
@@ -1297,17 +1357,20 @@ async function musicTurn(job, first = false) {
   }
 }
 
-async function streamMusic(artist, title, album, base, fast, write, alive) {
+// wide: the copies found so far were no use, so look everywhere.
+async function streamMusic(artist, title, album, base, fast, write, alive, wide = false) {
   const sent = new Set();
   const writes = [];
-  let good = 0; // copies with someone sharing them, or on Usenet
-  const onBatch = (rels) => {
+  let good = 0, small = 0; // copies with someone sharing them, or on Usenet; and the ones of those that aren't huge
+  const take = (rels, by, album) => {
     if (!alive()) return;
-    const l = rels.map((rel) => ({ rel, fit: musicFit(rel, artist, title, album) })).filter((x) => x.fit && !sent.has(keyOf(x.rel)))
+    const l = rels.map((rel) => ({ rel, fit: musicFit(rel, by, title, album) })).filter((x) => x.fit && !sent.has(keyOf(x.rel)))
       .map((x) => ({ ...x, score: musicScore(x.rel, x.fit) })).sort((a, b) => b.score - a.score).slice(0, 14);
     for (const x of l) {
       sent.add(keyOf(x.rel));
-      if (x.rel.usenet || x.rel.seeders > 0) good++;
+      if (!(x.rel.usenet || x.rel.seeders > 0) || isDead(x.rel.infoHash?.toLowerCase())) continue;
+      good++;
+      if (!isHuge({ fit: x.fit, size: x.rel.size })) small++;
     }
     if (!l.length) return;
     const one = (x) => toSource(x.rel, 'audiobook', base).then((s) => s && {
@@ -1321,8 +1384,9 @@ async function streamMusic(artist, title, album, base, fast, write, alive) {
     if (ready.length) out(ready);
     for (const x of later) out([x]);
   };
+  const onBatch = (rels) => take(rels, artist, album);
   const who = plainName(artist).split(/\s*(?:,|&| x | feat\.? | ft\.? | with )\s*/i)[0].trim() || artist;
-  const ask = (q) => musicSearch(uncensor(q).replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}$]+/gu, ' ').trim(), onBatch, alive, fast);
+  const ask = (q, got = onBatch) => musicSearch(uncensor(q).replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}$]+/gu, ' ').trim(), got, alive, fast);
   const t = plainName(title), al = plainName(album);
   const self = al.toLowerCase() === who.toLowerCase();
   const single = !al || al.toLowerCase() === t.toLowerCase();
@@ -1330,11 +1394,18 @@ async function streamMusic(artist, title, album, base, fast, write, alive) {
   // In a hurry (you tapped the song): ask for the song and the album at the same time.
   if (fast && !single) await Promise.all([first, ask(who + ' ' + t)]);
   else await first;
-  if (good < 1 && alive() && !single && !fast) await ask(who + ' ' + t);
+  if ((small < 1 || wide) && alive() && !single && !fast) await ask(who + ' ' + t);
+  // Nothing small yet: the same song is often on a single, an EP or a soundtrack too.
+  if ((small < 1 || wide) && alive() && t) {
+    for (const x of await otherPlaces(who, title, album)) {
+      if (!alive() || (small > 1 && !wide)) break;
+      await ask((x.artist ? who + ' ' : '') + x.album, (rels) => take(rels, x.artist && artist, x.album));
+    }
+  }
   if (good < 2 && alive()) await ask(who + ' discography');
   if (good < 1 && alive()) await ask(who);
   await Promise.all(writes);
-  console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), 'copies', sent.size, 'good', good);
+  console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), 'copies', sent.size, 'good', good, 'small', small);
 }
 
 // ---------- fetching music while the phone sleeps ----------
@@ -1354,21 +1425,25 @@ function torboxKey() {
 }
 
 // song id -> { id, title, artist, album, ms, state: wait|get|ready|none, at, dls: [{kind,id,key,at,last,moved,mine}], bad: [], tries, until, kind, dl }
+// a download also has: size, seeds, site, fit, more (how many other small copies there are)
 const line = { songs: new Map(), adds: [], paused: false, fullUntil: 0, dead: new Map() }; // dead: copy -> when nobody turned out to share it
 const DEAD_MS = 7 * 86400e3;
+const START_MS = Number(env('START_MS', '90000'));
 const isDead = (k) => Date.now() - (line.dead.get(k) ?? 0) < DEAD_MS;
 try {
   const j = JSON.parse(fs.readFileSync(LINE_FILE, 'utf8'));
   for (const s of j.songs) line.songs.set(s.id, s);
   line.adds = j.adds ?? [];
   line.paused = j.paused === true;
+  Object.assign(learned.speeds, j.speeds);
+  Object.assign(learned.sites, j.sites);
   line.dead = new Map((j.dead ?? []).filter(([, t]) => Date.now() - t < DEAD_MS));
 } catch (_) {}
 let lineSave = null;
 function saveLine() {
   lineSave ??= setTimeout(() => {
     lineSave = null;
-    fs.promises.writeFile(LINE_FILE, JSON.stringify({ songs: [...line.songs.values()], adds: line.adds, paused: line.paused, dead: [...line.dead].slice(-1500) })).catch(() => {});
+    fs.promises.writeFile(LINE_FILE, JSON.stringify({ songs: [...line.songs.values()], adds: line.adds, paused: line.paused, dead: [...line.dead].slice(-1500), ...learned })).catch(() => {});
   }, 1500);
 }
 
@@ -1481,32 +1556,38 @@ async function dropDownload(d) {
 }
 
 const copyKey = (c) => c.infoHash || (c.kind + '|' + c.title + '|' + c.size).toLowerCase();
-// A site's number of people sharing is often old: one or two usually means nobody is left.
-// Everything by an artist is gigabytes: only worth it when several of their songs are waiting.
-const soon = (c, many) => c.score + (c.kind !== 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit === 'song' ? 9 : 0) + (c.fit === 'disco' ? (many ? -5 : -60) : 0) + (c.kind === 'nzb' ? 9 : 0);
 const leadOf = (s) => musicWords(s.artist.split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0]).join(' ');
-const MANY = 4;
 
-// How many people share a copy, asked of TorBox before it's added. Null when it can't tell.
+// How many people share a copy and how big it is, asked of TorBox before it's added. Null when it can't tell.
 async function sharedBy(hash) {
   try {
     const d = await torbox('/torrents/torrentinfo?timeout=10&hash=' + hash);
-    return typeof d?.seeds === 'number' ? d.seeds : null;
+    return typeof d?.seeds === 'number' ? { seeds: d.seeds, size: d.size > 0 ? d.size : 0 } : null;
   } catch (e) {
     if (e instanceof Full) throw e;
     return null;
   }
 }
 
-// The first copy that's really being shared. One TorBox can't tell about is only used when there's nothing better.
-async function firstAlive(l) {
+const about = (c, live) => ({ nzb: c.kind === 'nzb', seeds: live?.seeds ?? c.seeders ?? 0, size: live?.size || c.size, fit: c.fit, format: c.format, site: c.indexer });
+const secsOf = (c, live) => takes(about(c, live), !!live);
+
+// The copy that would be in first, of the ones that are really being shared. { c, secs, seeds, size }, or null.
+// One TorBox can't tell about only wins when nothing better is certain.
+async function firstIn(l, max) {
+  l = l.filter((c) => !(c.size > max)).sort((a, b) => secsOf(a) - secsOf(b));
   let maybe = null;
-  for (const c of l.slice(0, 8)) {
-    if (c.kind === 'nzb' || c.infoHash?.length !== 40) return c;
-    const n = await sharedBy(c.infoHash);
-    if (n > 0) return c;
-    if (n === 0) line.dead.set(copyKey(c), Date.now());
-    else maybe ??= c;
+  for (let i = 0; i < Math.min(l.length, 18); i += 6) {
+    const got = await Promise.all(l.slice(i, i + 6).map(async (c) => {
+      if (c.kind === 'nzb') return { c, sure: true };
+      const live = c.infoHash?.length === 40 ? await sharedBy(c.infoHash) : null;
+      if (live?.seeds === 0) { line.dead.set(copyKey(c), Date.now()); return null; }
+      return live?.size > max ? null : { c, live, sure: !!live };
+    }));
+    const all = got.filter(Boolean).map((x) => ({ ...x, ...about(x.c, x.live), secs: secsOf(x.c, x.live) })).sort((a, b) => a.secs - b.secs);
+    const sure = all.find((x) => x.sure);
+    if (sure) return sure;
+    maybe ??= all[0] ?? null;
   }
   return maybe;
 }
@@ -1554,8 +1635,18 @@ async function startSong(s) {
   const self = 'http://127.0.0.1:' + PORT + '/' + ADDON_TOKEN + '/';
   const lead = s.artist.split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0];
   const checked = new Set();
-  for (const album of [s.album, '', 'discography']) {
-    await streamMusic(lead, s.title, album, self, false, (l) => { for (const c of l) if (!all.has(copyKey(c))) all.set(copyKey(c), c); }, () => true);
+  const usable = () => [...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0));
+  const slow = (c) => (s.slow ?? []).includes(copyKey(c));
+  const small = () => usable().filter((c) => !isHuge(c));
+  let best = null, wide = false;
+  for (const album of [s.album, '', 'discography', null]) {
+    if (album === null) {
+      // Nothing ready to use. The quickest small copy; if none of them is any good, look everywhere once more.
+      best = await firstIn(small().filter((c) => !slow(c)), HUGE);
+      if (best) break;
+      wide = true;
+    }
+    await streamMusic(lead, s.title, album ?? s.album, self, false, (l) => { for (const c of l) if (!all.has(copyKey(c))) all.set(copyKey(c), c); }, () => true, wide);
     const ask = [...all.values()].filter((c) => c.infoHash?.length === 40 && !checked.has(c.infoHash) && !s.bad.includes(copyKey(c)));
     for (let i = 0; i < ask.length; i += 40) {
       const part = ask.slice(i, i + 40);
@@ -1571,17 +1662,31 @@ async function startSong(s) {
       }
     }
   }
-  const many = [...line.songs.values()].filter((x) => (x.state === 'wait' || x.state === 'get') && leadOf(x) === leadOf(s)).length >= MANY;
-  const best = await firstAlive([...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0) && !(c.fit === 'disco' && c.size > 12e9)).sort((a, b) => soon(b, many) - soon(a, many)));
+  if (!best) best = await firstIn(small().filter((c) => !slow(c)), HUGE);
+  // The slow ones from before, with more patience.
+  let more = best ? small().filter((c) => !slow(c)).length - 1 : 0;
+  if (!best) best = await firstIn(small(), HUGE);
+  if (!best) {
+    const huge = usable().filter(isHuge);
+    // Only something big has it: after the songs that go quickly.
+    if (huge.some((c) => !(c.size > TOO_BIG)) && !s.hard && s.at !== 0) {
+      s.hard = true;
+      if (ready().some((x) => x !== s && !x.hard)) return;
+    }
+    more = 0;
+    best = await firstIn(huge, TOO_BIG);
+  }
   if (!best) { s.state = 'none'; s.at = Date.now(); return; }
+  const c = best.c;
   try {
     const before = new Set(box.keys());
-    const d = await sendCopy(best, false);
+    const d = await sendCopy(c, false);
     line.adds.push(Date.now());
-    s.dls.push({ ...d, key: copyKey(best), fit: best.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id) });
+    s.dls.push({ ...d, key: copyKey(c), fit: isHuge({ fit: c.fit, size: best.size }) ? 'disco' : c.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id), more, secs: Math.round(best.secs), size: best.size, seeds: best.seeds, site: c.indexer });
     s.state = 'get';
+    console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'gets', c.kind === 'nzb' ? 'usenet' : best.seeds + ' sharing', c.fit, Math.round((best.size ?? 0) / 1e6) + ' MB', 'about ' + Math.round(best.secs) + ' s,', more, 'more');
   } catch (e) {
-    if (e.bad) s.bad.push(copyKey(best));
+    if (e.bad) s.bad.push(copyKey(c));
     throw e;
   }
 }
@@ -1594,7 +1699,7 @@ async function lookLine() {
   looking = true;
   try {
     const gap = Date.now() - workedAt; // the PC slept: that time says nothing about a download being stuck
-    if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) d.moved += gap;
+    if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) { d.moved += gap; d.at += gap; }
     workedAt = Date.now();
     await readBox();
     for (const s of get) {
@@ -1603,19 +1708,25 @@ async function lookLine() {
         const p = x ? (x.progress > 1 ? x.progress / 100 : x.progress ?? 0) : 0;
         if (p > d.last + 0.002) { d.last = p; d.moved = Date.now(); }
         if (x && isDone(x) && (x.files ?? []).length) {
-          if (hasSong(s, x.files)) { finish(s, d.kind, d.id); break; }
+          if (hasSong(s, x.files)) { learn(d, true); finish(s, d.kind, d.id); break; }
           d.moved = 0; // it's in, without the song
+          d.more = 0;
         }
         const failed = x && !isDone(x) && /^(failed|error)/i.test(x.download_state ?? '') && Date.now() - d.at > 60000;
         // Nobody shares it, whatever the site said.
         const nobody = x && d.kind === 'torrents' && !isDone(x) && p < 0.99 && !(x.seeds > 0) && (!(x.peers > 0) || /^stalled/i.test(x.download_state ?? '')) && Date.now() - d.moved > NOBODY_MS;
         if (nobody) line.dead.set(d.key, Date.now());
+        // With other small copies around there's no waiting for a slow one. (A big one from before this rule always has them.)
+        const more = d.more ?? (d.fit === 'disco' ? 1 : 0), age = Date.now() - d.at, left = p > 0 ? age / p * (1 - p) : 0;
+        const crawls = more > 0 && !failed && !nobody && p > 0 && p < 0.7 && age > 2 * START_MS && left > Math.max(6 * START_MS, 4000 * (d.secs ?? 0));
         // At 100% it's being checked and unpacked: that takes longer.
-        if (failed || nobody || Date.now() - d.moved > (d.last >= 0.99 ? 20 : d.last > 0 ? 5 : 3) * 60000) {
-          s.bad.push(d.key);
+        const wait = d.last >= 0.99 ? 20 * 60000 : d.last > 0 ? (more ? 150000 : 300000) : more && d.kind === 'torrents' ? START_MS : 180000;
+        const stuck = Date.now() - d.moved > wait;
+        if (failed || nobody || crawls || stuck) {
+          if (!d.moved || failed || nobody || !more) { s.bad.push(d.key); learn(d, false); } else (s.slow ??= []).push(d.key);
           s.dls = s.dls.filter((y) => y !== d);
           await dropDownload(d);
-          if (++s.tries > 5) { s.state = 'none'; s.at = Date.now(); } else s.state = 'wait';
+          if (++s.tries > 8) { s.state = 'none'; s.at = Date.now(); } else s.state = 'wait';
         }
       }
     }
@@ -1630,22 +1741,28 @@ async function lookLine() {
 const group = (s) => leadOf(s) + '|' + musicWords(plainName(s.album || s.title)).join(' ');
 const busyWith = new Set(); // songs being started right now
 
-// The next song to start, or null when there's no room or nothing to do.
-function nextSong() {
+// The songs that can be started now, in order.
+function ready() {
   const now = Date.now(), all = [...line.songs.values()];
-  line.adds = line.adds.filter((t) => now - t < 3600e3);
-  const mine = new Set(all.flatMap((x) => x.dls.map((d) => d.kind + d.id))).size + busyWith.size;
-  // Six for music, and never TorBox's last spots: books and a song you tap need room too.
-  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.adds.length + busyWith.size >= 48 || line.fullUntil > now || line.paused) return null;
-  // An album on its way for one song brings its other songs too, and a discography everything by the artist: those wait for it.
+  // An album on its way for one song brings its other songs too: those wait for it. A discography only holds up the songs
+  // that have nothing smaller.
   const albums = new Set([...busyWith].map(group)), artists = new Set();
   for (const s of all) for (const d of s.dls) if (d.fit === 'disco') artists.add(leadOf(s)); else if (d.fit !== 'song') albums.add(group(s));
-  const next = all.filter((s) => s.state === 'wait' && s.until < now && !busyWith.has(s) && !artists.has(leadOf(s)) && !albums.has(group(s)));
+  const next = all.filter((s) => s.state === 'wait' && s.until < now && !busyWith.has(s) && !(s.hard && artists.has(leadOf(s))) && !albums.has(group(s)));
   const size = new Map();
   for (const s of next) size.set(group(s), (size.get(group(s)) ?? 0) + 1);
-  // A song moved to the top first, then albums that cover the most waiting songs.
-  next.sort((a, b) => (a.at === 0 ? 0 : 1) - (b.at === 0 ? 0 : 1) || size.get(group(b)) - size.get(group(a)) || a.at - b.at);
-  return next[0] ?? null;
+  // A song moved to the top first, songs with nothing small last, then albums that cover the most waiting songs.
+  return next.sort((a, b) => (a.at === 0 ? 0 : 1) - (b.at === 0 ? 0 : 1) || (a.hard ? 1 : 0) - (b.hard ? 1 : 0) || size.get(group(b)) - size.get(group(a)) || a.at - b.at);
+}
+
+// The next song to start, or null when there's no room or nothing to do.
+function nextSong() {
+  const now = Date.now();
+  line.adds = line.adds.filter((t) => now - t < 3600e3);
+  const mine = new Set([...line.songs.values()].flatMap((x) => x.dls.map((d) => d.kind + d.id))).size + busyWith.size;
+  // Six for music, and never TorBox's last spots: books and a song you tap need room too.
+  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.adds.length + busyWith.size >= 48 || line.fullUntil > now || line.paused) return null;
+  return ready()[0] ?? null;
 }
 
 async function startNext() {
@@ -1707,7 +1824,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.1.1',
+  version: '2.2.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -1754,7 +1871,8 @@ const server = http.createServer(async (req, res) => {
       // A sign of life while this song waits in line: the app takes a long silence for "nothing there".
       const beat = setInterval(() => { if (alive()) res.write('{"sources":[]}\n'); }, 8000);
       try {
-        if (g('artist') && g('title')) await streamMusic(g('artist'), g('title'), g('album'), base, g('fast') === '1', (s) => res.write(JSON.stringify({ sources: s }) + '\n'), alive);
+        res.write(JSON.stringify({ sources: [], speeds: speeds() }) + '\n');
+        if (g('artist') && g('title')) await streamMusic(g('artist'), g('title'), g('album'), base, g('fast') === '1', (s) => res.write(JSON.stringify({ sources: s }) + '\n'), alive, g('wide') === '1');
         if (alive()) res.write(JSON.stringify({ sources: [], done: true }) + '\n');
       } catch (e) {
         console.error(new Date().toISOString(), 'music', e.message);

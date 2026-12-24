@@ -25,6 +25,10 @@ class Cand {
     return Cand('${j['kind']}', '${j['url'] ?? ''}', '${j['infoHash'] ?? ''}'.toLowerCase(), '${j['title'] ?? ''}', '${j['fit'] ?? ''}', '${j['format'] ?? ''}', n(j['seeders']).toInt(), n(j['size']).toInt(), n(j['score']).toDouble());
   }
   String get key => hash.isNotEmpty ? hash : '$kind|$title|$size'.toLowerCase();
+  bool get nzb => kind == 'nzb';
+
+  /// Everything by an artist, or anything that size: only when there's nothing smaller.
+  bool get huge => fit == 'disco' || size > 2000000000;
 }
 
 /// A song waiting for TorBox to fetch its copy.
@@ -32,11 +36,12 @@ class Wait {
   final String kind;
   final int dl, at;
   final List<String> tried;
+  final int more; // how many other small copies there are
   double last;
-  int moved;
-  Wait(this.kind, this.dl, this.at, this.tried, {this.last = 0}) : moved = Mu.now;
-  factory Wait.fromJson(List j) => Wait('${j[0]}', (j[1] as num).toInt(), (j[2] as num).toInt(), [for (final x in j[3] as List) '$x']);
-  List toJson() => [kind, dl, at, tried];
+  int moved, slept = 0;
+  Wait(this.kind, this.dl, this.at, this.tried, {this.last = 0, this.more = 0}) : moved = Mu.now;
+  factory Wait.fromJson(List j) => Wait('${j[0]}', (j[1] as num).toInt(), (j[2] as num).toInt(), [for (final x in j[3] as List) '$x'], more: j.length > 4 ? (j[4] as num).toInt() : 0);
+  List toJson() => [kind, dl, at, tried, more];
 }
 
 class NoSignal implements Exception {}
@@ -173,7 +178,7 @@ class Finder {
   static int _silent = 0;
 
   /// Asks the addon, a batch at a time.
-  static Stream<List<Cand>> _ask(Song s, bool fast) async* {
+  static Stream<List<Cand>> _ask(Song s, bool fast, [bool wide = false]) async* {
     final l = _addons;
     if (l.isEmpty) {
       _trouble(Addons.enabled().isEmpty ? 'Add the addon on your PC to find songs.' : 'Restart the addon on your PC, so it can find songs too.');
@@ -184,7 +189,7 @@ class Finder {
     var heard = false, whole = true;
     for (final a in l) {
       try {
-        final u = Uri.parse('${a.base}music.json').replace(queryParameters: {'artist': leadArtist(s.artist), 'title': s.title, 'album': s.album, if (fast) 'fast': '1'});
+        final u = Uri.parse('${a.base}music.json').replace(queryParameters: {'artist': leadArtist(s.artist), 'title': s.title, 'album': s.album, if (fast) 'fast': '1', if (wide) 'wide': '1'});
         final r = await Net.client.send(http.Request('GET', u)..headers.addAll(Net.ua)).timeout(const Duration(seconds: 7));
         if (r.statusCode >= 400) {
           await r.stream.drain<void>();
@@ -198,6 +203,11 @@ class Finder {
           try {
             final j = jsonDecode(line);
             if (j is! Map) continue;
+            if (j['speeds'] is Map) {
+              for (final e in (j['speeds'] as Map).entries) {
+                if (e.value is num && e.value > 0) _speeds['${e.key}'] = (e.value as num).toDouble();
+              }
+            }
             if (j['done'] == true) {
               end = true;
               break;
@@ -229,7 +239,7 @@ class Finder {
   static void _badCopy(Song s, String k) => (_bad[s.id] ??= {}).add(k);
 
   /// Finds the copy to use. The first is one that's ready now; the second, when there is none, the ones to fetch, best first.
-  static Future<(Cand?, List<Cand>)> _pick(Song s, {bool fast = false}) async {
+  static Future<(Cand?, List<Cand>)> _pick(Song s, {bool fast = false, bool wide = false}) async {
     final not = _bad[s.id] ?? const <String>{};
     final had = List<Cand>.from(_seen[_who(s)] ?? const <Cand>[]);
     if (had.isNotEmpty) {
@@ -245,7 +255,7 @@ class Finder {
       // Only an artist with a lot of releases around has one of those.
       if (album == 'greatest hits' && all.length + had.length < 12) break;
       try {
-        await for (final batch in _ask(album == s.album ? s : Song(s.id, s.title, s.artist, album: album, ms: s.ms), fast)) {
+        await for (final batch in _ask(album == s.album ? s : Song(s.id, s.title, s.artist, album: album, ms: s.ms), fast, wide)) {
           final fresh = [for (final c in batch) if (!all.any((x) => x.key == c.key)) c];
           all.addAll(fresh);
           _remember(s, fresh);
@@ -261,36 +271,64 @@ class Finder {
         break;
       }
     }
-    // Nothing ready. A single or its album beats a big collection, and nobody sharing it means waiting for nothing.
-    bool alive(Cand c) => c.kind == 'nzb' || c.seeders > 0;
+    // Nothing ready: the ones to fetch, what would be in first at the top. Something huge only comes after everything small,
+    // and nobody sharing it means waiting for nothing.
+    bool alive(Cand c) => c.nzb || c.seeders > 0;
     final l = [
       for (final c in all)
-        if (!not.contains(c.key) && !_isDead(c.key) && alive(c) && !(c.fit == 'disco' && c.size > 12e9)) c,
-    ]..sort((a, b) => _soon(b).compareTo(_soon(a)));
+        if (!not.contains(c.key) && !_isDead(c.key) && alive(c) && c.size <= _tooBig) c,
+    ]..sort((a, b) => a.huge != b.huge ? (a.huge ? 1 : -1) : _secs(a).compareTo(_secs(b)));
     if (cut && l.isEmpty) throw CutShort();
     return (null, l);
   }
 
-  /// How soon a copy is likely to be in: just the song beats a whole album, and Usenet doesn't wait for people to share.
-  static double _soon(Cand c) => c.score + (c.kind != 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit == 'song' ? 9 : 0) + (c.fit == 'disco' ? -12 : 0) + (c.kind == 'nzb' ? 9 : 0);
+  static const _tooBig = 3000000000;
 
-  /// The first of these copies that's really being shared, asked before anything is added. A copy TorBox can't tell about is
-  /// only used when there's nothing better; one with nobody sharing never is.
-  static Future<Cand?> _firstAlive(List<Cand> l) async {
-    Cand? maybe;
-    for (final c in l.take(8)) {
-      if (c.kind == 'nzb' || c.hash.length != 40) return c;
-      final n = await TorBox.sharedBy(key, c.hash);
-      if (n == null) {
-        maybe ??= c;
-      } else if (n > 0) {
-        return c;
-      } else {
-        _markDead(c.key);
-      }
-    }
-    return maybe;
+  /// Megabytes a second to expect, by how many people share a copy ('u' is Usenet). The PC sends better numbers, from
+  /// how fast downloads really went.
+  static final _speeds = {'t1': 0.7, 't2': 1.5, 't3': 3.0, 't4': 5.0, 't5': 7.0, 'u': 8.0};
+
+  /// Seconds until a copy would be in: 100 MB from two people is there long before 5 GB from two hundred.
+  /// [live]: what TorBox itself just said (people sharing it, size).
+  static double _secs(Cand c, [(int, int)? live]) {
+    final n = live?.$1 ?? c.seeders, size = (live?.$2 ?? 0) > 0 ? live!.$2 : c.size;
+    final mb = size > 0 ? size / 1e6 : (c.fit == 'song' ? 12 : c.fit == 'album' ? 150 : 3000);
+    final by = c.nzb ? 'u' : n < 2 ? 't1' : n < 5 ? 't2' : n < 15 ? 't3' : n < 50 ? 't4' : 't5';
+    var t = (c.nzb ? 60 : 25) + mb / _speeds[by]!;
+    if (c.format.toUpperCase() == 'FLAC' && !Mu.best) t *= 1.4; // an MP3 when there's a choice
+    // A site's number is often old, and one or two on it usually means nobody is left.
+    return c.nzb || live != null ? t : t * (n < 3 ? 5 : 2) + 60;
   }
+
+  /// The copy that would be in first, of the ones that are really being shared, asked before anything is added. One TorBox
+  /// can't tell about is only used when nothing better is certain; one with nobody sharing never is.
+  static Future<Cand?> _firstIn(List<Cand> l) async {
+    for (final group in [l.where((c) => !c.huge).toList(), l.where((c) => c.huge).toList()]) {
+      Cand? maybe;
+      for (var i = 0; i < group.length && i < 18; i += 6) {
+        final got = <(Cand, double, bool)>[];
+        await Future.wait([
+          for (final c in group.skip(i).take(6))
+            () async {
+              if (c.nzb) return got.add((c, _secs(c), true));
+              final live = c.hash.length == 40 ? await TorBox.sharedBy(key, c.hash) : null;
+              if (live != null && live.$1 == 0) return _markDead(c.key);
+              if (live != null && live.$2 > (c.huge ? _tooBig : 2000000000)) return;
+              got.add((c, _secs(c, live), live != null));
+            }(),
+        ]);
+        got.sort((a, b) => a.$2.compareTo(b.$2));
+        final sure = got.where((x) => x.$3).firstOrNull;
+        if (sure != null) return sure.$1;
+        maybe ??= got.firstOrNull?.$1;
+      }
+      if (maybe != null) return maybe;
+    }
+    return null;
+  }
+
+  static final _slow = <String, Set<String>>{}; // song -> copies that took too long while there were others
+  static final _hard = <String>{}; // songs that only something huge has: after the ones that go quickly
 
   static final _lookLine = <Song>[];
   static int _looking = 0;
@@ -364,8 +402,12 @@ class Finder {
       await _fill();
       final own = _own(s);
       if (own != null) return _have(s, own);
-      for (var i = 0; i < 3; i++) {
-        final (now, later) = await _pick(s, fast: fast);
+      var wide = false;
+      for (var i = 0; i < 4; i++) {
+        final (now, found) = await _pick(s, fast: fast, wide: wide);
+        // The slow ones from before only when nothing else is left, and then with more patience.
+        final slow = _slow[s.id] ?? const <String>{}, quick = [for (final c in found) if (!c.huge && !slow.contains(c.key)) c];
+        final later = quick.isNotEmpty ? quick : found;
         if (now != null) {
           final Copy? got;
           try {
@@ -386,15 +428,22 @@ class Finder {
         Mu.look(s.id, 'u');
         // The PC can do the waiting: it goes on while this phone sleeps.
         if (!tapped && await toPc([s])) return null;
+        if (!tapped && later.every((c) => c.huge) && _hard.add(s.id) && _queued.keys.any((k) => k != s.id && !_hard.contains(k))) {
+          return _backInLine(s, false, wait: false);
+        }
         if (!_room(tapped)) return _backInLine(s, tapped, full: true);
-        final one = await _firstAlive(later);
+        final one = await _firstIn(later);
         if (one == null) {
-          if (later.length > 8) continue; // the dead ones are left out next time round
+          // Everything small was dead: once more, looking everywhere (the dead ones are left out then).
+          if (!wide || later.length > 18) {
+            wide = true;
+            continue;
+          }
           Mu.look(s.id, 'x');
           return null;
         }
         try {
-          await _add(s, one);
+          await _add(s, one, more: quick.isEmpty ? 0 : quick.length - 1);
         } on Full {
           return _backInLine(s, tapped, full: true);
         } on Hiccup {
@@ -403,8 +452,8 @@ class Finder {
         // You're waiting for this one: get a second copy going, from Usenet if the first is a torrent and the other way
         // round. Whichever is in first plays.
         if (tapped && waits.containsKey(s.id) && _room(true)) {
-          final rest = [for (final c in later) if (c.key != one.key && !_isDead(c.key)) c];
-          final two = await _firstAlive([...rest.where((c) => (c.kind == 'nzb') != (one.kind == 'nzb')), ...rest.where((c) => (c.kind == 'nzb') == (one.kind == 'nzb'))]);
+          final rest = [for (final c in quick) if (c.key != one.key && !_isDead(c.key)) c];
+          final two = await _firstIn([for (final c in rest) if (c.nzb != one.nzb) c]) ?? await _firstIn([for (final c in rest) if (c.nzb == one.nzb) c]);
           try {
             if (two != null) await _add(s, two);
           } catch (_) {} // one is on its way
@@ -424,8 +473,10 @@ class Finder {
   static int _fullUntil = 0;
 
   /// Back in line with the same copies, to be tried again in a while.
-  static Copy? _backInLine(Song s, bool tapped, {bool full = false}) {
-    if (full) {
+  static Copy? _backInLine(Song s, bool tapped, {bool full = false, bool wait = true}) {
+    if (!wait) {
+      // just behind the others
+    } else if (full) {
       _fullUntil = math.max(_fullUntil, Mu.now + (_ours >= (tapped ? 9 : 6) ? 0 : 60000));
     } else {
       final n = _slips[s.id] = (_slips[s.id] ?? 0) + 1;
@@ -457,6 +508,8 @@ class Finder {
       unawaited(_tellPc({'remove': [s.id]}));
     }
     _slips.remove(s.id);
+    _slow.remove(s.id);
+    _hard.remove(s.id);
     _doneAt.add(Mu.now);
     Mu.copies[s.id] = c;
     Mu.look(s.id, 'c');
@@ -508,7 +561,7 @@ class Finder {
     Store.p.setStringList('mu_adds', l);
   }
 
-  static Future<Copy?> _add(Song s, Cand c, {bool cached = false}) async {
+  static Future<Copy?> _add(Song s, Cand c, {bool cached = false, int more = 0}) async {
     int? id;
     final kind = c.kind == 'nzb' ? 'usenet' : 'torrents';
     var before = const <String>{'?'};
@@ -553,7 +606,7 @@ class Finder {
       Store.p.setStringList('mu_started', _started.toList().reversed.take(200).toList().reversed.toList());
     }
     if (!cached) {
-      (waits[s.id] ??= []).add(Wait(kind, id, Mu.now, [...?_bad[s.id], c.key]));
+      (waits[s.id] ??= []).add(Wait(kind, id, Mu.now, [...?_bad[s.id], c.key], more: more));
       Mu.setLive(s.id, Stage.getting);
       _saveWaits();
       _tickOn();
@@ -640,6 +693,7 @@ class Finder {
       for (final l in waits.values) {
         for (final w in l) {
           w.moved += gap;
+          w.slept += gap;
         }
       }
     }
@@ -672,7 +726,8 @@ class Finder {
       while (!paused && _room()) {
         // An album that's coming for one song brings its other songs too: those wait for it.
         final coming = {for (final k in waits.keys) if (Mu.songs[k] != null) _group(Mu.songs[k]!)};
-        final s = _queued.values.where((s) => (_notBefore[s.id] ?? 0) <= Mu.now && !coming.contains(_group(s))).firstOrNull;
+        final can = _queued.values.where((s) => (_notBefore[s.id] ?? 0) <= Mu.now && !coming.contains(_group(s)));
+        final s = can.where((s) => !_hard.contains(s.id)).firstOrNull ?? can.firstOrNull;
         if (s == null) break;
         _queued.remove(s.id);
         Mu.clearLive(s.id);
@@ -984,18 +1039,24 @@ class Finder {
       // Nobody shares it, whatever the site said: out within a minute and a half, and not tried again for a week.
       final nobody = failed == null && kind == 'torrents' && (TorBox.sharing['$kind:$id'] ?? 1) == 0 && Mu.now - w.moved > 90000;
       if (nobody && w.tried.isNotEmpty) _markDead(w.tried.last);
-      if (failed != null || nobody || Mu.now - w.moved > (w.last > 0 ? 5 : 3) * 60000) {
+      // With other small copies around there's no waiting for a slow one. At 100% it's being checked and unpacked.
+      final still = Mu.now - w.moved, age = Mu.now - w.at - w.slept;
+      final limit = w.last >= 0.99 ? 20 * 60000 : w.last > 0 ? (w.more > 0 ? 150000 : 300000) : (w.more > 0 && kind == 'torrents' ? 90000 : 180000);
+      final crawls = w.more > 0 && p > 0 && p < 0.7 && age > 180000 && age / p * (1 - p) > 9 * 60000;
+      if (failed != null || nobody || crawls || still > limit) {
+        final slow = failed == null && !nobody && w.more > 0;
+        if (slow) (_slow[k] ??= {}).add(w.tried.last);
         l.remove(w);
         unawaited(_drop(w));
         if (l.isNotEmpty) {
-          _badCopy(s, w.tried.last); // the other copy is still coming
+          if (!slow) _badCopy(s, w.tried.last); // the other copy is still coming
           _saveWaits();
           continue;
         }
         waits.remove(k);
         _saveWaits();
         for (final t in w.tried) {
-          _badCopy(s, t);
+          if (!slow || t != w.tried.last) _badCopy(s, t);
         }
         Mu.clearLive(k);
         if (w.tried.length < 5) {

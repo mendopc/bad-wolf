@@ -2420,11 +2420,11 @@ class TorBox {
   }
 
   /// How many people share a torrent, before it's added. Null when TorBox can't tell.
-  static Future<int?> sharedBy(String key, String hash) async {
+  static Future<(int, int)?> sharedBy(String key, String hash) async {
     try {
       final j = jsonDecode(await Net.text('$base/torrents/torrentinfo?timeout=10&hash=$hash', auth: key).timeout(const Duration(seconds: 16)));
       final d = j is Map ? j['data'] : null;
-      return d is Map && d['seeds'] is num ? (d['seeds'] as num).toInt() : null;
+      return d is Map && d['seeds'] is num ? ((d['seeds'] as num).toInt(), d['size'] is num ? (d['size'] as num).toInt() : 0) : null;
     } catch (_) {
       return null;
     }

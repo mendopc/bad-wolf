@@ -53,6 +53,13 @@ void main() {
                 {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'9' * 40}', 'infoHash': '9' * 40, 'seeders': 1, 'size': 9000000, 'title': 'Ghosts - Dead Copy (one left)', 'fit': 'song', 'format': 'mp3', 'score': 70},
               ]})}\n{"sources":[],"done":true}\n');
         }
+        if (t == 'Small Wins') {
+          return res('${jsonEncode({'speeds': {'t2': 1.4}, 'sources': [
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'5' * 40}', 'infoHash': '5' * 40, 'seeders': 900, 'size': 2900000000, 'title': 'Pickers Discography', 'fit': 'disco', 'format': 'mp3', 'score': 99},
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'6' * 40}', 'infoHash': '6' * 40, 'seeders': 500, 'size': 1900000000, 'title': 'Pickers - Big [FLAC]', 'fit': 'album', 'format': 'FLAC', 'score': 90},
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 2, 'size': 90000000, 'title': 'Pickers - Small', 'fit': 'album', 'format': 'mp3', 'score': 5},
+              ]})}\n{"sources":[],"done":true}\n');
+        }
         if (t == 'Race') {
           return res('${jsonEncode({'sources': [
                 {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 9, 'size': 90000000, 'title': 'Racers - Race', 'fit': 'song', 'format': 'mp3', 'score': 60},
@@ -90,6 +97,10 @@ void main() {
           added.add('live');
           return res({'success': true, 'data': {'torrent_id': 21}});
         }
+        if (s.contains('5' * 40) || s.contains('6' * 40)) {
+          added.add('big');
+          return res({'success': true, 'data': {'torrent_id': 30}});
+        }
         added.add(s.contains(a) ? 'a' : (s.contains(h2) ? 'd' : 'c'));
         if (s.contains(h2)) return res({'success': true, 'data': {'torrent_id': 9}});
         if (s.contains(a)) expect(s, contains('add_only_if_cached'));
@@ -103,7 +114,7 @@ void main() {
       if (u.path.endsWith('torrentinfo')) {
         final h = u.queryParameters['hash'];
         if (!knows) return res({'success': false, 'detail': 'nope'}, 500);
-        return res({'success': true, 'data': {'hash': h, 'seeds': h == '7' * 40 ? 0 : 12, 'peers': 1}});
+        return res({'success': true, 'data': {'hash': h, 'seeds': h == '7' * 40 ? 0 : h == w ? 2 : h == '5' * 40 || h == '6' * 40 ? 400 : 12, 'peers': 1}});
       }
       if (u.path.endsWith('music-line.json')) {
         final j = jsonDecode(await utf8.decodeStream(body)) as Map;
@@ -233,6 +244,11 @@ void main() {
       expect(await Finder.get(s('Checked', 'Askers')), isNull);
       expect(added, ['c']);
       expect(Store.p.getStringList('mu_dead')!.any((x) => x.startsWith('7' * 40)), isTrue);
+
+      // A small copy two people share is in long before a big one that hundreds share, and a discography is never first.
+      added.clear();
+      expect(await Finder.get(s('Small Wins', 'Pickers')), isNull);
+      expect(added, ['c']);
 
       // With a TorBox key on the PC, the waiting is handed over to it.
       pcKey = true;

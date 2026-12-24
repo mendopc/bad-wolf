@@ -159,6 +159,8 @@ class Finder {
     return best;
   }
 
+  static int _silent = 0;
+
   /// Asks the addon, a batch at a time.
   static Stream<List<Cand>> _ask(Song s, bool fast) async* {
     final l = _addons;
@@ -166,6 +168,8 @@ class Finder {
       _trouble(Addons.enabled().isEmpty ? 'Add the addon on your PC to find songs.' : 'Restart the addon on your PC, so it can find songs too.');
       throw NoSignal();
     }
+    // The PC didn't answer a moment ago: no use in every song waiting for it again.
+    if (!fast && Mu.now - _silent < 20000) throw NoSignal();
     var heard = false;
     for (final a in l) {
       try {
@@ -196,6 +200,7 @@ class Finder {
       }
     }
     if (!heard) {
+      _silent = Mu.now;
       _trouble("Can't reach your PC, so new songs can't be looked up. Songs you already have still play.");
       throw NoSignal();
     }
@@ -548,6 +553,7 @@ class Keeper {
   static final _line = <String>[]; // song ids still to save
   static final _now = <String>{};
   static final _tries = <String, int>{};
+  static Timer? _later;
 
   static String get _dir => 'music';
   static Directory get _ahead => Directory('${Store.cache}/music');
@@ -580,6 +586,9 @@ class Keeper {
     _line.removeWhere((id) => !want.contains(id));
     for (final id in want) {
       if (Mu.files.containsKey(id) || _line.contains(id) || _now.contains(id) || Mu.songs[id] == null || (_tries[id] ?? 0) > 3) continue;
+      // Known not to be anywhere: looked for again after three days, or when you ask.
+      final (what, at) = Mu.looks[id] ?? ('', 0);
+      if (what == 'x' && Mu.now - at < 3 * 86400000) continue;
       _line.add(id);
     }
     _go();
@@ -626,6 +635,11 @@ class Keeper {
     Copy? c;
     try {
       c = await Finder.get(s);
+    } on NoSignal {
+      _later ??= Timer(const Duration(seconds: 90), () {
+        _later = null;
+        sync();
+      });
     } catch (_) {}
     if (c == null) return; // it's on its way (onReady calls again), or there is no copy
     Mu.setLive(s.id, Stage.saving, 0);

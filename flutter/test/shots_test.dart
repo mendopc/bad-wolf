@@ -228,7 +228,9 @@ void main() {
     musicTab.value = 2;
     await shot('msearch', const Shell());
     musicTab.value = 0;
-    await shot('mlist', const Shell(), then: () async => openMusic(t.element(find.byType(MusicMini)), ListPage(drive)));
+    await shot('mlist', const Shell(), then: () async {
+      openMusic(t.element(find.byType(MusicMini)), ListPage(drive));
+    });
     await shot('mlist2', const Shell(), then: () async {
       openMusic(t.element(find.byType(MusicMini)), ListPage(drive));
       for (var i = 0; i < 4; i++) {

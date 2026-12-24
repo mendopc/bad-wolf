@@ -212,6 +212,7 @@ void main() {
     await t.tap(find.text('Remove from this playlist'));
     await t.pump(const Duration(milliseconds: 600));
     expect(Mu.lists.last.songs.length, 13);
+    await t.pump(const Duration(milliseconds: 600));
     await t.tap(find.text('Undo'));
     await t.pump(const Duration(milliseconds: 600));
     expect(Mu.lists.last.songs.length, 14);

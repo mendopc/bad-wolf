@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'catalog.dart';
+import 'covers.dart';
 import 'data.dart';
 import 'library.dart';
 import 'pages.dart';
@@ -28,7 +29,8 @@ class BookRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final item = Item.e(mode == 2 && b.audio != null ? b.audio! : b.e);
+    final shown = mode == 2 && b.audio != null ? b.audio! : b.e;
+    final item = Item.e(shown.copyWith(cover: ownCover(b.title, b.author, shown.cover)));
     final facts = [
       if (b.year > 0) '${b.year}',
       if (b.pages > 0 && mode != 2) 'about ${b.pages} pages',
@@ -460,7 +462,8 @@ class TopMatch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final item = Item.e(mode == 2 && b.audio != null ? b.audio! : b.e);
+    final shown = mode == 2 && b.audio != null ? b.audio! : b.e;
+    final item = Item.e(shown.copyWith(cover: ownCover(b.title, b.author, shown.cover)));
     final mine = ownedWork(b);
     final facts = [if (b.year > 0) '${b.year}', if (b.pages > 0 && mode != 2) 'about ${b.pages} pages'].join('  \u00b7  ');
     return Container(
@@ -589,7 +592,7 @@ class SeriesCard extends StatelessWidget {
                     Stack(children: [
                       Container(
                         foregroundDecoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: b.key == current?.key ? Border.all(color: C.accent, width: 2) : null),
-                        child: Cover(b.e.cover, width: 85, height: 128, radius: 10),
+                        child: Cover(ownCover(b.title, b.author, b.e.cover), width: 85, height: 128, radius: 10),
                       ),
                       if (b.number != null)
                         Positioned(
@@ -652,7 +655,7 @@ class _SeriesPacksPageState extends State<SeriesPacksPage> {
         backgroundColor: Colors.transparent,
         appBar: AppBar(backgroundColor: Colors.transparent),
         body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 40), children: [
-          Center(child: coverFan([for (final b in widget.s.books) b.e.cover], height: 120)),
+          Center(child: coverFan([for (final b in widget.s.books) ownCover(b.title, b.author, b.e.cover)], height: 120)),
           const SizedBox(height: 16),
           Text(widget.s.name, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
           const SizedBox(height: 6),
@@ -785,7 +788,7 @@ class _SeriesTile extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
             decoration: BoxDecoration(color: C.panel, borderRadius: BorderRadius.circular(18), border: Border.all(color: C.stroke)),
             child: Row(children: [
-              coverFan([for (final b in s.books) b.e.cover], height: 68),
+              coverFan([for (final b in s.books) ownCover(b.title, b.author, b.e.cover)], height: 68),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -900,7 +903,7 @@ class _SeriesPageState extends State<SeriesPage> {
         backgroundColor: Colors.transparent,
         appBar: AppBar(backgroundColor: Colors.transparent),
         body: ListView(padding: const EdgeInsets.only(bottom: 32), children: [
-          Center(child: coverFan([for (final b in books) b.e.cover], height: 130)),
+          Center(child: coverFan([for (final b in books) ownCover(b.title, b.author, b.e.cover)], height: 130)),
           const SizedBox(height: 18),
           Text(widget.s.name, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
           if (widget.s.author.isNotEmpty)

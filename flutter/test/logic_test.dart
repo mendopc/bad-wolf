@@ -1,3 +1,5 @@
+import 'package:bad_wolf/ui.dart';
+import 'package:bad_wolf/covers.dart';
 import 'package:bad_wolf/like.dart';
 import 'package:bad_wolf/importer.dart';
 import 'package:archive/archive.dart';
@@ -422,5 +424,49 @@ void main() {
     expect([for (final x in a.books) x.title], ['The Martian', 'Artemis']);
     a = await sortAlike(found, title: "Caliban's War", series: 'The Expanse', audio: (x) async => x.title == 'Artemis' ? x.e : null);
     expect((a.series.length, a.books.single.title), (0, 'Artemis'));
+  });
+
+  test('covers are kept on the phone, and a site that is down is replaced', () async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    Store.docs = Directory.systemTemp.createTempSync('cov').path;
+    expect(CoverFiles.isPicture(List.filled(43, 0x47)), isFalse);
+    final jpg = [0xFF, 0xD8, 0xFF, ...List.filled(600, 1)];
+    expect(CoverFiles.isPicture(jpg), isTrue);
+    var asked = 0;
+    final srv = await HttpServer.bind('127.0.0.1', 0);
+    srv.listen((r) {
+      asked++;
+      r.response.add(jpg);
+      r.response.close();
+    });
+    await HttpOverrides.runZoned(() async {
+      final u = 'http://127.0.0.1:${srv.port}/a.jpg';
+      expect(CoverFiles.have(u), isNull);
+      final f = await CoverFiles.get(u);
+      expect(f!.existsSync(), isTrue);
+      expect((await CoverFiles.get(u))!.path, f.path);
+      expect(asked, 1);
+    }, createHttpClient: null);
+    await srv.close(force: true);
+  });
+
+  test('answers are kept', () async {
+    Store.docs = Directory.systemTemp.createTempSync('kept').path;
+    expect(Kept.read('a'), isNull);
+    const info = SeriesInfo('Silo', [SeriesBook(Ebook(1, 'Wool', 'Hugh Howey', '', 'ol:1'), 2011, true, number: 1), SeriesBook(Ebook(2, 'In the Air', 'Hugh Howey', '', 'ol:2'), 2012, false, number: 1.5)]);
+    await Kept.write('a', info.toJson());
+    final back = SeriesInfo.fromJson(Kept.read('a')!.$1 as Map);
+    expect((back.name, back.books.length, back.books[1].number, back.books[0].current), ('Silo', 2, 1.5, true));
+    expect(Kept.read('a', days: 0)!.$2, isFalse);
+  });
+
+  test('a book you have shows your own cover everywhere', () async {
+    SharedPreferences.setMockInitialValues({});
+    Store.p = await SharedPreferences.getInstance();
+    Store.addEbook(const Ebook(1, 'Leviathan Wakes', 'James S. A. Corey', 'file:x.jpg', 'local:a'));
+    appChanged.value++;
+    expect(ownCover('Leviathan Wakes', 'James S. A. Corey', 'http://slow'), 'file:x.jpg');
+    expect(ownCover("Caliban's War", 'James S. A. Corey', 'http://slow'), 'http://slow');
   });
 }

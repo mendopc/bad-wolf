@@ -248,7 +248,7 @@ Future<List<CatBook>> openLibraryBooks(Map<String, String> query) async {
     authorKeys[author.toLowerCase()] = _first(d['author_key']);
     final h = SeriesHint.parse(title);
     final series = _first(d['series_name']).replaceAll(RegExp(r'\s*[#(].*$'), '').trim();
-    out.add(CatBook(Ebook(OL.idOf(key), title, author, cover > 0 ? OL.coverUrl(cover) : '', 'ol:$key'),
+    out.add(CatBook(Ebook(OL.idOf(key), title, author, cover > 0 ? OL.coverUrl(cover, title, author) : '', 'ol:$key'),
         year: _int(d['first_publish_year']), pages: _int(d['number_of_pages_median']), editions: eds, series: series.isNotEmpty ? series : (h?.series ?? ''), number: h?.number));
   }
   return out;

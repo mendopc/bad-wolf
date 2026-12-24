@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
+import 'covers.dart';
 import 'data.dart';
 
 /// Fewer effects, to use less power: set above the whole app, read by the pieces that draw them.
@@ -117,7 +118,7 @@ ThemeData appTheme() {
 }
 
 // Shows a cover from the web or from the app's own folder, with a plain card when there is none.
-class Cover extends StatelessWidget {
+class Cover extends StatefulWidget {
   final String src;
   final double width, height;
   final double radius;
@@ -125,6 +126,38 @@ class Cover extends StatelessWidget {
   /// An audiobook: a small headphones badge sits in the bottom corner.
   final bool audio;
   const Cover(this.src, {super.key, this.width = 110, this.height = 160, this.radius = 12, this.audio = false});
+  @override
+  State<Cover> createState() => _CoverState();
+}
+
+class _CoverState extends State<Cover> {
+  String get src => widget.src;
+  double get width => widget.width;
+  double get height => widget.height;
+  double get radius => widget.radius;
+  bool get audio => widget.audio;
+  File? _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _find();
+  }
+
+  @override
+  void didUpdateWidget(Cover old) {
+    super.didUpdateWidget(old);
+    if (old.src != src) _find();
+  }
+
+  void _find() {
+    _file = src.startsWith('http') ? CoverFiles.have(src) : null;
+    if (_file != null || !src.startsWith('http')) return;
+    final want = src;
+    CoverFiles.get(want).then((f) {
+      if (mounted && want == src && f != null) setState(() => _file = f);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -144,7 +177,8 @@ class Cover extends StatelessWidget {
             AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 220), curve: Curves.easeOut, child: child),
           ]);
     if (src.startsWith('http')) {
-      img = Image.network(src, fit: BoxFit.cover, cacheWidth: cw, gaplessPlayback: true, frameBuilder: fade, errorBuilder: (_, __, ___) => blank);
+      final f = _file;
+      img = f == null ? blank : Image.file(f, fit: BoxFit.cover, cacheWidth: cw, gaplessPlayback: true, frameBuilder: fade, errorBuilder: (_, __, ___) => blank);
     } else if (src.startsWith('file:')) {
       img = Image.file(File(Store.path(src.substring(5))), fit: BoxFit.cover, cacheWidth: cw, frameBuilder: fade, errorBuilder: (_, __, ___) => blank);
     } else {

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:just_audio_background/just_audio_background.dart';
 
 import 'comfort.dart';
+import 'covers.dart';
 import 'data.dart';
 import 'find.dart';
 import 'library.dart';
@@ -65,6 +66,7 @@ Future<void> main() async {
   );
   await Audio.init();
   SeriesGet.restore();
+  CoverFiles.trim();
   runApp(const BadWolfApp());
   Power.start();
   // Books already in the library without a cover get one in the background.

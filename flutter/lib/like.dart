@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'catalog.dart';
+import 'covers.dart';
 import 'data.dart';
 import 'find.dart';
 import 'library.dart';
@@ -29,7 +30,7 @@ List<String> tellingSubjects(Iterable<String> all) {
     if (s.length < 4 || s.length > 45 || _vague.hasMatch(s) || RegExp(r'[^\x20-\x7e]').hasMatch(s) || !seen.add(s.toLowerCase())) continue;
     out.add(s);
   }
-  return out.take(5).toList();
+  return out.take(4).toList();
 }
 
 class Alike {
@@ -46,7 +47,25 @@ Future<Alike> moreLike(String title, String author, {String series = '', bool au
       return a;
     });
 
+Map<String, dynamic> _bookJson(CatBook b) => {'e': b.e.toJson(), 'y': b.year, 'r': b.ratings, 's': b.series, 'n': b.number, if (b.audio != null) 'a': b.audio!.toJson()};
+CatBook _bookFrom(Map j) => CatBook(Ebook.fromJson((j['e'] as Map).cast<String, dynamic>()),
+    audio: j['a'] == null ? null : Ebook.fromJson((j['a'] as Map).cast<String, dynamic>()), year: j['y'] as int, ratings: j['r'] as int, series: '${j['s']}', number: j['n'] as int?);
+
 Future<Alike> _find(String title, String author, String series, bool audio) async {
+  // Asked once per book, then kept for a month. What you own by then is still left out.
+  final key = 'like|$audio|${titleKey(title)}|$author';
+  try {
+    final kept = Kept.read(key, days: 30);
+    if (kept != null && kept.$2) {
+      final l = [for (final x in kept.$1 as List) _bookFrom(x as Map)];
+      for (final x in l) {
+        if (x.audio != null) Addons.markAudiobook(x.audio!.url);
+      }
+      return sortAlike(l, title: title, series: series, audio: audio ? (b) async => b.audio : null, owned: shelfWorks(0));
+    }
+  } catch (_) {}
+  // The page itself comes first: its cover, copies and series don't wait behind this.
+  await Future<void>.delayed(const Duration(seconds: 3));
   final short = Series.shortTitle(editionless(title));
   Future<List<Map>> ask(Map<String, String> q) async {
     try {
@@ -64,10 +83,10 @@ Future<Alike> _find(String title, String author, String series, bool audio) asyn
   final score = <String, double>{};
   final docs = <String, Map>{};
   final about = tellingSubjects(subjects);
-  final lists = await Future.wait([
-    for (final s in about)
-      ask({'q': 'subject:"${s.replaceAll('"', '')}" AND language:eng', 'sort': 'rating', 'limit': '40', 'fields': 'key,title,author_name,cover_i,first_publish_year,series_name,ratings_count,edition_count'}),
-  ]);
+  final lists = <List<Map>>[
+    for (final s in about) // one after the other: the site stalls on people who ask everything at once
+      await ask({'q': 'subject:"${s.replaceAll('"', '')}" AND language:eng', 'sort': 'rating', 'limit': '40', 'fields': 'key,title,author_name,cover_i,first_publish_year,series_name,ratings_count,edition_count'}),
+  ];
   for (final l in lists) {
     for (final d in l) {
       final k = '${d['key']}';
@@ -82,7 +101,7 @@ Future<Alike> _find(String title, String author, String series, bool audio) asyn
   final found = <CatBook>[
     for (final k in docs.keys.toList()..sort((a, b) => score[b]!.compareTo(score[a]!)))
       if (docs[k] case final Map d when n(d['cover_i']) > 0)
-        CatBook(Ebook(OL.idOf(k), '${d['title'] ?? ''}', d['author_name'] is List && (d['author_name'] as List).isNotEmpty ? '${(d['author_name'] as List).first}' : '', OL.coverUrl(n(d['cover_i'])), 'ol:$k'),
+        CatBook(Ebook(OL.idOf(k), '${d['title'] ?? ''}', d['author_name'] is List && (d['author_name'] as List).isNotEmpty ? '${(d['author_name'] as List).first}' : '', OL.coverUrl(n(d['cover_i']), '${d['title'] ?? ''}', d['author_name'] is List && (d['author_name'] as List).isNotEmpty ? '${(d['author_name'] as List).first}' : ''), 'ol:$k'),
             year: n(d['first_publish_year']),
             ratings: n(d['ratings_count']),
             series: (d['series_name'] is List && (d['series_name'] as List).isNotEmpty ? '${(d['series_name'] as List).first}' : (d['series_name'] is String ? '${d['series_name']}' : '')).replaceAll(RegExp(r'\s*[#(].*$'), '').trim()),
@@ -98,7 +117,10 @@ Future<Alike> _find(String title, String author, String series, bool audio) asyn
       } catch (_) {}
     }
   }
-  return sortAlike(found, title: title, series: series, audio: audio ? _audio : null, owned: shelfWorks(0));
+  final a = await sortAlike(found, title: title, series: series, audio: audio ? _audio : null, owned: shelfWorks(0));
+  final keep = audio ? [for (final s in a.series) ...s.books, ...a.books] : found.take(120).toList();
+  if (!a.isEmpty) unawaited(Kept.write(key, [for (final b in keep) _bookJson(b)]));
+  return a;
 }
 
 /// The audiobook of a book, if Apple's catalog has it.

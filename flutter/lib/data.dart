@@ -9,6 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mp4chapters.dart';
 
+import 'covers.dart';
+import 'packs.dart' show editionCover;
+
 // ---------- models ----------
 
 class Ebook {
@@ -22,8 +25,11 @@ class Ebook {
 
   Map<String, dynamic> toJson() => {'id': id, 'title': title, 'author': author, 'cover': cover, 'url': url};
 
-  static Ebook fromJson(Map<String, dynamic> j) =>
-      Ebook(j['id'] as int, (j['title'] ?? '') as String, (j['author'] ?? '') as String, (j['cover'] ?? '') as String, (j['url'] ?? '') as String);
+  static Ebook fromJson(Map<String, dynamic> j) {
+    final e = Ebook(j['id'] as int, (j['title'] ?? '') as String, (j['author'] ?? '') as String, (j['cover'] ?? '') as String, (j['url'] ?? '') as String);
+    CoverFiles.belongs(e.cover, e.title, e.author);
+    return e;
+  }
 
   Ebook copyWith({String? title, String? author, String? cover}) =>
       Ebook(id, title ?? this.title, author ?? this.author, cover ?? this.cover, url);
@@ -78,9 +84,16 @@ class Store {
   static late SharedPreferences p;
   static late String docs;
 
+  /// For what can be downloaded again: covers and answers from the book sites. The phone may clear it when it's full.
+  static String get cache => _cache.isEmpty ? docs : _cache;
+  static String _cache = '';
+
   static Future<void> init() async {
     p = await SharedPreferences.getInstance();
     docs = (await getApplicationDocumentsDirectory()).path;
+    try {
+      _cache = (await getApplicationCacheDirectory()).path;
+    } catch (_) {}
     Stats.init();
   }
 
@@ -1083,7 +1096,12 @@ class OL {
 
   static int idOf(String key) => _id(key);
 
-  static String coverUrl(int id) => 'https://covers.openlibrary.org/b/id/$id-L.jpg';
+  /// [title] and [author] say whose cover it is, so it can be found somewhere else when this site doesn't answer.
+  static String coverUrl(int id, [String title = '', String author = '']) {
+    final u = 'https://covers.openlibrary.org/b/id/$id-L.jpg';
+    CoverFiles.belongs(u, title, author);
+    return u;
+  }
 
   static Ebook? _work(Map<String, dynamic> w) {
     final key = (w['key'] ?? '') as String;
@@ -1095,7 +1113,7 @@ class OL {
     if (an is List && an.isNotEmpty) author = an.first.toString();
     final au = w['authors'];
     if (author.isEmpty && au is List && au.isNotEmpty) author = (au.first['name'] ?? '').toString();
-    return Ebook(_id(key), title, author, coverUrl(cover), 'ol:$key');
+    return Ebook(_id(key), title, author, coverUrl(cover, title, author), 'ol:$key');
   }
 
   static Future<List<Ebook>> _list(String url) async {
@@ -1148,12 +1166,17 @@ class OL {
   /// How many pages the printed book has, from Open Library (0 when unknown).
   static Future<int> printedPages(String title, String author) async {
     author = mainAuthor(author);
+    final kept = Kept.read('pages|$title|$author', days: 60);
+    if (kept != null) return kept.$1 as int;
     final params = {'title': title, 'fields': 'number_of_pages_median', 'limit': '5'};
     if (author.isNotEmpty) params['author'] = author;
     final j = jsonDecode(await Net.text(Uri.https('openlibrary.org', '/search.json', params).toString())) as Map<String, dynamic>;
     for (final d in ((j['docs'] ?? []) as List)) {
       final n = (d['number_of_pages_median'] ?? 0) as num;
-      if (n > 20) return n.toInt();
+      if (n > 20) {
+        unawaited(Kept.write('pages|$title|$author', n.toInt()));
+        return n.toInt();
+      }
     }
     return 0;
   }
@@ -1365,6 +1388,10 @@ class SeriesInfo {
   final String name;
   final List<SeriesBook> books; // in publishing order
   const SeriesInfo(this.name, this.books);
+  Map<String, dynamic> toJson() => {'n': name, 'b': [for (final x in books) {'b': x.book.toJson(), 'y': x.year, 'c': x.current, 'n': x.number}]};
+  static SeriesInfo fromJson(Map j) => SeriesInfo('${j['n']}', [
+        for (final x in j['b'] as List) SeriesBook(Ebook.fromJson((x['b'] as Map).cast<String, dynamic>()), x['y'] as int, x['c'] == true, number: (x['n'] as num?)?.toDouble()),
+      ]);
   SeriesBook? get next {
     final i = books.indexWhere((b) => b.current);
     return i >= 0 && i + 1 < books.length ? books[i + 1] : null;
@@ -1586,13 +1613,23 @@ class Series {
     return _cache[k] ??= () async {
       final before = _failed;
       SeriesInfo? info;
+      // The books of a series hardly ever change: what was found in the last two weeks is shown right away.
+      final kept = Kept.read('series|$k');
+      SeriesInfo? old;
+      try {
+        if (kept != null) old = SeriesInfo.fromJson(kept.$1 as Map);
+      } catch (_) {}
+      if (old != null && kept!.$2) return old;
       try {
         info = background ? await _queued(() => _ofWithAlts(title, author)) : await _ofWithAlts(title, author);
       } catch (_) {
         _cache.remove(k);
-        return null;
+        return old;
       }
+      if (info == null && old != null && _failed != before) return old;
       if (info != null) {
+        final found = info;
+        unawaited(_keep('series|$k', found));
         // Remember each book's place in its series so Library can list them in reading order.
         for (var i = 0; i < info.books.length; i++) {
           Store.p.setInt('spos_${posKey(info.books[i].book.title)}', i);
@@ -1602,6 +1639,22 @@ class Series {
       }
       return info;
     }();
+  }
+
+  /// Saves a series, first with the covers the site didn't have from Apple.
+  static Future<void> _keep(String key, SeriesInfo info) async {
+    await Kept.write(key, info.toJson());
+    final books = info.books.toList();
+    var got = false;
+    for (var i = 0; i < books.length && i < 20; i++) {
+      final b = books[i];
+      if (b.book.cover.isNotEmpty) continue;
+      final c = await editionCover(b.book.title, b.book.author);
+      if (c.isEmpty) continue;
+      books[i] = SeriesBook(b.book.copyWith(cover: c), b.year, b.current, number: b.number);
+      got = true;
+    }
+    if (got) await Kept.write(key, SeriesInfo(info.name, books).toJson());
   }
 
   /// The same book under its other regional title ("Sorcerer's Stone" / "Philosopher's Stone"), if it has one.
@@ -1676,7 +1729,7 @@ class Series {
       if (key.isEmpty) return null;
       final cov = (d['cover_i'] ?? 0) as int;
       final al = d['author_name'];
-      return Ebook(OL._id(key), t, al is List && al.isNotEmpty ? al.first.toString() : author, cov > 0 ? OL.coverUrl(cov) : '', 'ol:$key');
+      return Ebook(OL._id(key), t, al is List && al.isNotEmpty ? al.first.toString() : author, cov > 0 ? OL.coverUrl(cov, t, al is List && al.isNotEmpty ? al.first.toString() : author) : '', 'ol:$key');
     }
 
     final byTitle = <String, Map<String, dynamic>>{};

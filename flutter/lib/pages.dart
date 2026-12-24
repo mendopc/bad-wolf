@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:share_plus/share_plus.dart';
 
 import 'catalog.dart';
+import 'covers.dart';
 import 'comfort.dart';
 import 'data.dart';
 import 'find.dart';
@@ -99,7 +100,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.7.2';
+const appVersion = '0.7.3';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -1179,8 +1180,8 @@ class _EbookDetailState extends State<EbookDetail> {
             }),
             if (next != null)
               Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: Text('Next: ${next.book.title}', style: const TextStyle(color: C.muted))),
-            coverRow(context, [for (final b in info.books) Item.e(b.book)], note: (i) {
-              final sb = info.books.firstWhere((b) => identical(b.book, i.ebook));
+            coverRow(context, [for (final b in info.books) Item.e(b.book.copyWith(cover: ownCover(b.book.title, b.book.author, b.book.cover)))], note: (i) {
+              final sb = info.books.firstWhere((b) => b.book.id == i.ebook!.id && b.book.title == i.title);
               return sb.current ? 'This book' : identical(sb, next) ? 'Next' : (sb.year < 9999 ? '${sb.year}' : '');
             }),
           ]);

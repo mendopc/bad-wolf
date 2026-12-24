@@ -908,7 +908,8 @@ class Finder {
           (by[(w.kind, w.dl)] ??= []).add(e.key);
         }
       }
-      if (++_beat.isOdd) {
+      _beat++;
+      if (_beat.isOdd) {
         for (final g in by.entries) {
           await _progress(g.key.$1, g.key.$2, g.value);
         }

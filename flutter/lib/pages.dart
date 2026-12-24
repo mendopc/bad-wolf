@@ -102,7 +102,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.7.4';
+const appVersion = '0.8.0';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -514,7 +514,7 @@ class _StatsScreenState extends State<StatsScreen> {
           Text(label, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
           Text(big, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 22, fontWeight: FontWeight.bold)),
-          Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
+          FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(small, maxLines: 1, style: const TextStyle(color: C.muted, fontSize: 12))),
         ]),
       );
 
@@ -549,6 +549,7 @@ class _StatsScreenState extends State<StatsScreen> {
       const SizedBox(height: 12),
       GridView(
         shrinkWrap: true,
+        padding: EdgeInsets.zero,
         physics: const NeverScrollableScrollPhysics(),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, mainAxisExtent: 122),
         children: tiles,

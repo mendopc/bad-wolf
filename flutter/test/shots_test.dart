@@ -35,6 +35,13 @@ Future<void> fonts() async {
     r.addFont(f('Roboto-$n.ttf'));
   }
   await r.load();
+  // The books' own lettering, and the bars' titles: any serif the machine has stands in for Georgia.
+  final serif = ['LiberationSerif-Bold.ttf', 'LiberationSerif-Regular.ttf'].map((n) => File('/usr/share/fonts/truetype/liberation/$n')).where((x) => x.existsSync()).toList();
+  final g = FontLoader('Georgia');
+  for (final x in serif.isEmpty ? [File('$dir/Roboto-Bold.ttf')] : serif) {
+    g.addFont(x.readAsBytes().then((b) => ByteData.sublistView(b)));
+  }
+  await g.load();
   await (FontLoader('MaterialIcons')..addFont(f('MaterialIcons-Regular.otf'))).load();
 }
 
@@ -165,6 +172,17 @@ void main() {
     Store.p.setInt('shelf_by', 0);
     final onShelf = Log.all().where((b) => b.series == 'The Harbor Cycle').toList();
     await shot('openbook', OpenBookPage(onShelf, 6));
+    await shot('opening', OpenBookPage(onShelf, 6), then: () async {
+      await t.tap(find.byTooltip('The next book'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 330));
+      final img = await (_key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 1.5);
+      final b = base64Encode((await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List());
+      for (var i = 0; i < b.length; i += 3000) {
+        // ignore: avoid_print
+        print('SHOT halfway ${i ~/ 3000} ${b.substring(i, i + 3000 > b.length ? b.length : i + 3000)}');
+      }
+    });
     await shot('openbook2', OpenBookPage(onShelf, 6), then: () async => t.tap(find.text('Turn the page')));
     await shot('editread', EditReadPage(book: onShelf[6]));
     await shot('room', const StorageSettings());

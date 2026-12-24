@@ -1,7 +1,7 @@
 name: bad_wolf
 description: Bad Wolf - audiobooks and ebooks.
 publish_to: 'none'
-version: 0.7.4+16
+version: 0.8.0+17
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

@@ -139,6 +139,16 @@ class CoverFiles {
     return c.future;
   }
 
+  /// Throws every saved cover away; they load again when they're seen.
+  static Future<void> clear() async {
+    _known.clear();
+    _missed.clear();
+    try {
+      final d = Directory(_dir);
+      if (await d.exists()) await d.delete(recursive: true);
+    } catch (_) {}
+  }
+
   /// Keeps the newest thousand or so.
   static Future<void> trim() async {
     try {

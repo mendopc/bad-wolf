@@ -12,6 +12,7 @@ import 'packs.dart';
 import 'pages.dart';
 import 'player.dart';
 import 'reader.dart';
+import 'readlog.dart';
 import 'screens.dart';
 import 'sync.dart';
 import 'ui.dart';
@@ -123,6 +124,13 @@ class SeriesLists {
         return <SeriesBook>[];
       }
     }();
+  }
+
+  /// Keeps the list of a series that no book in the library is in. False when it's another series, or known already.
+  static Future<bool> learn(String series, SeriesInfo info) async {
+    if (of(series).isNotEmpty || !_sameSeries(info.name, series)) return false;
+    save(series, await _dress(info));
+    return true;
   }
 
   static void save(String series, List<SeriesBook> books) {
@@ -259,11 +267,13 @@ List<SeriesBook> numberBooks(List<SeriesBook> l, Map<String, int> hints) {
 class Slot {
   final Work? work;
   final SeriesBook? listed;
-  const Slot(this.work, this.listed);
+  final String series;
+  Slot(this.work, this.listed, [this.series = '']);
 
   double? get number => work?.exact ?? work?.number?.toDouble() ?? listed?.number;
   String get title => work?.title ?? listed!.book.title;
-  bool get finished => work?.finished ?? false;
+  /// Finished here, or on your shelf of books read (somewhere else, or deleted since).
+  late final bool finished = (work?.finished ?? false) || Log.has(title, work?.author ?? listed!.book.author, series);
 
   /// "#2" or "#3.5", only when a catalog or you gave the number.
   String get label => number == null ? '' : '#${number! == number!.roundToDouble() ? number!.round() : number}';
@@ -295,9 +305,9 @@ class Shelf {
       if (mine.isEmpty && x.number != null) mine = left.where((w) => (w.exact ?? w.number?.toDouble()) == x.number && !keys.contains(bookKey(w.title, name))).toList();
       left.removeWhere(mine.contains);
       if (mine.isEmpty && isBoxSet(x.book.title)) continue;
-      slots.addAll(mine.isEmpty ? [Slot(null, x)] : [for (final w in mine) Slot(w, x)]);
+      slots.addAll(mine.isEmpty ? [Slot(null, x, name)] : [for (final w in mine) Slot(w, x, name)]);
     }
-    slots.addAll([for (final w in left) Slot(w, null)]);
+    slots.addAll([for (final w in left) Slot(w, null, name)]);
     // With stories like #2.5 among them, the ones nobody numbered go last instead of keeping everything unsorted.
     if (slots.every((s) => s.number != null) || works.any((w) => w.exact != null && w.exact != w.exact!.roundToDouble())) {
       final at = {for (var i = 0; i < slots.length; i++) slots[i]: i};
@@ -1119,7 +1129,7 @@ class _SeriesRowState extends State<_SeriesRow> {
   }
 }
 
-String slotNote(Slot s) => (s.listed?.year ?? 0) > DateTime.now().year && s.listed!.year < 9999 ? 'Out in ${s.listed!.year}' : 'Get it';
+String slotNote(Slot s) => s.finished ? 'Read' : (s.listed?.year ?? 0) > DateTime.now().year && s.listed!.year < 9999 ? 'Out in ${s.listed!.year}' : 'Get it';
 
 /// A book as a line in a list.
 class WorkRow extends StatelessWidget {
@@ -1263,7 +1273,7 @@ Future<bool> deleteWorks(BuildContext context, List<Work> l, String question) as
     if (ebooks.isNotEmpty) '${ebooks.length} ${ebooks.length == 1 ? 'ebook' : 'ebooks'}',
     if (audio.isNotEmpty) '${audio.length} ${audio.length == 1 ? 'audiobook' : 'audiobooks'}',
   ];
-  if (!await confirm(context, question, "This removes ${parts.join(' and ')}, their files on this phone, and your place in each. You can't undo this.")) return false;
+  if (!await confirm(context, question, "This removes ${parts.join(' and ')}, their files on this phone, and your place in each. Finished books stay on your Books read shelf, with their stats. You can't undo this.")) return false;
   for (final e in ebooks) {
     Store.removeEbook(e);
     Store.p.remove('ownser_${e.id}');
@@ -1419,7 +1429,7 @@ class ShelfPage extends StatelessWidget {
                             Text(x.label.isEmpty ? x.title : '${x.label}  ${x.title}',
                                 maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 15.5, height: 1.25, fontWeight: FontWeight.w600)),
                             const SizedBox(height: 3),
-                            Text(slotNote(x) == 'Get it' ? 'Not in your library  ·  tap to find it' : slotNote(x), style: const TextStyle(color: C.muted, fontSize: 13)),
+                            Text(x.finished ? 'Read  ·  not in your library' : slotNote(x) == 'Get it' ? 'Not in your library  ·  tap to find it' : slotNote(x), style: const TextStyle(color: C.muted, fontSize: 13)),
                           ]),
                         ),
                       ]),

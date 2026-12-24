@@ -11,6 +11,7 @@ import 'mp4chapters.dart';
 
 import 'covers.dart';
 import 'packs.dart' show editionCover;
+import 'readlog.dart';
 
 // ---------- models ----------
 
@@ -121,8 +122,11 @@ class Store {
   static void removeEbook(Ebook e) {
     _saveEbooks(ebooks().where((x) => x.id != e.id).toList());
     p.remove('eprog_${e.id}');
+    Log.keep('e${e.id}');
     final m = RegExp(r'^(?:local|pdf|cbz):(imports/book\d+)').firstMatch(e.url);
     if (m != null) {
+      // Books split from one file share its folder: it goes with the last of them.
+      if (ebooks().any((x) => RegExp('^(?:local|pdf|cbz):${m.group(1)}(?!\\d)').hasMatch(x.url))) return;
       final d = Directory(path(m.group(1)!));
       if (d.existsSync()) d.deleteSync(recursive: true);
     }
@@ -371,6 +375,7 @@ class Store {
   static void removeBook(String id) {
     p.setString('library', jsonEncode(library().where((x) => x.id != id).map((e) => e.toJson()).toList()));
     p.remove('prog_$id');
+    Log.keep('a$id');
   }
 
   static Progress? audioProgress(String id) {
@@ -453,8 +458,69 @@ class Problems {
   static void clear() => Store.p.remove(_k);
 }
 
+/// What was counted for one book: time, how much of it went by, new pages, and the time on each day.
+class BookStat {
+  int secs, pages;
+  double seen; // 0 to 1
+  final Map<String, int> days;
+  BookStat({this.secs = 0, this.pages = 0, this.seen = 0, Map<String, int>? days}) : days = days ?? {};
+}
+
 class Stats {
   static SharedPreferences get p => Store.p;
+
+  /// The counters of one library entry: e<ebook id> or a<audiobook id>.
+  static BookStat of(String key) {
+    try {
+      final s = p.getString('st_b_$key');
+      if (s == null) return BookStat();
+      final j = jsonDecode(s) as Map;
+      return BookStat(
+          secs: (j['s'] as num).toInt(), pages: (j['p'] as num).toInt(), seen: (j['q'] as num).toDouble(), days: {for (final e in (j['d'] as Map).entries) '${e.key}': (e.value as num).toInt()});
+    } catch (_) {
+      return BookStat();
+    }
+  }
+
+  static void _count(String? key, {int secs = 0, int pages = 0, double seen = 0}) {
+    if (key == null) return;
+    final b = of(key);
+    b.secs += secs;
+    b.pages += pages;
+    b.seen += seen;
+    if (secs > 0) {
+      final d = _day(DateTime.now());
+      b.days[d] = (b.days[d] ?? 0) + secs;
+    }
+    p.setString('st_b_$key', jsonEncode({'s': b.secs, 'p': b.pages, 'q': b.seen, 'd': b.days}));
+  }
+
+  /// Pages an hour, over every ebook: the printed book's pages where they're known, else screens. 0 = too early to say.
+  static int get speed {
+    var secs = 0, pages = 0.0;
+    for (final k in p.getKeys().where((k) => k.startsWith('st_b_e'))) {
+      final b = of(k.substring(5)), print = Store.printPages(int.tryParse(k.substring(6)) ?? 0);
+      if (b.seen < 0.01) continue;
+      secs += b.secs;
+      pages += print > 0 ? b.seen * print : b.pages;
+    }
+    return secs < 900 ? 0 : (pages * 3600 / secs).round();
+  }
+
+  /// How long the rest of an ebook takes at the speed you've read it so far, in milliseconds. Null until you've read
+  /// five minutes and a few pages of it.
+  static int? timeLeft(int id) {
+    final b = of('e$id'), at = Store.progress(id);
+    if (b.secs < 300 || b.seen < 0.02 || at >= 0.99) return null;
+    return (b.secs / b.seen * (1 - at) * 1000).round();
+  }
+
+  /// Books to finish in a year; 0 = no goal.
+  static int get goal => p.getInt('read_goal') ?? 0;
+  static set goal(int n) => n <= 0 ? p.remove('read_goal') : p.setInt('read_goal', n);
+
+  /// Every book ever marked as finished, still in the library or not, and when.
+  static Map<String, int> doneTimes() => _done();
 
   static void init() {
     // Books already finished before stats existed still count.
@@ -465,6 +531,7 @@ class Stats {
       }
       p.setString('st_done', jsonEncode(done));
     }
+    Log.begin();
   }
 
   static String _day(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -482,7 +549,7 @@ class Stats {
     final k = _day(DateTime.now());
     d[k] = (d[k] ?? 0) + seconds;
     final keys = d.keys.toList()..sort();
-    for (final old in keys.take((keys.length - 420).clamp(0, 1 << 20).toInt())) {
+    for (final old in keys.take((keys.length - 800).clamp(0, 1 << 20).toInt())) {
       d.remove(old);
     }
     p.setString('st_days', jsonEncode(d));
@@ -493,18 +560,20 @@ class Stats {
   static int get pages => p.getInt('st_pages') ?? 0;
 
   /// Time spent on a page, capped so a book left open does not count.
-  static void addReading(Duration d) {
+  static void addReading(Duration d, [int? id]) {
     final ms = d.inMilliseconds.clamp(0, 180000).toInt();
     if (ms < 1000) return;
     p.setInt('st_read_ms', readMs + ms);
     _addDay(ms ~/ 1000);
+    _count(id == null ? null : 'e$id', secs: ms ~/ 1000);
   }
 
-  static void addListening(Duration d) {
+  static void addListening(Duration d, [String? id]) {
     final ms = d.inMilliseconds;
     if (ms <= 0) return;
     p.setInt('st_listen_ms', listenMs + ms);
     _addDay(ms ~/ 1000);
+    _count(id == null ? null : 'a$id', secs: ms ~/ 1000);
   }
 
   /// Counts pages only the first time you reach them.
@@ -516,6 +585,7 @@ class Stats {
     final gained = best < 0 ? 1 : ((f - best) * (total - 1)).round().clamp(1, 50).toInt();
     p.setDouble('st_far_$id', f);
     p.setInt('st_pages', pages + gained);
+    _count('e$id', pages: gained, seen: best < 0 ? 0 : gained / (total - 1));
   }
 
   static Map<String, int> _done() {
@@ -530,10 +600,12 @@ class Stats {
   static void Function(String id)? onAudioFinished;
 
   static void finish(String key) {
-    final d = _done();
-    if (d.containsKey(key)) return;
+    final d = _done(), again = p.getBool('again_$key') ?? false;
+    if (d.containsKey(key) && !again) return;
+    if (again) p.remove('again_$key');
     d[key] = DateTime.now().millisecondsSinceEpoch;
     p.setString('st_done', jsonEncode(d));
+    Log.finished(key);
     if (key.startsWith('a')) onAudioFinished?.call(key.substring(1));
   }
 
@@ -541,6 +613,11 @@ class Stats {
     final d = _done();
     if (d.remove(key) == null) return;
     p.setString('st_done', jsonEncode(d));
+  }
+
+  /// Starting a finished book over: finishing it again counts as reading it again.
+  static void startOver(String key) {
+    if (isFinished(key)) p.setBool('again_$key', true);
   }
 
   static bool isFinished(String key) => _done().containsKey(key);
@@ -551,19 +628,11 @@ class Stats {
     return d.map((e) => e.key).toList();
   }
 
-  /// Finished books that still exist (a removed book no longer counts).
-  static Map<String, int> _doneNow() {
-    final alive = <String>{for (final e in Store.ebooks()) 'e${e.id}', for (final b in Store.library()) 'a${b.id}'};
-    return {for (final e in _done().entries) if (alive.contains(e.key)) e.key: e.value};
-  }
-
-  static int get finished => _doneNow().length;
-  static int get finishedEbooks => _doneNow().keys.where((k) => k.startsWith('e')).length;
-  static int get finishedAudio => _doneNow().keys.where((k) => k.startsWith('a')).length;
-  static int get finishedThisYear {
-    final start = DateTime(DateTime.now().year).millisecondsSinceEpoch;
-    return _doneNow().values.where((t) => t >= start).length;
-  }
+  /// Books read, deleted ones and ones you added yourself included: each counts once.
+  static int get finished => Log.all().length;
+  static int finishedAs(String format) => Log.all().where((b) => b.format == format).length;
+  static int finishedIn(int year) => Log.all().where((b) => b.readIn(year)).length;
+  static int get finishedThisYear => finishedIn(DateTime.now().year);
 
   static bool _active(Map<String, int> d, DateTime day) => (d[_day(day)] ?? 0) >= 60;
 
@@ -604,21 +673,28 @@ class Stats {
     ];
   }
 
+  /// The author of most of the books you've read or started.
   static String favoriteAuthor() {
     final count = <String, int>{};
+    void add(String a) => a.isEmpty || a == 'In your TorBox' ? null : count[a] = (count[a] ?? 0) + 1;
+    final read = {for (final b in Log.all()) ...b.keys};
+    for (final b in Log.all()) {
+      add(b.author);
+    }
     for (final e in Store.ebooks()) {
-      if (e.author.isEmpty || Store.progress(e.id) <= 0) continue;
-      count[e.author] = (count[e.author] ?? 0) + 1;
+      if (Store.progress(e.id) > 0 && !read.contains('e${e.id}')) add(e.author);
     }
     for (final b in Store.library()) {
-      if (b.author.isEmpty || Store.audioProgress(b.id) == null) continue;
-      count[b.author] = (count[b.author] ?? 0) + 1;
+      if (Store.audioProgress(b.id) != null && !read.contains('a${b.id}')) add(b.author);
     }
     if (count.isEmpty) return '';
     return count.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
   }
 
   static void reset() {
+    for (final k in {for (final b in Log.all()) ...b.keys}) {
+      Log.keep(k); // the shelf keeps what it knows
+    }
     for (final k in p.getKeys().toList()) {
       if (k.startsWith('st_')) p.remove(k);
     }

@@ -1,4 +1,8 @@
 import 'package:bad_wolf/ui.dart';
+import 'package:bad_wolf/bookshelf.dart';
+import 'package:bad_wolf/readlog.dart';
+import 'package:bad_wolf/stats.dart';
+import 'package:bad_wolf/storage.dart';
 import 'package:bad_wolf/covers.dart';
 import 'package:bad_wolf/like.dart';
 import 'package:bad_wolf/importer.dart';
@@ -11,6 +15,7 @@ import 'package:bad_wolf/comfort.dart';
 import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/library.dart';
 import 'package:bad_wolf/packs.dart';
+import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/pdftoc.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -468,5 +473,206 @@ void main() {
     appChanged.value++;
     expect(ownCover('Leviathan Wakes', 'James S. A. Corey', 'http://slow'), 'file:x.jpg');
     expect(ownCover("Caliban's War", 'James S. A. Corey', 'http://slow'), 'http://slow');
+  });
+
+  group('books read', () {
+    Future<void> fresh([Map<String, Object> old = const {}]) async {
+      SharedPreferences.setMockInitialValues(old);
+      Store.p = await SharedPreferences.getInstance();
+      Store.docs = Directory.systemTemp.createTempSync('read').path;
+      Stats.init();
+    }
+
+    test('deleting a finished book keeps it, its cover and every stat', () async {
+      await fresh();
+      final dir = Directory(Store.path('imports/book5'))..createSync(recursive: true);
+      File('${dir.path}/cover.png').writeAsBytesSync(List.filled(900, 7));
+      const e = Ebook(5, 'Leviathan Wakes', 'James S. A. Corey', 'file:imports/book5/cover.png', 'local:imports/book5/x.html');
+      Store.addEbook(e);
+      Store.setOwnSeries(5, 'The Expanse', 1);
+      for (var i = 0; i < 20; i++) {
+        Stats.addReading(const Duration(seconds: 90), 5);
+      }
+      Store.setProgress(5, 1);
+      Store.setProgress(5, 1);
+      expect((Stats.finished, Stats.finishedThisYear, Stats.finishedAs('ebook'), Stats.favoriteAuthor()), (1, 1, 1, 'James S. A. Corey'));
+      Store.removeEbook(e);
+      expect(dir.existsSync(), isFalse);
+      expect((Stats.finished, Stats.finishedThisYear, Stats.favoriteAuthor()), (1, 1, 'James S. A. Corey'));
+      final b = Log.all().single;
+      expect((b.title, b.series, b.number, b.time, b.took, b.dates.length), ('Leviathan Wakes', 'The Expanse', 1.0, 1800, 1, 1));
+      expect(File(Store.path(b.cover.substring(5))).existsSync(), isTrue);
+      Stats.reset();
+      expect((Log.all().single.time, Stats.finished), (1800, 1));
+      // It survives being written down and read back.
+      final again = ReadBook.fromJson(jsonDecode(jsonEncode(b.toJson())) as Map);
+      expect((again.title, again.number, again.time, again.keys, again.byDay.length), (b.title, 1.0, 1800, {'e5'}, 1));
+    });
+
+    test('one book, one spine; reading it again adds a date', () async {
+      await fresh();
+      Store.addEbook(const Ebook(1, 'Dune', 'Frank Herbert', '', 'local:a'));
+      Store.addBook(const Book('tbx:torrents:9', 'Dune', 'Frank Herbert'));
+      Stats.finish('e1');
+      Stats.finish('atbx:torrents:9');
+      expect((Log.all().length, Log.all().single.dates.length, Log.all().single.keys.length), (1, 1, 2));
+      final b = Log.all().single;
+      b.dates = [DateTime(2024, 5, 1).millisecondsSinceEpoch];
+      Log.save();
+      Store.setProgress(1, 1); // still open on its last page: nothing new
+      expect(b.dates.length, 1);
+      Stats.startOver('e1');
+      Store.setProgress(1, 0);
+      Store.setProgress(1, 1);
+      expect(Log.all().single.dates.length, 2);
+      expect((Stats.finishedIn(2024), Stats.finishedThisYear), (1, 1));
+      // Another number is another book, and so is another title.
+      expect(Log.same(ReadBook('x', 'Dune', 'Frank Herbert', number: 1), 'Dune', 'Frank Herbert', 2), isFalse);
+      expect(Log.same(ReadBook('x', 'Dune', 'Frank Herbert'), 'Dune Messiah', 'Frank Herbert', null), isFalse);
+      // Marked as unread it goes, unless you wrote something on it.
+      Store.addEbook(const Ebook(2, 'Emma', 'Jane Austen', '', 'local:b'));
+      Stats.finish('e2');
+      Log.unread('e2');
+      expect(Log.all().length, 1);
+      b.note = 'Loved it';
+      Log.unread('e1');
+      Log.unread('atbx:torrents:9');
+      expect(Log.all().single.note, 'Loved it');
+    });
+
+    test('the shelf starts with what was finished before it existed', () async {
+      await fresh({
+        'ebooks': jsonEncode([const Ebook(3, 'Emma', 'Jane Austen', '', 'local:b').toJson()]),
+        'st_done': jsonEncode({'e3': 0, 'e4': 1700000000000}),
+      });
+      expect((Log.all().single.title, Log.all().single.year, Log.lost), ('Emma', 0, 1));
+      Stats.init();
+      expect((Log.all().length, Log.lost), (1, 1));
+    });
+
+    test('a book read on paper counts in its series', () async {
+      await fresh();
+      Log.add(ReadBook('r1', 'The Expanse: Leviathan Wakes', 'James S. A. Corey', series: 'The Expanse', number: 1, pages: 577, own: true, dates: [DateTime(2020, 2, 3).millisecondsSinceEpoch]));
+      expect(Log.has('Leviathan Wakes', 'James S.A. Corey', 'The Expanse'), isTrue);
+      expect(Log.has("Caliban's War", 'James S. A. Corey', 'The Expanse'), isFalse);
+      SeriesLists.save('The Expanse', const [
+        SeriesBook(Ebook(11, 'Leviathan Wakes', 'James S. A. Corey', '', 'ol:1'), 2011, false, number: 1),
+        SeriesBook(Ebook(12, "Caliban's War", 'James S. A. Corey', '', 'ol:2'), 2012, false, number: 2),
+      ]);
+      Store.addEbook(const Ebook(12, "Caliban's War", 'James S. A. Corey', '', 'local:c'));
+      Store.setOwnSeries(12, 'The Expanse', 2);
+      final s = shelvesOf(shelfWorks(0)).$1.single;
+      expect([for (final x in s.slots) x.finished], [true, false]);
+      expect(slotNote(s.slots.first), 'Read');
+      expect(s.next?.title, "Caliban's War");
+      expect((Stats.finishedAs('paper'), Stats.finishedThisYear), (1, 0));
+    });
+
+    test('speed and time left', () async {
+      await fresh();
+      Store.addEbook(const Ebook(1, 'Dune', 'Frank Herbert', '', 'local:a'));
+      expect(Stats.timeLeft(1), isNull);
+      for (var p = 0; p <= 40; p++) {
+        Stats.addReading(const Duration(seconds: 60), 1);
+        Stats.reachedPage(1, p, 401);
+      }
+      Store.setProgress(1, 0.1);
+      expect(Stats.timeLeft(1)! / 60000, closeTo(369, 2));
+      expect(Stats.speed, closeTo(60, 2));
+      Store.setPrintPages(1, 800); // two printed pages to a screen
+      expect(Stats.speed, closeTo(117, 3));
+      Store.setProgress(1, 1);
+      expect(Stats.timeLeft(1), isNull);
+    });
+
+    test('the year in review', () async {
+      await fresh();
+      int on(int y, int m, int d) => DateTime(y, m, d, 12).millisecondsSinceEpoch;
+      Log.add(ReadBook('a', 'Long One', 'Ann Ode', pages: 900, dates: [on(2025, 3, 9)], secs: 7200, days: {'2025-03-01': 3600, '2025-03-09': 3600}));
+      Log.add(ReadBook('b', 'Quick One', 'Ann Ode', pages: 200, dates: [on(2025, 4, 2)], secs: 4000, days: {'2025-04-01': 2000, '2025-04-02': 2000}));
+      Log.add(ReadBook('c', 'Old One', 'Bo Peep', pages: 1200, dates: [on(2019, 4, 2)]));
+      Store.p.setString('st_days', jsonEncode({'2025-03-01': 3600, '2025-03-09': 3600, '2025-04-01': 2000, '2024-12-31': 9000}));
+      final f = YearFacts.of(2025);
+      expect((f.books.length, f.pages, f.secs, f.days, f.author, f.byAuthor, f.month), (2, 1100, 9200, 3, 'Ann Ode', 2, 'March'));
+      expect((longest(f.books)!.title, fastest(f.books)!.title, fastest(f.books)!.took), ('Long One', 'Quick One', 2));
+      expect(YearFacts.years(), [DateTime.now().year, if (DateTime.now().year != 2025) 2025, 2024, 2019]);
+      expect((grouped(1234567), grouped(999), grouped(1000)), ('1,234,567', '999', '1,000'));
+    });
+
+    test('spines: thicker for longer books, in the colour of the cover', () {
+      expect(spineWidth(200) < spineWidth(500) && spineWidth(500) < spineWidth(800), isTrue);
+      expect((spineWidth(20), spineWidth(5000)), (30.0, 70.0));
+      final px = <int>[for (var i = 0; i < 60; i++) ...[250, 250, 250, 255], for (var i = 0; i < 30; i++) ...[30, 60, 200, 255], for (var i = 0; i < 8; i++) ...[220, 30, 30, 255]];
+      final c = mainColor(px)!;
+      expect(c.b > c.r && c.b > c.g, isTrue); // the blue, not the white around it
+      expect(asCloth(c).computeLuminance() < 0.2, isTrue);
+    });
+  });
+
+  group('storage', () {
+    test('what takes up room, and deleting it', () async {
+      SharedPreferences.setMockInitialValues({});
+      Store.p = await SharedPreferences.getInstance();
+      Store.docs = Directory.systemTemp.createTempSync('room').path;
+      Stats.init();
+      File put(String rel, int n) => File(Store.path(rel))
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(n, 1));
+      put('imports/book1/a.html', 5000);
+      put('imports/book12/a.pdf', 9000);
+      put('imports/book3/one.html', 4000);
+      put('imports/book99/new.html', 700); // someone is importing this right now
+      put('audio/x/001.mp3', 20000);
+      put('audio/gone/001.mp3', 3000);
+      put('BadWolf-backup-2026-01-01.json', 100);
+      put('past/abc.json', 60);
+      Store.addEbook(const Ebook(1, 'Dune', 'Frank Herbert', '', 'local:imports/book1/a.html'));
+      Store.addEbook(const Ebook(12, 'Manual', '', '', 'pdf:imports/book12/a.pdf'));
+      Store.addEbook(const Ebook(31, 'Part One', 'Q', '', 'local:imports/book3/one.html'));
+      Store.addEbook(const Ebook(32, 'Part Two', 'Q', '', 'local:imports/book3/one.html#2'));
+      Store.addBook(const Book('x', 'Heard', 'Q'));
+      Offline.save('x', ['audio/x/001.mp3', 'audio/x/001.mp3']);
+      Offline.save('gone', ['audio/gone/001.mp3']);
+      final l = await StorageScan.run();
+      int of(Kind k) => l.where((x) => x.kind == k).fold(0, (n, x) => n + x.bytes);
+      expect((of(Kind.audio), of(Kind.comics), of(Kind.ebooks), of(Kind.left), of(Kind.cache)), (20000, 9000, 9000, 3100, 60));
+      expect(l.first.title, 'Heard');
+      expect(l.any((x) => x.title == 'Part Two and 1 more'), isTrue);
+      for (final x in l) {
+        await x.delete();
+      }
+      expect(Store.ebooks(), isEmpty);
+      expect(Store.library().single.title, 'Heard'); // it still streams
+      expect((await StorageScan.run()), isEmpty);
+      expect(File(Store.path('imports/book99/new.html')).existsSync(), isTrue);
+    });
+
+    test('a split book keeps its file until the last part is gone', () async {
+      SharedPreferences.setMockInitialValues({});
+      Store.p = await SharedPreferences.getInstance();
+      Store.docs = Directory.systemTemp.createTempSync('parts').path;
+      final f = File(Store.path('imports/book3/one.html'))
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync([1]);
+      const a = Ebook(31, 'Part One', 'Q', '', 'local:imports/book3/one.html'), b = Ebook(32, 'Part Two', 'Q', '', 'local:imports/book3/two.html');
+      Store.addEbook(a);
+      Store.addEbook(b);
+      Store.removeEbook(a);
+      expect(f.existsSync(), isTrue);
+      Store.removeEbook(b);
+      expect(f.existsSync(), isFalse);
+    });
+
+    test('free space', () {
+      Store.docs = Directory.systemTemp.path;
+      final s = PhoneSpace.read()!;
+      final df = '${Process.runSync('df', ['-k', '--output=size,avail', Store.docs]).stdout}'.split('\n')[1].trim().split(RegExp(r'\s+'));
+      expect(s.total / 1024, closeTo(int.parse(df[0]), int.parse(df[0]) * 0.01));
+      expect(s.free / 1024, closeTo(int.parse(df[1]), int.parse(df[0]) * 0.02));
+      const phone = PhoneSpace(2000000000, 128000000000);
+      expect(PhoneSpace.tooBig(1000000000, now: phone), isNull);
+      expect(PhoneSpace.tooBig(1900000000, now: phone), contains('Not enough room'));
+      expect((share(3, 1000), share(7, 100), share(0, 10)), ('<1%', '7%', '0%'));
+    });
   });
 }

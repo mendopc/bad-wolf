@@ -13,6 +13,7 @@ import 'menu.dart';
 import 'pages.dart';
 import 'player.dart';
 import 'screens.dart';
+import 'storage.dart';
 import 'ui.dart';
 import 'whole.dart';
 
@@ -113,13 +114,22 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     shellTab.addListener(_moved);
+    Audio.finishedBook.addListener(_finished);
     _count();
   }
 
   @override
   void dispose() {
     shellTab.removeListener(_moved);
+    Audio.finishedBook.removeListener(_finished);
     super.dispose();
+  }
+
+  void _finished() {
+    final id = Audio.finishedBook.value;
+    if (id == null || !mounted) return;
+    Audio.finishedBook.value = null;
+    offerCleanAudio(context, id);
   }
 
   void _moved() {

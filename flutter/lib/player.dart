@@ -11,6 +11,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'data.dart';
 import 'mp4chapters.dart';
 import 'sync.dart';
+import 'storage.dart';
 import 'ui.dart';
 
 // One audiobook plays at a time; progress is saved every few seconds.
@@ -31,7 +32,7 @@ class Audio {
     await session.configure(const AudioSessionConfiguration.speech());
     // The 5-second saver only ticks while something is playing, so a reader with no audio wakes nothing.
     Stats.onAudioFinished = (id) {
-      if (Store.autoClean) Offline.remove(id);
+      Store.autoClean ? Offline.remove(id) : _justDone = id;
     };
     player.playerStateStream.listen((s) {
       // Pick up a little before where you stopped, the longer you were away.
@@ -43,12 +44,17 @@ class Audio {
           player.seek(to < Duration.zero ? Duration.zero : to);
         }
       }
+      // Once the last minute is over too, the app can ask about its saved audio.
+      if (_justDone != null && (!s.playing || s.processingState == ProcessingState.completed)) {
+        finishedBook.value = _justDone;
+        _justDone = null;
+      }
       if (!s.playing && _wasPlaying) _pausedAt = DateTime.now();
       _wasPlaying = s.playing;
       if (s.playing) {
         _saver ??= Timer.periodic(const Duration(seconds: 5), (_) {
           save();
-          if (player.playing) Stats.addListening(const Duration(seconds: 5));
+          if (player.playing) Stats.addListening(const Duration(seconds: 5), current.value?.id);
         });
       } else {
         save();
@@ -71,6 +77,10 @@ class Audio {
     }
     return "Couldn't play this audio: ${t.replaceFirst('Exception: ', '').split('\n').first}";
   }
+
+  /// An audiobook that was just finished, once it has stopped playing.
+  static final finishedBook = ValueNotifier<String?>(null);
+  static String? _justDone;
 
   static void save() {
     final b = current.value;
@@ -296,6 +306,11 @@ class Offline {
         if (_stop.contains(b.id)) break;
         if (saved[i].isNotEmpty && File(Store.path(saved[i])).existsSync()) continue;
         final r = await Net.client.send(http.Request('GET', Uri.parse(chs[i].url))..headers.addAll(Net.ua));
+        final full = PhoneSpace.tooBig(r.contentLength ?? 0);
+        if (full != null && r.statusCode < 400) {
+          unawaited(r.stream.listen((_) {}).cancel());
+          throw Exception(full);
+        }
         if (r.statusCode >= 400) {
           await r.stream.drain<void>();
           throw Exception(r.statusCode == 403 || r.statusCode == 401

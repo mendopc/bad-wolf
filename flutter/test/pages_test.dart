@@ -13,6 +13,10 @@ import 'package:bad_wolf/pages.dart';
 import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/screens.dart';
 import 'package:bad_wolf/sources.dart';
+import 'package:bad_wolf/bookshelf.dart';
+import 'package:bad_wolf/readlog.dart';
+import 'package:bad_wolf/stats.dart';
+import 'package:bad_wolf/storage.dart';
 import 'package:bad_wolf/ui.dart';
 import 'package:bad_wolf/whole.dart';
 import 'package:bad_wolf/reader.dart';
@@ -706,6 +710,133 @@ void main() {
     await t.pump(const Duration(milliseconds: 500));
     expect(find.text('Fix name and cover', skipOffstage: false), findsOneWidget);
     expect(find.text('Set series', skipOffstage: false), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('books read: shelves, an open book, editing and adding', (t) async {
+    await prefs();
+    int ago(int d) => DateTime.now().subtract(Duration(days: d)).millisecondsSinceEpoch;
+    for (var i = 1; i <= 12; i++) {
+      Log.add(ReadBook('s$i', i == 3 ? 'The Extraordinarily Long and Winding Subtitle of a Book Nobody Remembers' : 'Volume $i', 'A. Writer',
+          series: 'The Long Series', number: i.toDouble(), pages: i * 90, format: const ['ebook', 'audio', 'paper'][i % 3], own: true, dates: [ago(i * 20)], secs: i * 3000, days: {for (var d = 0; d < i * 3; d++) '2025-0${1 + d ~/ 28}-${(1 + d % 28).toString().padLeft(2, '0')}': 600 + d * 60}));
+    }
+    Log.add(ReadBook('one', 'Dune', 'Frank Herbert', own: true, dates: [0]));
+    SeriesLists.save('The Long Series', [for (var i = 1; i <= 14; i++) SeriesBook(Ebook(600 + i, 'Volume $i', 'A. Writer', '', 'ol:/works/$i'), 2000 + i, false, number: i.toDouble())]);
+    await phone(t, const BooksReadPage());
+    expect(find.text('The Long Series'), findsOneWidget);
+    expect(find.text('12 of 14 read'), findsOneWidget);
+    await scrollAll(t);
+    for (final s in ['Year', 'Author', 'Series']) {
+      await t.drag(find.byType(ListView).first, const Offset(0, 5000));
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(find.text(s));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(t.takeException(), isNull);
+    }
+    await t.tap(find.byTooltip('Show covers'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(t.takeException(), isNull);
+    await t.tap(find.byTooltip('Show the shelves'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.bySemanticsLabel(RegExp('^Volume 2 by')).first);
+    await t.pump();
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 100)); // every step of the opening
+    }
+    expect(find.text('Your stats'), findsOneWidget);
+    await t.tap(find.text('Turn the page'));
+    for (var i = 0; i < 12; i++) {
+      await t.pump(const Duration(milliseconds: 80));
+    }
+    expect(find.text('Day by day'), findsOneWidget);
+    expect(find.text('Your notes'), findsOneWidget);
+    await t.tap(find.byTooltip('The next book'));
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Your stats'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Rate 4 of 5'));
+    await t.pump();
+    expect(Log.all().where((b) => b.rating == 4).length, 1);
+    await t.tap(find.byTooltip('Put it back'));
+    for (var i = 0; i < 14; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Your stats'), findsNothing);
+    // Typed in by hand: a title is needed, and everything typed is kept.
+    await phone(t, Builder(builder: (c) => Scaffold(body: TextButton(onPressed: () => Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => EditReadPage(draft: ReadBook('new', '', '', own: true)))), child: const Text('go')))));
+    await t.tap(find.text('go'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Save'));
+    await t.pump();
+    expect(find.text('Give the book a title first'), findsOneWidget);
+    await t.enterText(find.widgetWithText(TextField, 'Title'), 'Hatchet');
+    await t.enterText(find.widgetWithText(TextField, 'Series'), 'Brian\u2019s Saga');
+    await t.enterText(find.widgetWithText(TextField, 'Number'), '1');
+    await t.enterText(find.widgetWithText(TextField, 'Pages'), '195');
+    await t.enterText(find.widgetWithText(TextField, 'Hours'), '3,5');
+    await t.tap(find.text('Save').first);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    final b = Log.all().firstWhere((x) => x.title == 'Hatchet');
+    expect((b.series, b.number, b.pages, b.time, b.typed, Stats.readMs), ('Brian\u2019s Saga', 1.0, 195, 12600, true, 0));
+    await phone(t, EditReadPage(book: b));
+    await scrollAll(t);
+    await phone(t, const AddReadPage());
+    await phone(t, const YearPage());
+    await scrollAll(t);
+    await phone(t, const StatsScreen());
+    await scrollAll(t);
+    await phone(t, const BooksReadPage(), size: const Size(1024, 768));
+    await phone(t, const Lite(on: true, child: BooksReadPage()));
+    await done(t);
+  });
+
+  testWidgets('storage: tap a colour, tick things, see what goes', (t) async {
+    await prefs();
+    await t.runAsync(() async {
+      Store.docs = Directory.systemTemp.createTempSync('stor').path;
+      for (var i = 1; i <= 6; i++) {
+        File(Store.path('imports/book$i/a.html'))
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(List.filled(200000 * i, 1));
+        Store.addEbook(Ebook(i, 'An Ebook With Quite a Long Title, Volume $i', 'Some Author', '', '${i.isEven ? 'pdf' : 'local'}:imports/book$i/a.html'));
+        Store.setOwnSeries(i, i < 4 ? 'A Series' : '', i);
+      }
+      File(Store.path('past/x.json'))
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(90000, 1));
+    });
+    await phone(t, const StorageSettings());
+    for (var i = 0; i < 6; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('used by Bad Wolf'), findsOneWidget);
+    await t.tap(find.text('Comics and PDFs'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('used by Bad Wolf'), findsNothing);
+    await t.tap(find.text('Clear cache', skipOffstage: false), warnIfMissed: false);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.ensureVisible(find.text('Clear cache'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Clear cache'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Free 90 KB'), findsOneWidget);
+    await scrollAll(t);
+    await t.tap(find.textContaining('Free 90 KB'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Yes'));
+    await t.pump();
+    for (var i = 0; i < 8; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(Directory(Store.path('past')).existsSync(), isFalse);
+    expect(Store.ebooks().length, 6);
+    expect(t.takeException(), isNull);
     await done(t);
   });
 }

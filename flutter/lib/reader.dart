@@ -193,6 +193,8 @@ class _ReaderChromeState extends State<ReaderChrome> {
             padding: EdgeInsets.fromLTRB(14, 14, 14, MediaQuery.of(context).padding.bottom + 10),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text(widget.pageLabel, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600)),
+              if (Stats.timeLeft(widget.book.id) case final ms?)
+                Padding(padding: const EdgeInsets.only(top: 2), child: Text('About ${fmtDuration(ms)} left at your speed', style: const TextStyle(color: C.muted, fontSize: 12.5))),
               Slider(
                 value: (dragging ?? widget.position).clamp(0.0, 1.0).toDouble(),
                 onChanged: (v) => setState(() => dragging = v),
@@ -377,7 +379,7 @@ class _EpubReaderState extends State<EpubReader> {
         });
       }
       final now = DateTime.now();
-      Stats.addReading(now.difference(lastTurn));
+      Stats.addReading(now.difference(lastTurn), e.id);
       lastTurn = now;
       Stats.reachedPage(e.id, page, total);
       if (pageMode == 2 && !fitAsked) {
@@ -470,7 +472,7 @@ class _EpubReaderState extends State<EpubReader> {
     _paintT?.cancel();
     stayAwake(false);
     applyBrightness(-1);
-    Stats.addReading(DateTime.now().difference(lastTurn));
+    Stats.addReading(DateTime.now().difference(lastTurn), e.id);
     _revealT?.cancel();
     _capT?.cancel();
     super.dispose();
@@ -582,7 +584,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
     setState(() => page = p);
     Store.setProgress(book.id, frac);
     final now = DateTime.now();
-    Stats.addReading(now.difference(lastTurn));
+    Stats.addReading(now.difference(lastTurn), book.id);
     lastTurn = now;
     Stats.reachedPage(book.id, page, total);
   }
@@ -602,7 +604,7 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
     Comfort.changed.removeListener(_comfort);
     stayAwake(false);
     applyBrightness(-1);
-    Stats.addReading(DateTime.now().difference(lastTurn));
+    Stats.addReading(DateTime.now().difference(lastTurn), book.id);
   }
 
   void onTap(TapUpDetails d, Size size) {

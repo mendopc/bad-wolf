@@ -10,6 +10,7 @@ import 'packs.dart';
 import 'pages.dart';
 import 'player.dart';
 import 'reader.dart';
+import 'readlog.dart';
 import 'ui.dart';
 
 // Something shown on a shelf: an ebook or an audiobook.
@@ -249,6 +250,7 @@ Future<void> bookMenu(BuildContext context, Item i, {VoidCallback? onSelect}) as
     }));
     if (readable) {
       opts.add(('Start from the beginning', Icons.restart_alt, () {
+        Stats.startOver('e${e.id}');
         Store.setProgress(e.id, 0);
         refreshApp(); // the Reading tile must not keep counting it
         return openReader(context, e);
@@ -264,6 +266,7 @@ Future<void> bookMenu(BuildContext context, Item i, {VoidCallback? onSelect}) as
     if (Stats.isFinished('e${e.id}')) {
       opts.add(('Mark as unread', Icons.remove_done, () {
         Stats.unfinish('e${e.id}');
+        Log.unread('e${e.id}');
         Store.setProgress(e.id, 0);
         refreshApp();
       }));
@@ -302,6 +305,7 @@ Future<void> bookMenu(BuildContext context, Item i, {VoidCallback? onSelect}) as
     opts.add((pr != null ? 'Resume' : 'Play', Icons.play_arrow, () => openItem(context, i)));
     if (pr != null) {
       opts.add(('Start from the beginning', Icons.restart_alt, () {
+        Stats.startOver('a${b.id}');
         Store.clearAudioProgress(b.id);
         refreshApp();
       }));
@@ -309,6 +313,7 @@ Future<void> bookMenu(BuildContext context, Item i, {VoidCallback? onSelect}) as
     if (Stats.isFinished('a${b.id}')) {
       opts.add(('Mark as unlistened', Icons.remove_done, () {
         Stats.unfinish('a${b.id}');
+        Log.unread('a${b.id}');
         Store.clearAudioProgress(b.id);
         refreshApp();
       }));
@@ -1112,7 +1117,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
 // ---------- pick a different cover ----------
 
 /// Finds cover choices and lets the person pick one; null if none found or nothing picked.
-Future<String?> _pickCover(BuildContext context, String title, String author, {bool audio = false}) async {
+Future<String?> pickCover(BuildContext context, String title, String author, {bool audio = false}) async {
   toast(context, 'Finding covers…');
   final options = await Covers.options(title, author, audio: audio);
   if (!context.mounted) return null;
@@ -1151,7 +1156,7 @@ Future<String?> _pickCover(BuildContext context, String title, String author, {b
 }
 
 Future<void> changeCover(BuildContext context, Ebook e) async {
-  final pick = await _pickCover(context, e.title, e.author);
+  final pick = await pickCover(context, e.title, e.author);
   if (pick == null) return;
   final cur = Store.ebooks().where((x) => x.id == e.id).firstOrNull ?? e;
   Store.updateEbook(cur.copyWith(cover: pick));
@@ -1161,7 +1166,7 @@ Future<void> changeCover(BuildContext context, Ebook e) async {
 }
 
 Future<void> changeAudioCover(BuildContext context, Book b) async {
-  final pick = await _pickCover(context, b.title, b.author, audio: true);
+  final pick = await pickCover(context, b.title, b.author, audio: true);
   if (pick == null) return;
   Store.p.setString('acover_${b.id}', pick);
   refreshApp();

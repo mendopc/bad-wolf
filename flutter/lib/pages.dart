@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:share_plus/share_plus.dart';
 
+import 'bookshelf.dart';
 import 'catalog.dart';
 import 'covers.dart';
 import 'comfort.dart';
@@ -19,6 +20,7 @@ import 'reader.dart';
 import 'screens.dart';
 import 'sources.dart';
 import 'sync.dart';
+import 'stats.dart';
 import 'ui.dart';
 
 // ---------- Add books ----------
@@ -525,17 +527,25 @@ class _StatsScreenState extends State<StatsScreen> {
       _stat('Reading time', fmtDuration(Stats.readMs), 'with ebooks', C.accent),
       _stat('Listening time', fmtDuration(Stats.listenMs), 'with audiobooks', C.purple),
       _stat('Pages read', '${Stats.pages}', 'new pages turned', C.blue),
-      _stat('Books finished', '${Stats.finished}', '${Stats.finishedEbooks} ebooks · ${Stats.finishedAudio} audio', const Color(0xFF2DD4BF)),
+      _stat('Books finished', '${Stats.finished}', [for (final (f, n) in const [('ebook', 'ebooks'), ('audio', 'audio'), ('paper', 'paper')]) if (Stats.finishedAs(f) > 0) '${Stats.finishedAs(f)} $n'].join(' · '), const Color(0xFF2DD4BF)),
       _stat('Current streak', '${Stats.streak} days', 'a minute a day counts', C.amber),
       _stat('Longest streak', '${Stats.longestStreak} days', 'your best run', C.pink),
       _stat('This week', fmtDuration(week * 1000), 'last 7 days', C.accent),
       _stat('Daily average', fmtDuration(month * 1000 ~/ 30), 'over the last 30 days', C.blue),
       _stat('Finished this year', '${Stats.finishedThisYear}', 'books in ${DateTime.now().year}', C.purple),
-      _stat('Favorite author', fav.isEmpty ? '—' : fav, 'most books started', C.pink),
+      _stat('Favorite author', fav.isEmpty ? '—' : fav, 'most books read', C.pink),
     ];
     return _page('Stats', [
       const SizedBox(height: 8),
       statsSummary(),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: PillButton('Books read', icon: Icons.shelves, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BooksReadPage())).then((_) => mounted ? setState(() {}) : null))),
+        const SizedBox(width: 10),
+        Expanded(child: PillButton('Your year', icon: Icons.auto_awesome, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const YearPage())))),
+      ]),
+      const SizedBox(height: 12),
+      GoalCard(onChanged: () => setState(() {})),
       const SizedBox(height: 12),
       GridView(
         shrinkWrap: true,
@@ -543,14 +553,18 @@ class _StatsScreenState extends State<StatsScreen> {
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 10, crossAxisSpacing: 10, mainAxisExtent: 122),
         children: tiles,
       ),
+      const SizedBox(height: 12),
+      const ReadingCalendar(),
+      const SizedBox(height: 12),
+      const RecordsCard(),
       const SizedBox(height: 16),
       const Text(
-          'Time counts only while you turn pages or audio plays, so a book left open doesn\'t add up. Each page counts once. Stats are kept on this phone.',
+          'Time counts only while you turn pages or audio plays, so a book left open doesn\'t add up. Each page counts once. Stats are kept on this phone, and stay when you delete a book.',
           style: TextStyle(color: C.muted, fontSize: 13)),
       const SizedBox(height: 12),
       TextButton(
         onPressed: () async {
-          if (await confirm(context, 'Reset your stats?', "Time, pages and streaks go back to zero. Your books and places in them stay. You can't undo this.")) {
+          if (await confirm(context, 'Reset your stats?', "Time, pages and streaks go back to zero. Your books, your places in them and your Books read shelf stay. You can't undo this.")) {
             Stats.reset();
             setState(() {});
           }
@@ -808,126 +822,6 @@ class _TorBoxSettingsState extends State<TorBoxSettings> {
         refreshApp();
       }),
     ], icon: Icons.cloud_outlined, color: C.blue);
-  }
-}
-
-// ---------- Library & storage ----------
-
-class StorageSettings extends StatefulWidget {
-  const StorageSettings({super.key});
-  @override
-  State<StorageSettings> createState() => _StorageSettingsState();
-}
-
-class _StorageSettingsState extends State<StorageSettings> {
-  late Future<int> used = _used();
-  late Future<List<(String, String, int)>> saved = _savedAudio();
-
-  /// Every audiobook with audio saved on the phone: id, title, bytes. Includes audio left behind by books removed from the Library.
-  Future<List<(String, String, int)>> _savedAudio() async {
-    final titles = {for (final b in Store.library()) b.id: b.title};
-    final out = <(String, String, int)>[];
-    for (final k in Store.p.getKeys().where((k) => k.startsWith('off_')).toList()) {
-      final id = k.substring(4);
-      var n = 0;
-      for (final f in Offline.files(id).where((f) => f.isNotEmpty).toSet()) {
-        final x = File(Store.path(f));
-        if (await x.exists()) n += await x.length();
-      }
-      if (n > 0) out.add((id, titles[id] ?? 'Not in your Library any more', n));
-    }
-    out.sort((a, b) => b.$3.compareTo(a.$3));
-    return out;
-  }
-
-  Future<int> _used() async {
-    final d = Directory(Store.path('imports'));
-    if (!await d.exists()) return 0;
-    var n = 0;
-    await for (final f in d.list(recursive: true, followLinks: false)) {
-      if (f is File) n += await f.length();
-    }
-    return n;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final onDevice = Store.ebooks().where((e) => e.isLocal).length;
-    return _page('Library & storage', [
-      _head('Space used'),
-      FutureBuilder<List<int>>(
-        future: Future.wait([used, saved.then((l) => l.fold<int>(0, (n, x) => n + x.$3))]),
-        builder: (_, s) {
-          final b = s.data?[0] ?? 0, a = s.data?[1] ?? 0;
-          Widget key(Color c, String t) => Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(width: 9, height: 9, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-                const SizedBox(width: 7),
-                Text(t, style: const TextStyle(color: C.muted, fontSize: 13)),
-              ]);
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(s.hasData ? sizeLabel(a + b) : '\u2026', style: const TextStyle(color: C.text, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(
-                height: 12,
-                child: a + b == 0
-                    ? const ColoredBox(color: C.card, child: SizedBox.expand())
-                    : Row(children: [
-                        if (b > 0) Expanded(flex: math.max(1, b * 1000 ~/ (a + b)), child: const ColoredBox(color: C.accent, child: SizedBox.expand())),
-                        if (a > 0 && b > 0) const SizedBox(width: 2),
-                        if (a > 0) Expanded(flex: math.max(1, a * 1000 ~/ (a + b)), child: const ColoredBox(color: C.purple, child: SizedBox.expand())),
-                      ]),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(spacing: 18, runSpacing: 6, children: [key(C.accent, 'Books ${sizeLabel(b)}'), key(C.purple, 'Audiobooks ${sizeLabel(a)}')]),
-          ]);
-        },
-      ),
-      _head('Books on this phone'),
-      FutureBuilder<int>(
-        future: used,
-        builder: (_, s) => Text(
-            '$onDevice ${onDevice == 1 ? 'book uses' : 'books use'} ${s.hasData ? sizeLabel(s.data!) : '…'}. Delete a book by holding it in Library.',
-            style: const TextStyle(color: C.muted)),
-      ),
-      _head('Audiobooks saved on this phone', 'Tap the bin to delete a book\'s saved audio. The book stays in your Library and streams from TorBox.'),
-      FutureBuilder<List<(String, String, int)>>(
-        future: saved,
-        builder: (_, s) {
-          if (!s.hasData) return const Padding(padding: EdgeInsets.all(8), child: Text('Checking…', style: TextStyle(color: C.muted)));
-          final l = s.data!;
-          if (l.isEmpty) return const Text('No audiobooks are saved on this phone.', style: TextStyle(color: C.muted));
-          final total = l.fold<int>(0, (a, x) => a + x.$3);
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${l.length} ${l.length == 1 ? 'audiobook uses' : 'audiobooks use'} ${sizeLabel(total)}.', style: const TextStyle(color: C.muted)),
-            for (final x in l)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(x.$2, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text)),
-                subtitle: Text(sizeLabel(x.$3), style: const TextStyle(color: C.muted)),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline, color: C.muted),
-                  onPressed: () async {
-                    if (!await confirm(context, 'Delete the saved audio?', '${x.$2}\n\nFrees ${sizeLabel(x.$3)}. You can save it again later.')) return;
-                    await Offline.remove(x.$1);
-                    if (mounted) setState(() => saved = _savedAudio());
-                  },
-                ),
-              ),
-          ]);
-        },
-      ),
-      _head('Reading history', 'Forgets where you are in every book. Your books, bookmarks and stats stay.'),
-      PillButton('Clear reading history', onTap: () async {
-        if (await confirm(context, 'Clear reading history?', "Every book goes back to the start and Continue reading empties. You can't undo this.")) {
-          Store.clearHistory();
-          refreshApp();
-          if (mounted) toast(context, 'Reading history cleared');
-        }
-      }),
-    ], icon: Icons.folder_outlined, color: C.blue);
   }
 }
 
@@ -1326,6 +1220,7 @@ class _EbookDetailState extends State<EbookDetail> {
       if (e.url.startsWith('tbx:')) tag('In your TorBox', icon: Icons.cloud_done_outlined, bg: C.accentDim, fg: C.accent),
       if (released.isNotEmpty) tag(released) else if (year != null && notOutUntil == null) tag('$year'),
       if (pages > 0 && !audioBook) tag('About $pages pages'),
+      if (Stats.timeLeft(e.id) case final ms?) tag('${fmtDuration(ms)} left', icon: Icons.timer_outlined),
       if (notOutUntil != null) tag('Not out until ${AppleBooks.niceDate(notOutUntil!)}', icon: Icons.event, bg: const Color(0xFF3B2F14), fg: C.amber),
     ];
     final free = _ebookOptions(_free ?? const [], _mine ?? const []);

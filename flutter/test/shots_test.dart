@@ -11,6 +11,10 @@ import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/pages.dart';
 import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/screens.dart';
+import 'package:bad_wolf/bookshelf.dart';
+import 'package:bad_wolf/readlog.dart';
+import 'package:bad_wolf/stats.dart';
+import 'package:bad_wolf/storage.dart';
 import 'package:bad_wolf/ui.dart';
 import 'package:bad_wolf/whole.dart';
 import 'package:flutter/material.dart' hide Step;
@@ -113,6 +117,67 @@ void main() {
       });
     }
 
+    // The shelf of books read, and a storage page with something in it.
+    int day(int d) => DateTime.now().subtract(Duration(days: d)).millisecondsSinceEpoch;
+    String dk(int d) => DateTime.now().subtract(Duration(days: d)).toIso8601String().substring(0, 10);
+    var k = 0;
+    Future<void> read(String t2, String a, String s, double? num, int pages, int ago, String f, {int days = 0, int rating = 0, bool pics = true, String note = ''}) async =>
+        Log.add(ReadBook('x${k++}', t2, a, series: s, number: num, pages: pages, format: f, cover: pics ? await pic() : '', own: true, rating: rating, note: note, dates: [day(ago)], days: {for (var i = 0; i < days; i++) dk(ago + days - 1 - i): 1500 + (i * 2711) % 5200}, secs: [for (var i = 0; i < days; i++) 1500 + (i * 2711) % 5200].fold(0, (x, y) => x + y)));
+    const long = ['Iron Harbor', "The Tinker's War", 'Gate of Ashes', 'Embers of the Deep', 'A Nemesis in Glass', 'The Quiet Fleet', 'Rising Salt'];
+    for (var i = 0; i < 7; i++) {
+      await read(long[i], 'R. S. Holloway', 'The Harbor Cycle', i + 1, const [582, 611, 547, 603, 544, 640, 560][i], 220 - i * 24, i < 5 ? 'audio' : 'ebook', days: 9 + i, rating: 4 + i % 2, note: i == 6 ? 'The best one so far. The harbor scenes felt real, and I did not see the ending coming at all.' : '');
+    }
+    SeriesLists.save('The Harbor Cycle', [for (var i = 0; i < 9; i++) SeriesBook(Ebook(700 + i, i < 7 ? long[i] : 'Untitled $i', 'R. S. Holloway', '', 'ol:/works/h$i'), 2010 + i, false, number: i + 1)]);
+    for (var i = 0; i < 5; i++) {
+      await read(const ['The Storm Thief', 'Sea of Lanterns', "The Giant's Bargain", 'Maze of Bells', 'The Last Oracle'][i], 'Nell Farrow', 'Lantern Bay', i + 1, const [377, 279, 312, 361, 381][i], 400 - i * 9, 'ebook', days: 5);
+    }
+    SeriesLists.save('Lantern Bay', [for (var i = 0; i < 5; i++) SeriesBook(Ebook(720 + i, const ['The Storm Thief', 'Sea of Lanterns', "The Giant's Bargain", 'Maze of Bells', 'The Last Oracle'][i], 'Nell Farrow', '', 'ol:/works/l$i'), 2005 + i, false, number: i + 1)]);
+    for (final (i, x) in const [('Winter Wheat', 310), ('A Short History of Almost Every Lighthouse', 412), ('Hollow Bones', 198), ('The Cartographer', 0), ('Night Train to Vesper', 890)].indexed) {
+      await read(x.$1, 'Assorted Author', '', null, x.$2, 30 + i * 90, i.isEven ? 'paper' : 'ebook', pics: i != 1);
+    }
+    Stats.goal = 24;
+    Store.p.setString('st_days', jsonEncode({for (var d = 0; d < 300; d++) if (d % 7 != 3) dk(d): (d * 977) % 7600}));
+    await t.runAsync(() async {
+      void put(String rel, int n) => File(Store.path(rel))
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(n, 1));
+      for (var i = 50; i < 56; i++) {
+        final e = Store.ebooks().firstWhere((x) => x.id == i);
+        put('imports/book$i/a.html', 900000 + i * 41000 % 3000000);
+        Store.updateEbook(Ebook(e.id, e.title, e.author, e.cover, '${i == 53 ? 'pdf' : 'local'}:imports/book$i/a.html'));
+      }
+      for (var i = 0; i < 3; i++) {
+        put('audio/y$i/001.mp3', 9000000 + i * 3500000);
+        Offline.save('addon:y:$i', ['audio/y$i/001.mp3']);
+      }
+      put('past/a.json', 740000);
+      put('covers/a', 1900000);
+      put('audio/old/001.mp3', 1400000);
+      Offline.save('gone', ['audio/old/001.mp3']);
+    });
+    Stats.finish('aaddon:y:1');
+    await shot('shelf', const BooksReadPage(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -150)));
+    await shot('shelf2', const BooksReadPage(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -900)));
+    Store.p.setInt('shelf_look', 1);
+    Store.p.setInt('shelf_by', 1);
+    await shot('shelflight', const BooksReadPage(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -230)));
+    Store.p.setInt('shelf_look', 0);
+    Store.p.setInt('shelf_by', 0);
+    final onShelf = Log.all().where((b) => b.series == 'The Harbor Cycle').toList();
+    await shot('openbook', OpenBookPage(onShelf, 6));
+    await shot('openbook2', OpenBookPage(onShelf, 6), then: () async => t.tap(find.text('Turn the page')));
+    await shot('editread', EditReadPage(book: onShelf[6]));
+    await shot('room', const StorageSettings());
+    await shot('room2', const StorageSettings(), then: () async {
+      await t.tap(find.text('Audiobooks'));
+      await t.pump(const Duration(milliseconds: 300));
+      t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(560);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(find.text('Clear cache'));
+    });
+    await shot('stats1', const StatsScreen());
+    await shot('stats2', const StatsScreen(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -900)));
+    await shot('year', const YearPage());
     shellTab.value = 2;
     await shot('library', const Shell());
     await shot('scrolled', const Shell(), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -620)));

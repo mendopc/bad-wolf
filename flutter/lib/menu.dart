@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
+import 'bookshelf.dart';
 import 'comfort.dart';
 import 'data.dart';
 import 'pages.dart';
 import 'reader.dart';
 import 'screens.dart';
+import 'stats.dart';
+import 'storage.dart';
 import 'ui.dart';
 
 /// The one menu: places to go, your collections, every setting, and the services the app is connected to.
@@ -144,6 +147,7 @@ class _SideMenuState extends State<SideMenu> {
               _card([
               _row(Icons.menu_book_outlined, 'Books', () => _tab(2, library: 1), on: tab == 2 && kind == 1),
               _row(Icons.headphones_outlined, 'Audiobooks', () => _tab(2, library: 2), on: tab == 2 && kind == 2),
+              _row(Icons.shelves, 'Books read', () => _open(const BooksReadPage()), sub: Stats.finished == 0 ? 'Your bookshelf' : '${Stats.finished} on your shelf${Stats.goal > 0 ? '  \u00b7  ${Stats.finishedThisYear} of ${Stats.goal} this year' : ''}'),
               _row(Icons.download_outlined, 'Downloads', () => _open(const DownloadsPage())),
               ]),
               _head('YOUR READING'),
@@ -153,6 +157,7 @@ class _SideMenuState extends State<SideMenu> {
               _row(Icons.brightness_6_outlined, 'Display', () => _open(const DisplaySettings()),
                   sub: '$theme theme  \u00b7  ${Comfort.night ? 'night schedule on' : 'brightness ${Store.brightness < 0 ? 'auto' : '${(Store.brightness * 100).round()}%'}'}${Power.saving ? '  \u00b7  saving battery' : ''}'),
               _row(Icons.graphic_eq, 'Audio', () => _open(const AudioSettings()), sub: 'Speed ${Store.speed}x  \u00b7  skip ${Store.skipSeconds}s'),
+              _row(Icons.auto_awesome, 'Year in review', () => _open(const YearPage()), sub: 'Your ${DateTime.now().year} in books'),
               _row(Icons.bar_chart, 'Stats', () => _open(const StatsScreen()),
                   sub: '${fmtDuration(Stats.readMs + Stats.listenMs)} in all  \u00b7  ${Stats.streak > 0 ? '${Stats.streak}-day streak' : 'no streak yet'}'),
               ]),
@@ -175,7 +180,7 @@ class _SideMenuState extends State<SideMenu> {
               _head('MANAGE'),
               _card([
               _row(Icons.view_agenda_outlined, 'Home screen', () => _open(const HomeRowSettings()), sub: 'Choose which rows show'),
-              _row(Icons.folder_outlined, 'Library & storage', () => _open(const StorageSettings()), sub: 'Space used, reading history'),
+              _row(Icons.folder_outlined, 'Library & storage', () => _open(const StorageSettings()), sub: 'What takes up room, clear the cache'),
               _row(Icons.save_alt, 'Back up & restore', () => _open(const BackupSettings()), sub: 'Keep your stats and progress safe'),
               _row(Icons.bug_report_outlined, 'What went wrong', () => _open(const ProblemsPage()), sub: problems == 0 ? 'No recent problems' : '$problems recent ${problems == 1 ? 'problem' : 'problems'}'),
               _row(Icons.info_outline, 'About', () => _open(const AboutPage()), sub: 'Bad Wolf $appVersion'),

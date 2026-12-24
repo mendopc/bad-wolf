@@ -693,6 +693,7 @@ class _WholeSeriesPageState extends State<WholeSeriesPage> {
         body: ListenableBuilder(
           listenable: g,
           builder: (context, _) => ListView(
+              key: ValueKey(g.step), // each step starts at its top
               padding: const EdgeInsets.only(bottom: 40),
               children: switch (g.step) { Step.choose => _choose(), Step.searching || Step.getting => _going(), Step.review => _review(), Step.done => _done() }),
         ),

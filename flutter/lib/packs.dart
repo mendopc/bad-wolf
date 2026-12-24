@@ -877,7 +877,9 @@ Future<void> addSmartPack(BuildContext context, String kind, int id, List<TbFile
   final items = <PackBook>[];
   Ebook? firstWhole;
   for (final f in uniq) {
-    if (!looksOmnibus(f, downloadName, only: uniq.length == 1)) {
+    // "Red Rising Trilogy [02] Golden Son" is one book of the set, however much its name looks like all of them.
+    final one = uniq.length > 1 && RegExp(r'[\[(#]\s?\d{1,2}(?:\.\d)?\s?[\])]\s*[-_.]?\s*[A-Za-z]').hasMatch(f.name.split('/').last);
+    if (one || !looksOmnibus(f, downloadName, only: uniq.length == 1)) {
       plain.add(f);
       continue;
     }

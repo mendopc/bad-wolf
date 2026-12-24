@@ -296,8 +296,10 @@ class Offline {
 
   /// Saves every chapter to the phone, one after another. Already-saved chapters are skipped, so it can resume.
   /// Chapters that are slices of one long file share a single download.
+  static final _drops = <String, int>{};
   static Future<void> download(Book b, List<Chapter> chs) async {
     if (busy(b.id) || chs.isEmpty) return;
+    var again = false;
     _stop.remove(b.id);
     Store.setChapterCount(b.id, chs.length);
     final saved = spread(await verified(b.id), chs);
@@ -311,7 +313,14 @@ class Offline {
       for (var i = 0; i < chs.length; i++) {
         if (_stop.contains(b.id)) break;
         if (saved[i].isNotEmpty && File(Store.path(saved[i])).existsSync()) continue;
-        final r = await Net.client.send(http.Request('GET', Uri.parse(chs[i].url))..headers.addAll(Net.ua));
+        Future<http.StreamedResponse> ask() => Net.client.send(http.Request('GET', Uri.parse(chs[i].url))..headers.addAll(Net.ua));
+        var r = await ask();
+        // TorBox now and then says no to one chapter and yes a moment later.
+        for (var t = 1; t <= 3 && r.statusCode >= 400 && r.statusCode != 401 && r.statusCode != 403 && !_stop.contains(b.id); t++) {
+          await r.stream.drain<void>();
+          await Future<void>.delayed(Duration(seconds: 2 * t));
+          r = await ask();
+        }
         final full = PhoneSpace.tooBig(r.contentLength ?? 0);
         if (full != null && r.statusCode < 400) {
           unawaited(r.stream.listen((_) {}).cancel());
@@ -371,12 +380,24 @@ class Offline {
         show(done);
       }
     } catch (x) {
-      Problems.add('Download', '${b.title}: $x');
-      rethrow;
+      // The connection dropped: it goes on where it was, up to three times.
+      if ((x is http.ClientException || x is SocketException || x is TimeoutException) && !_stop.contains(b.id) && (_drops[b.id] = (_drops[b.id] ?? 0) + 1) <= 3) {
+        again = true;
+      } else {
+        _drops.remove(b.id);
+        Problems.add('Download', '${b.title}: $x');
+        rethrow;
+      }
     } finally {
       progress.value = {...progress.value}..remove(b.id);
       bytes.value = {...bytes.value}..remove(b.id);
       refreshApp();
+    }
+    if (again) {
+      await Future<void>.delayed(const Duration(seconds: 4));
+      if (!_stop.contains(b.id)) return download(b, chs);
+    } else {
+      _drops.remove(b.id);
     }
   }
 

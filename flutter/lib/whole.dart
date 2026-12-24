@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/material.dart' hide Step;
+import 'package:http/http.dart' as http;
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'catalog.dart';
@@ -258,7 +260,7 @@ class SeriesGet extends ChangeNotifier {
     unawaited(_awake(true));
     _changed();
     // First everything that comes quickly. What TorBox needs longer for gets its full time after the others.
-    final line = wanted.where((b) => b.state == Got.found).toList(), slow = <WantedBook>{};
+    final line = wanted.where((b) => b.state == Got.found).toList(), slow = <WantedBook>{}, drops = <WantedBook, int>{};
     for (var k = 0; k < line.length; k++) {
       final b = line[k];
       if (paused) break;
@@ -298,6 +300,13 @@ class SeriesGet extends ChangeNotifier {
             final s = b.copy!.r.src;
             BadCopies.add(s);
             _sent.remove(s.infoHash.isNotEmpty ? s.infoHash : s.url);
+          }
+          // The connection dropped: the same copy again, it's no fault of its own.
+          if ((x is http.ClientException || x is SocketException || x is TimeoutException) && !paused && (drops[b] = (drops[b] ?? 0) + 1) <= 2) {
+            b.note = 'The connection dropped, trying again';
+            _changed();
+            await Future<void>.delayed(const Duration(seconds: 4));
+            continue;
           }
           Problems.add('Series', "Couldn't get ${b.title}: $x");
           b.note = plainWhy(x);

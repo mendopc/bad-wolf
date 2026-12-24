@@ -11,6 +11,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'covers.dart';
 import 'data.dart';
 import 'music.dart';
+import 'music_check.dart';
 import 'music_find.dart';
 import 'music_gain.dart';
 import 'player.dart';
@@ -74,8 +75,10 @@ class Tunes {
       for (final i in _skipped.toList()) {
         if (i < _order.length && _songs[_order[i]].id == s.id && i > _at) _skipped.remove(i);
       }
+      if (shuffle) _mixIn(s);
       _fill();
     });
+    Keeper.playing = (id) => on.value && now.value?.id == id;
     Audio.takeOver = leave;
     Store.beforeBackup = Mu.flush;
     Store.afterRestore = () {
@@ -146,7 +149,35 @@ class Tunes {
     _loud();
   }
 
+  /// Looks into a stream to see whether it's the song at all. One that isn't is replaced, also while it plays.
+  static Future<void> _lookInto(Song s, Uri u) async {
+    final c = Mu.copies[s.id];
+    if (c == null || u.isScheme('file') || Finder.settled(c)) return;
+    final f = await SongCheck.web(u, c.size);
+    if (f == null || Mu.copies[s.id]?.id != c.id) return;
+    final v = SongCheck.judge(s, f, c.name);
+    if (v == Verdict.wrong) {
+      Problems.add('Music', '${s.artist} - ${s.title}: a copy was another song ($f), replacing it');
+      Finder.broken(s, wrong: true);
+      if (!on.value) return;
+      if (now.value?.id == s.id) {
+        _run++;
+        await _begin(picked: true);
+      } else if (_loaded.any((i) => i > _at && i < _order.length && _songs[_order[i]].id == s.id)) {
+        await _relay();
+      }
+      return;
+    }
+    if (v == Verdict.close) {
+      final other = await Finder.better(s, c);
+      // For the next time it plays: this time it goes on.
+      if (other != null) return;
+    }
+    Finder.settle(c);
+  }
+
   static void _measureLoud(Song s, Uri u) {
+    unawaited(_lookInto(s, u).catchError((_) {}));
     if (!Mu.even || Loudness.knows(s.id)) return;
     Loudness.learn(s.id, u).then((_) {
       if (now.value?.id == s.id) _loud();
@@ -184,18 +215,12 @@ class Tunes {
     _order = [for (var i = 0; i < _songs.length; i++) i];
     if (shuffle) {
       // What's ready goes first when nothing was picked, so the music starts at once.
-      _order.shuffle(math.Random());
       if (start >= 0) {
         _order
           ..remove(start)
           ..insert(0, start);
-      } else {
-        final i = _order.indexWhere((x) => _playable(_songs[x]));
-        if (i > 0) {
-          final x = _order.removeAt(i);
-          _order.insert(0, x);
-        }
       }
+      _shuffleFrom(start >= 0 ? 1 : 0);
       _at = 0;
     } else {
       _at = math.max(0, start);
@@ -213,12 +238,32 @@ class Tunes {
     await _begin(picked: first != null);
   }
 
+  /// Shuffled, with what's ready first: the music never waits for a song that still has to come in.
+  static void _shuffleFrom(int at) {
+    final rest = _order.sublist(at)..shuffle(math.Random());
+    _order = [..._order.take(at), ...rest.where((i) => _playable(_songs[i])), ...rest.where((i) => !_playable(_songs[i]))];
+  }
+
+  /// A song that came in while shuffling takes a place among the ones that are ready.
+  static void _mixIn(Song s) {
+    final k = _order.indexWhere((i) => _songs[i].id == s.id);
+    final held = _loaded.fold(_at, math.max) + 1;
+    if (k <= held) return;
+    var end = held;
+    while (end < k && _playable(_songs[_order[end]])) {
+      end++;
+    }
+    final x = _order.removeAt(k);
+    _order.insert(held + math.Random().nextInt(end - held + 1), x);
+    _skipped.removeWhere((i) => i >= held);
+  }
+
   static bool _playable(Song s) => Mu.files.containsKey(s.id) || Keeper.aheadFile(s) != null || (!Mu.offline && Mu.step(s).$1 == Stage.ready);
 
   static int _began = 0;
   static void _count() {
     final s = now.value;
-    if (s != null && on.value && _began > 0 && (Mu.now - _began > 30000 || player.position.inSeconds > 30)) Mu.played(s);
+    if (s != null && on.value && _began > 0 && (Mu.now - _began > 30000 || player.position.inSeconds > 30)) Mu.played(s, math.min(Mu.now - _began, s.ms > 0 ? s.ms : 600000));
     _began = 0;
   }
 
@@ -238,7 +283,7 @@ class Tunes {
     }
     if (uri == null) {
       if (Mu.offline) return null;
-      final c = Mu.copies[s.id] ?? (wait ? await Finder.get(s, fast: true, tapped: tapped) : null);
+      final c = Mu.copies[s.id] ?? (wait ? await Finder.get(s, fast: true, tapped: tapped, rank: 1) : null);
       if (c == null) return null;
       uri = Uri.parse(Finder.url(c));
     }
@@ -285,6 +330,12 @@ class Tunes {
           _skipped.add(i);
           continue;
         }
+        // iPhones only stream MP3 and M4A well: anything else is brought over first.
+        final kind = (Mu.copies[s.id]?.name ?? '').split('.').last.toLowerCase();
+        if (Platform.isIOS && src is UriAudioSource && src.uri.scheme.startsWith('http') && kind != 'mp3' && kind != 'm4a' && _phoned.add(s.id)) {
+          if (await Keeper.fetchNow(s)) src = await _source(s) ?? src;
+          if (run != _run) return;
+        }
         _at = i;
         _loaded = [i];
         _src = ConcatenatingAudioSource(children: [src]);
@@ -294,7 +345,8 @@ class Tunes {
           await player.setAudioSource(_src!, initialIndex: 0, initialPosition: Duration(milliseconds: ms));
         } catch (e) {
           if (run != _run) return;
-          Problems.add('Music', '${s.artist} - ${s.title}: $e');
+          final c = Mu.copies[s.id];
+          Problems.add('Music', '${s.artist} - ${s.title}: this ${(c?.name ?? '').split('.').last.toUpperCase()}${c != null && c.size > 0 ? ' of ${(c.size / 1e6).round()} MB' : ''} from ${c?.kind ?? 'the phone'} wouldn\u2019t open, trying another way ($e)');
           // It may only be the stream the phone can't open: get the file here and try that first.
           if (src is UriAudioSource && src.uri.scheme.startsWith('http') && _phoned.add(s.id)) {
             final got = await Keeper.fetchNow(s);
@@ -495,9 +547,9 @@ class Tunes {
     _order = [for (var i = 0; i < _songs.length; i++) i];
     if (v) {
       _order
-        ..shuffle(math.Random())
         ..remove(cur)
         ..insert(0, cur);
+      _shuffleFrom(1);
       _rebase(0);
     } else {
       _rebase(cur);

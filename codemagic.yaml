@@ -26,7 +26,8 @@ workflows:
           cd flutter
           D=ios/Runner/AppDelegate.swift
           cp $D /tmp/AppDelegate.plain
-          (echo 'import AppIntents'; cat $D ../.github/resume.swift) > /tmp/D.swift && mv /tmp/D.swift $D
+          (printf 'import AppIntents\nimport UserNotifications\n'; cat $D ../.github/resume.swift) > /tmp/D.swift && mv /tmp/D.swift $D
+          perl -0pi -e 's/(didFinishLaunchingWithOptions[^{]*\{\n)/$1    NoteWatcher.shared.start()\n/' $D
       - name: iPhone settings
         script: |
           cd flutter

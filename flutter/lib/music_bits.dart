@@ -160,11 +160,15 @@ class ListProgress extends StatelessWidget {
 /// "Get it all ready": has TorBox fetch the slow songs of a playlist ahead of time.
 class ReadyAll extends StatelessWidget {
   final List<Song> songs;
-  const ReadyAll(this.songs, {super.key});
+  final String name;
+
+  /// The songs are one album: it's fetched as a whole, in one download when there is one.
+  final bool album;
+  const ReadyAll(this.songs, {super.key, this.name = '', this.album = false});
   @override
   Widget build(BuildContext context) {
     final line = songs.where(Finder.inLine).length;
-    final slow = songs.where((s) => Mu.step(s).$1 == Stage.slow).length;
+    final slow = songs.where((s) => Mu.step(s).$1 == Stage.slow || (album && Mu.step(s).$1 == Stage.none)).length;
     if (Mu.offline || (line == 0 && slow == 0)) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
@@ -173,9 +177,9 @@ class ReadyAll extends StatelessWidget {
               Finder.stopReady(songs);
               say(context, 'Stopped. Songs already on their way still come in.');
             })
-          : PillButton('Get ${many(slow, 'slow song')} ready', icon: Icons.bolt, height: 46, onTap: () {
-              final n = Finder.readyAll(songs);
-              say(context, 'Getting ${many(n)} ready, a few at a time. Keep Bad Wolf open or playing.');
+          : PillButton(album ? (slow == songs.length ? 'Get the whole album' : 'Get the rest of the album') : 'Get ${many(slow, 'slow song')} ready', icon: Icons.bolt, height: 46, onTap: () {
+              final n = Finder.readyAll(songs, name: name);
+              say(context, 'Getting ${many(n)} ready. ${Finder.pcHelps ? 'Your PC goes on while this phone sleeps.' : 'Keep Bad Wolf open or playing.'}');
             }),
     );
   }
@@ -239,6 +243,7 @@ Future<void> toggleKeep(BuildContext context, Playlist p) async {
   if (on && !await askSize(context, Mu.of(p))) return;
   if (!context.mounted) return;
   Mu.keepList(p, on);
+  if (on) Finder.job(p.name, Mu.of(p));
   say(context, on ? 'Saving "${p.name}" to this phone. Songs you add later are saved too.' : '"${p.name}" is no longer kept on this phone', undo: on ? null : () => Mu.keepList(p, true));
 }
 
@@ -491,7 +496,7 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
             });
           }, color: C.red),
         if (byList)
-          _item(c, Icons.check_circle, 'Kept on this phone', () => say(context, 'It\u2019s saved as part of a playlist'), sub: 'As part of a playlist')
+          _item(c, Icons.check_circle, 'Kept on this phone', () => say(context, 'It\u2019s saved as part of a playlist, or because you play it a lot'), sub: 'As part of a playlist')
         else
           _item(c, kept ? Icons.remove_circle_outline : Icons.arrow_circle_down, kept ? 'Remove from this phone' : 'Save to this phone', () {
             Mu.keepSong(s, !kept);

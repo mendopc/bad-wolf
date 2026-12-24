@@ -290,7 +290,7 @@ class Store {
   }
 
   // ---------- backup ----------
-  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue', 'mu_line', 'mu_pc', 'mu_started', 'mu_gain', 'mu_dead'};
+  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue', 'mu_line', 'mu_pc', 'mu_started', 'mu_gain', 'mu_dead', 'mu_seen', 'mu_bad', 'mu_ok', 'mu_from', 'mu_checked', 'mu_jobs'};
 
   /// Called before a backup is made, so nothing that's about to be written is missed; and after one is put back.
   static void Function() beforeBackup = () {}, afterRestore = () {};
@@ -440,22 +440,32 @@ class Store {
 /// Keys and tokens are blanked out so a copied log can be shared safely.
 class Problems {
   static const _k = 'problems_log';
-  static List<String> all() => Store.p.getStringList(_k) ?? [];
-
   static String _clean(String s) => s
       .replaceAllMapped(RegExp(r'(api_?key|apikey|token|key|auth)=[^&\s\x27")]+', caseSensitive: false), (m) => '${m.group(1)}=…')
+      // An addon's address holds its password.
+      .replaceAllMapped(RegExp(r'(https?://[^/\s]+/)[A-Za-z0-9_-]{16,}(?=/)'), (m) => '${m.group(1)}…')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
+
+  static List<String> all() => [for (final x in Store.p.getStringList(_k) ?? const <String>[]) x.replaceAllMapped(RegExp(r'(https?://[^/\s]+/)[A-Za-z0-9_-]{16,}(?=/)'), (m) => '${m.group(1)}…')];
 
   static void add(String area, String msg) {
     try {
       final m = _clean(msg);
       final l = all();
       final tail = '  [$area] $m';
-      if (l.isNotEmpty && l.first.endsWith(tail)) return; // the same thing again: keep one
+      // The same thing again: one line, with how often.
+      var n = 1;
+      for (var i = 0; i < l.length && i < 25; i++) {
+        final x = RegExp(r'^(.*?)(?: \((\d+) times\))?$').firstMatch(l[i])!;
+        if (!x.group(1)!.endsWith(tail)) continue;
+        n = (int.tryParse(x.group(2) ?? '') ?? 1) + 1;
+        l.removeAt(i);
+        break;
+      }
       final t = DateTime.now();
       final hh = t.hour.toString().padLeft(2, '0'), mm = t.minute.toString().padLeft(2, '0');
-      l.insert(0, '${t.month}/${t.day} $hh:$mm$tail');
+      l.insert(0, '${t.month}/${t.day} $hh:$mm$tail${n > 1 ? ' ($n times)' : ''}');
       Store.p.setStringList(_k, l.take(100).toList());
     } catch (_) {}
   }
@@ -2408,8 +2418,9 @@ class TorBox {
   }
 
   /// Everything finished in your TorBox, whatever it was added for. Refreshed at most every minute.
-  static Future<List<Map<String, dynamic>>> everything(String key) => _mylist(key);
+  static Future<List<Map<String, dynamic>>> everything(String key, {bool refresh = false}) => _mylist(key, refresh: refresh);
 
+  static final speeds = <String, num>{}; // how fast TorBox was getting it, last time it was asked
   static final sharing = <String, int>{}; // how many people TorBox found for a torrent, last time it was asked
 
   /// Takes something out of the queue TorBox keeps for when all spots are taken. It never starts those by itself.
@@ -2486,6 +2497,7 @@ class TorBox {
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox error').toString());
     var d = j['data'];
     if (d is List) d = d.isEmpty ? null : d.first;
+    if (d is Map) speeds['$kind:$id'] = d['download_speed'] is num ? d['download_speed'] as num : 0;
     if (d is Map) sharing['$kind:$id'] = ((d['seeds'] ?? 0) as num).toInt() + ('${d['download_state']}'.startsWith('stalled') ? 0 : ((d['peers'] ?? 0) as num).toInt());
     if (d is! Map) throw Exception(kind == 'usenet' ? 'That Usenet download is not in your TorBox' : 'That torrent is not in your TorBox');
     final name = Meta.decode((d['name'] ?? '').toString());

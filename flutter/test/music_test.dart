@@ -5,6 +5,7 @@ import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/music.dart';
 import 'package:bad_wolf/music_bits.dart';
+import 'package:bad_wolf/music_check.dart';
 import 'package:bad_wolf/music_gain.dart';
 import 'package:bad_wolf/music_pages.dart';
 import 'package:bad_wolf/music_player.dart';
@@ -79,6 +80,58 @@ void main() {
     Mu.best = true;
     expect(bestFile(want, [(2, 'a/05 Combat Baby.flac', 25000000), (3, 'a/05 Combat Baby.mp3', 8000000)])!.$1, 2);
     Mu.best = false;
+  });
+
+  test('the song you picked, not one that looks like it (the PC has the same list)', () {
+    for (final x in jsonDecode(File('test/fixtures/song_files.json').readAsStringSync()) as List) {
+      final v = fileFit(s('${x[0]}', '${x[1]}', album: '${x[2]}'), '${x[3]}', release: '${x[4]}');
+      expect(v >= 0.45, x[5], reason: '${x[0]} by ${x[1]}: ${x[3]} in ${x[4]} got $v');
+    }
+  });
+
+  test('what a file says about itself settles whether it is the song', () async {
+    List<int> tag(String id, String t) => [...id.codeUnits, 0, 0, 0, t.length + 1, 0, 0, 3, ...utf8.encode(t)];
+    Future<SongFacts?> mp3(String title, String by, int secs) {
+      final f = [...tag('TIT2', title), ...tag('TPE1', by)];
+      // An MPEG frame with the count of frames in it, the way LAME writes it.
+      final n = secs * 44100 ~/ 1152;
+      final b = [...'ID3'.codeUnits, 3, 0, 0, 0, 0, f.length >> 7, f.length & 127, ...f, 0xff, 0xfb, 0x90, 0, ...List.filled(32, 0), ...'Xing'.codeUnits, 0, 0, 0, 1, n >> 24, n >> 16 & 255, n >> 8 & 255, n & 255, ...List.filled(6000, 0)];
+      return SongCheck.read((at, k) async => b.sublist(at, at + k > b.length ? b.length : at + k), b.length);
+    }
+
+    final want = s('Without Me', 'Eminem', album: 'The Eminem Show', ms: 290000);
+    final right = await mp3('Without Me', 'Eminem', 290);
+    expect((right!.title, right.artist, (right.ms / 1000).round()), ('Without Me', 'Eminem', 290));
+    expect(SongCheck.judge(want, right, '01 Without Me.mp3'), Verdict.fine);
+    expect(SongCheck.judge(want, (await mp3('Without Me', 'Halsey', 201))!, 'x/01 Without Me.mp3'), Verdict.wrong);
+    expect(SongCheck.judge(want, (await mp3('Without Me (Karaoke Version)', 'Eminem', 290))!, '01 Without Me.mp3'), Verdict.wrong);
+    expect(SongCheck.judge(want, (await mp3('Without Me', 'Ameritz Tribute Band', 289))!, '01 Without Me.mp3'), Verdict.wrong);
+    expect(SongCheck.judge(want, (await mp3('Without Me', 'Eminem', 340))!, '01 Without Me.mp3'), Verdict.close);
+    expect(SongCheck.judge(want, (await mp3('Track 01', 'Unknown Artist', 290))!, '01 Without Me.mp3'), Verdict.fine);
+    expect(SongCheck.judge(want, (await mp3('Square Dance', 'Eminem', 323))!, '01 Without Me.mp3'), Verdict.wrong);
+    expect(SongCheck.judge(s('Dammit', 'blink-182', ms: 165000), (await mp3('Dammit', 'Blink 182', 165))!, 'Dammit.mp3'), Verdict.fine);
+  });
+
+  test('songs you play a lot stay on the phone, and what you heard is counted by month', () {
+    final a = s('One', 'A Band'), b = s('Two', 'A Band');
+    final p = Mu.create('Mine', [a, b]);
+    expect(Mu.smart('Added this month').length, 2);
+    for (var i = 0; i < 3; i++) {
+      Mu.played(a, 120000);
+    }
+    expect(Mu.wanted(), {a.id});
+    expect(Mu.heard('')[a.id], (3, 360));
+    Mu.fav = 0;
+    expect(Mu.wanted(), isEmpty);
+    Mu.look(b.id, 'x');
+    expect(Mu.smart('Not found yet').single.id, b.id);
+    Mu.flush();
+    Mu.load(again: true);
+    expect(Mu.heard('')[a.id], (3, 360));
+    Mu.delete(p);
+    Problems.add('Music', 'x uri=http://10.0.0.2:7171/abcdefghijklmnopqrstuvwx/nzb/1.nzb');
+    Problems.add('Music', 'x uri=http://10.0.0.2:7171/abcdefghijklmnopqrstuvwx/nzb/1.nzb');
+    expect(Problems.all().single, allOf(contains('(2 times)'), isNot(contains('abcdefghijkl'))));
   });
 
   test('playlists: adding, doubles, combining and what stays on the phone', () {
@@ -215,7 +268,7 @@ void main() {
       expect(t.takeException(), isNull);
     }
     await done(t);
-    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const MusicDownloads(), const CarPage(), const MusicPlayerPage()]) {
+    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const MusicStats(), const SmartPage(0), const SmartPage(3), const MusicDownloads(), const CarPage(), const MusicPlayerPage()]) {
       await phone(t, Scaffold(body: w));
       expect(t.takeException(), isNull, reason: '$w');
       await done(t);

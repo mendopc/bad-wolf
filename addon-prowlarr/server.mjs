@@ -1176,13 +1176,19 @@ function musicFit(rel, artist, title, album) {
   const at = inOrder(have, who);
   if (at < 0 && !(who.length > 1 && inOrder([have.join('')], [who.join('')]) === 0)) return '';
   const rest = at < 0 ? have : [...have.slice(0, at), '|', ...have.slice(at + who.length)];
-  const t = musicWords(plainName(title)), a = musicWords(plainName(album));
+  const ways = titleWays(title), a = musicWords(plainName(album));
   const mb = (rel.size ?? 0) / 1e6;
   if (a.length && inOrder(rest, a) >= 0) return 'album';
   // Named after the band: "blink-182 - blink-182", or just the band with a year and a format.
   if (a.length && a.join(' ') === who.join(' ') && !/discogr|collection|albums/i.test(n) && mb > 30 && mb < 900 &&
     rest.filter((w) => w !== '|' && !/^\d+$|^(mp3|flac|320|v0|kbps|cbr|vbr|web|cd|24bit|16bit|44|1khz|lossless|remastered|deluxe|edition|album|full|pop|rock|punk|hip|hop|rap|kitlope|pmedia|eac|log|cue|m4a|aac)$/.test(w)).length <= 1) return 'album';
-  if (t.length && inOrder(rest, t) >= 0) {
+  // A short title has to stand on its own: "Stay" isn't "Stay With Me".
+  const has = ways.some((t) => {
+    const i = inOrder(rest, t);
+    return i >= 0 && (t.length > 2 || rest.slice(i + t.length, i + t.length + 2).every((w) => w === '|' || /\d/.test(w) || NOISE.has(w) || VERSIONS.has(w)) ||
+      rest.slice(i + t.length).length === 1); // a group's name at the end
+  });
+  if (has) {
     // Someone else's version isn't this song.
     const other = /\b(remix|live|acoustic|instrumental|cover|demo|nightcore|slowed|sped up|mashup|bootleg)\b/i.exec(n);
     if (other && !new RegExp('\\b' + other[1] + '\\b', 'i').test(title)) return '';
@@ -1205,7 +1211,7 @@ function musicFormat(name) {
 // What finishes first wins, however many people share it: 100 MB from two people is in long before 5 GB from two hundred.
 // Megabytes a second by how many share it ('u' is Usenet). These are guesses to begin with; real downloads correct them.
 const SPEED = { t1: 0.7, t2: 1.5, t3: 3, t4: 5, t5: 7, u: 8 };
-const learned = { speeds: {}, sites: {} }; // speed -> [downloads, average], site -> [came in, didn't]
+const learned = { speeds: {}, sites: {}, rest: {} }; // speed -> [downloads, average], site -> [came in, didn't]
 const speedKey = (nzb, seeds) => (nzb ? 'u' : seeds < 2 ? 't1' : seeds < 5 ? 't2' : seeds < 15 ? 't3' : seeds < 50 ? 't4' : 't5');
 function speedOf(k) {
   const [n, avg] = learned.speeds[k] ?? [0, 0];
@@ -1226,6 +1232,7 @@ function takes({ nzb, seeds, size, fit, format, site }, sure) {
   const mb = size > 0 ? size / 1e6 : { song: 12, album: 150 }[fit] ?? 3000;
   let t = (nzb ? 60 : 25) + mb / speedOf(speedKey(nzb, seeds));
   if (format === 'FLAC') t *= 1.4; // an MP3 when there's a choice
+  if (mb > 300) t *= 1 + (mb - 300) / 250; // a big album only when there's nothing smaller, however fast Usenet is
   // A site's number is often old, and one or two on it usually means nobody is left.
   if (!nzb && !sure) t = t * (seeds < 3 ? 5 : 2) + 60;
   const [ok, bad] = learned.sites[site] ?? [0, 0];
@@ -1284,20 +1291,25 @@ const MUSIC_NONE_TTL = 4 * 3600e3; // one that found nothing: something may turn
 // Music has its own list of sites. Book sites have no songs, and one that leaves six searches in a row unanswered (while
 // others do answer) rests for a few hours. Book searches keep asking everyone.
 const BOOK_SITES = /audiobook|ebook|myanonamouse|libgen|audnex/i;
-const musicMiss = new Map(); // site -> { n, until }
+const musicMiss = new Map(); // site -> { n, until, times }
 const notForMusic = (name) => BOOK_SITES.test(name) || (musicMiss.get(name)?.until ?? 0) > Date.now();
 function musicSites(said) {
   if (![...said.values()].some(Boolean)) return; // nobody answered: that's the connection, not the sites
   for (const [name, ok] of said) {
+    const m = musicMiss.get(name) ?? { n: 0, until: 0, times: 0 };
+    if (m.until > Date.now()) continue; // resting already
     if (ok) { musicMiss.delete(name); continue; }
-    const m = musicMiss.get(name) ?? { n: 0, until: 0 };
     if (++m.n >= 6) {
-      m.until = Date.now() + 3 * 3600e3;
-      m.n = 5; // one more miss after the rest and it rests again
-      console.error(new Date().toISOString(), 'music: leaving out', name, 'for 3 hours, it never answers');
+      // The first time three hours: it may just be down. If it's no better after that, a day.
+      const hours = m.times++ ? 24 : 3;
+      m.until = Date.now() + hours * 3600e3;
+      m.n = 4;
+      console.error(new Date().toISOString(), 'music: leaving out', name, 'for', hours, 'hours, it never answers in time');
     }
     musicMiss.set(name, m);
   }
+  learned.rest = Object.fromEntries([...musicMiss].filter(([, m]) => m.times));
+  saveLine();
 }
 
 // Runs one search (or joins one that is already running) and calls onBatch with what each indexer finds.
@@ -1321,9 +1333,10 @@ function musicSearch(q, onBatch, alive = () => true, fast = false) {
     run.done = musicTurn(() => {
       // Everyone who asked has gone by now (the app was closed, say): not worth an indexer's time.
       if (![...run.waiting].some((w) => w.alive())) { failed = true; musicRunning.delete(k); return []; }
-      const said = new Map();
-      const note = (n, state) => { if (state !== 'waiting') said.set(n, state === 'answered'); };
-      const all = searchAll(q, 'music', Date.now() + 9000, got, false, { late, lateBy: Date.now() + 14000, note, skip: notForMusic });
+      const said = new Map(), began = Date.now();
+      // An answer that comes after everyone has moved on is no answer.
+      const note = (n, state) => { if (state !== 'waiting') said.set(n, state === 'answered' && Date.now() - began < 8800); };
+      const all = searchAll(q, 'music', began + (fast ? 6000 : 9000), got, false, { late, lateBy: began + 14000, note, skip: notForMusic });
       all.then(() => Promise.all(late)).then(() => musicSites(said), () => {});
       return all;
     }, fast)
@@ -1347,7 +1360,7 @@ let musicBusy = 0;
 const musicLine = [];
 async function musicTurn(job, first = false) {
   // A song somebody just tapped goes before the ones that are only being looked up.
-  if (musicBusy >= 3) await new Promise((ok) => (first ? musicLine.unshift(ok) : musicLine.push(ok)));
+  if (musicBusy >= (first ? 5 : 3)) await new Promise((ok) => (first ? musicLine.unshift(ok) : musicLine.push(ok)));
   else musicBusy++;
   try {
     return await job();
@@ -1392,7 +1405,7 @@ async function streamMusic(artist, title, album, base, fast, write, alive, wide 
   const single = !al || al.toLowerCase() === t.toLowerCase();
   const first = single ? ask(who + ' ' + t) : ask(self ? who + ' ' + who : who + ' ' + al);
   // In a hurry (you tapped the song): ask for the song and the album at the same time.
-  if (fast && !single) await Promise.all([first, ask(who + ' ' + t)]);
+  if (fast) await Promise.all([first, single ? null : ask(who + ' ' + t), ask(who + ' discography')]);
   else await first;
   if ((small < 1 || wide) && alive() && !single && !fast) await ask(who + ' ' + t);
   // Nothing small yet: the same song is often on a single, an EP or a soundtrack too.
@@ -1415,6 +1428,7 @@ async function streamMusic(artist, title, album, base, fast, write, alive, wide 
 // Off until a TorBox key is put in torbox-key.txt ("Add TorBox key.cmd"); the key goes nowhere but TorBox.
 
 const TORBOX = env('TORBOX_BASE', 'https://api.torbox.app/v1/api').replace(/\/+$/, '');
+const TORBOX_MS = Number(env('TORBOX_MS', '30000'));
 const NOBODY_MS = Number(env('NOBODY_MS', '90000'));
 const LINE_MS = Number(env('LINE_MS', '10000'));
 const KEY_FILE = new URL('./torbox-key.txt', import.meta.url);
@@ -1438,6 +1452,8 @@ try {
   line.paused = j.paused === true;
   Object.assign(learned.speeds, j.speeds);
   Object.assign(learned.sites, j.sites);
+  for (const [k, m] of Object.entries(j.rest ?? {})) musicMiss.set(k, m);
+  learned.rest = j.rest ?? {};
   line.dead = new Map((j.dead ?? []).filter(([, t]) => Date.now() - t < DEAD_MS));
 } catch (_) {}
 let lineSave = null;
@@ -1465,6 +1481,16 @@ function changeLine(j) {
     if (!id || !text(x.title) || !text(x.artist) || (had && had.state !== 'none' && had.state !== 'ready')) continue;
     line.songs.set(id, { id, title: text(x.title), artist: text(x.artist), album: text(x.album), ms: Number(x.ms) || 0, state: 'wait', at: Date.now(), dls: [], bad: [], tries: 0, until: 0 });
   }
+  // rank 1: what's playing now and what comes after it; 2: a band you're looking at. Those go before a long playlist.
+  if (j.rank === 1 || j.rank === 2) for (const id of [...(j.add ?? []).map((x) => x?.id), ...(j.first ?? [])]) {
+    const s = line.songs.get(id);
+    if (s && s.state === 'wait') { s.rank = Math.min(j.rank, s.rank ?? 9); s.rankAt = Date.now(); }
+  }
+  // Copies the phone found to be wrong, or that don't play.
+  for (const [id, l] of Object.entries(j.bad ?? {})) {
+    const s = line.songs.get(id);
+    if (s && Array.isArray(l)) s.bad = [...new Set([...s.bad, ...l.map(text).filter(Boolean)])].slice(-60);
+  }
   for (const id of Array.isArray(j.remove) ? j.remove : []) line.songs.delete(id); // what TorBox is already fetching still comes in
   if (typeof j.top === 'string' && line.songs.has(j.top)) line.songs.get(j.top).at = 0;
   if (typeof j.paused === 'boolean') line.paused = j.paused;
@@ -1473,54 +1499,102 @@ function changeLine(j) {
 
 const lineStatus = () => ({
   key: !!torboxKey(), paused: line.paused, full: line.fullUntil > Date.now(),
-  songs: Object.fromEntries([...line.songs.values()].map((s) => [s.id, [s.state, Math.max(0, ...s.dls.map((d) => d.last)), s.kind ?? '', s.dl ?? 0]])),
+  songs: Object.fromEntries([...line.songs.values()].map((s) => [s.id, [s.state, Math.max(0, ...s.dls.map((d) => d.last)), s.kind ?? '', s.dl ?? 0, s.got ?? '']])),
 });
 
 // Which file inside a download is the song (the same rules as the app's): 0 is not it, 1 is exactly it.
 const VERSIONS = new Set('live acoustic remix instrumental karaoke demo cover commentary acapella sped slowed nightcore rehearsal unplugged mashup tribute reverb 8d bootleg medley remake stripped orchestral lullaby ringtone'.split(' '));
-const NOISE = new Set('track cd disc explicit album version remaster remastered original mix web mp3 flac m4a official audio kbps 320 by single bonus deluxe edition hq prod radio edit main dirty clean lp ep rip vbr v0 feat ft featuring with'.split(' '));
-function fileFit(s, path) {
-  const parts = path.replace(/\\/g, '/').split('/');
-  const name = musicWords(parts.at(-1).replace(/\.[^.]{2,4}$/, '').replace(/_/g, ' ')), folder = musicWords(parts.slice(0, -1).join(' ').replace(/_/g, ' '));
-  const full = new Set(musicWords(s.title)), t = musicWords(plainName(s.title)).filter((w) => !VERSIONS.has(w) && w !== 'version');
-  const want = t.length ? t : musicWords(s.title);
-  let at = inOrder(name, want), len = want.length;
-  if (at < 0) {
-    const joined = want.join('');
-    for (let i = 0; joined.length > 4 && i < name.length && at < 0; i++) {
-      let w = '';
-      for (let k = i; k < name.length && w.length < joined.length; k++) {
-        w += name[k];
-        if (w === joined) { at = i; len = k - i + 1; }
+const NOISE = new Set('track cd disc explicit album version remaster remastered original mix web mp3 flac m4a official audio kbps 320 by single bonus deluxe edition hq prod radio edit main dirty clean lp ep rip vbr v0 feat ft featuring with cbr lyrics lame promo ost soundtrack cdrip 24bit 16bit itunes'.split(' '));
+
+// The ways a title may be written: without "(Radio Edit)" and the like, and, only when it's written exactly so, without
+// what's in brackets or as one side of "This / That". The first is the title itself.
+const EDIT = '(?:radio|single|album|main|explicit|clean|original|dirty)[ -](?:edit|version|mix)';
+function titleWays(title) {
+  const core = plainName(title).replace(new RegExp('\\s*[([][^)\\]]*\\b' + EDIT + '\\b[^)\\]]*[)\\]]', 'gi'), '').replace(new RegExp('\\s+-\\s+' + EDIT + '\\b.*$', 'i'), '').trim();
+  const words = (x) => musicWords(x).filter((w) => !VERSIONS.has(w) && w !== 'version');
+  const out = [words(core || title)];
+  const add = (x) => { const w = words(x); if (w.length && !out.some((y) => y.join(' ') === w.join(' '))) out.push(w); };
+  add(core.replace(/[([][^)\]]*[)\]]/g, ' '));
+  const sides = core.split(/\s+\/\s+/);
+  if (sides.length > 1) sides.forEach(add);
+  return out[0].length ? out : [musicWords(title), ...out.slice(1)].filter((w) => w.length);
+}
+
+// A file name in its parts: "07 - Band Six - Sixer (Live)" is 07, Band Six, Sixer and Live. Words with the part they're in.
+function nameParts(base) {
+  const spaced = /\s/.test(base.trim());
+  const parts = spaced
+    ? base.replace(/^\s*(?:cd|disc)?\s*\d{1,3}(?:[-.]\d{1,3})?\s*[.)\-_]+\s*/i, '').split(/\s+[-–—~|]+\s+|_-_|[()[\]{}]/)
+    : base.split(/[-–—()[\]{}]+/);
+  return parts.flatMap((p, k) => musicWords(p.replace(/_/g, ' ')).map((w) => [w, k]));
+}
+
+// release: the download's own name, when it's known.
+function fileFit(s, path, release = '') {
+  const dirs = path.replace(/\\/g, '/').split('/'), base = dirs.pop().replace(/\.[^.]{2,4}$/, '');
+  const all = nameParts(base), name = all.map((x) => x[0]), folder = musicWords(dirs.join(' ').replace(/_/g, ' '));
+  const full = new Set(musicWords(s.title)), ways = titleWays(s.title);
+  const who = musicWords(plainName(s.artist).split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0]);
+  const mine = new Set([...musicWords(s.artist), musicWords(s.artist).join(''), who.join(''), ...musicWords(s.album), ...full]);
+  const other = (w) => !/^\d+$/.test(w) && !mine.has(w) && !NOISE.has(w);
+  let best = 0;
+  for (const [n, want] of ways.entries()) {
+    let at = inOrder(name, want), len = want.length, cut = false;
+    if (at < 0) {
+      const joined = want.join('');
+      for (let i = 0; joined.length > 4 && i < name.length && at < 0; i++) {
+        let w = '';
+        for (let k = i; k < name.length && w.length < joined.length; k++) {
+          w += name[k];
+          if (w === joined) { at = i; len = k - i + 1; }
+        }
       }
     }
-    if (at < 0) return 0;
+    // A very long title is often cut off in a file name.
+    if (at < 0 && !n && want.length >= 7) {
+      const i = inOrder(name, want.slice(0, 5));
+      let k = 5;
+      while (i >= 0 && k < want.length && name[i + k] === want[k]) k++;
+      if (i >= 0 && (i + k === name.length || want[k]?.startsWith(name[i + k]) || all[i + k][1] !== all[i + k - 1][1])) { at = i; len = Math.min(k, name.length - i); cut = true; }
+    }
+    if (at < 0) continue;
+    const inside = new Set(all.slice(at, at + len).map((x) => x[1]));
+    const left = all.filter((_, i) => i < at || i >= at + len);
+    if (left.some(([w]) => VERSIONS.has(w) && !full.has(w))) continue; // someone else's version, or another take of it
+    const feat = left.findIndex(([w]) => w === 'feat' || w === 'ft' || w === 'featuring');
+    const rest = (feat < 0 ? left : left.slice(0, feat)).filter(([w]) => other(w));
+    // More words right around the title make it another song: "Stay" isn't "Stay With Me".
+    const near = cut ? [] : rest.filter(([, k]) => inside.has(k)), far = rest.length - near.length;
+    if (near.length && (n || want.length <= 2 || near.length >= want.length || near.length > 2)) continue;
+    if (far > 4 || (want.join('').length <= 4 && far > 1)) continue;
+    let v = 1 - 0.13 * rest.length - (n ? 0.04 : 0) - (cut ? 0.1 : 0);
+    // On something by several artists, a name that isn't this artist's is somebody else's song with the same title.
+    const known = [...name, '|', ...folder, '|', ...musicWords(release)];
+    if (release && who.length && inOrder(known, who) < 0 && !known.join('').includes(who.join(''))) {
+      if (far) continue;
+      v -= 0.15;
+    }
+    best = Math.max(best, v);
   }
-  const mine = new Set([...musicWords(s.artist), ...musicWords(s.album), ...full]);
-  const left = name.filter((w, i) => (i < at || i >= at + len) && !/^\d+$/.test(w));
-  const feat = left.findIndex((w) => w === 'feat' || w === 'ft' || w === 'featuring');
-  const rest = (feat < 0 ? left : left.slice(0, feat)).filter((w) => !mine.has(w) && !NOISE.has(w));
-  if (left.some((w) => VERSIONS.has(w) && !full.has(w))) return 0;
+  if (!best) return 0;
   const asked = [...full].filter((w) => VERSIONS.has(w));
-  if (asked.length && !asked.every((w) => name.includes(w) || folder.includes(w))) return 0;
-  if ((want.join('').length <= 4 && rest.length > 1) || rest.length > 4) return 0;
-  let v = 1 - 0.13 * rest.length;
-  if (folder.some((w) => ['live', 'karaoke', 'tribute', 'instrumentals'].includes(w) && !full.has(w) && !mine.has(w))) v *= 0.55;
-  if (inOrder(folder, musicWords(plainName(s.album))) >= 0) v += 0.06;
-  return v;
+  if (asked.length && !asked.every((w) => name.includes(w) || folder.includes(w) || musicWords(release).includes(w))) return 0;
+  if (folder.some((w) => ['live', 'karaoke', 'tribute', 'instrumentals'].includes(w) && !full.has(w) && !mine.has(w))) best *= 0.55;
+  if (inOrder(folder, musicWords(plainName(s.album))) >= 0) best += 0.06;
+  return best;
 }
-function hasSong(s, files) {
+function hasSong(s, files, release = '') {
   return files.some((f) => {
     const n = f.name ?? f.short_name ?? '';
     if (!/\.(mp3|m4a|flac|aac|wav)$/i.test(n) || /(^|\/)(sample|\._)/i.test(n)) return false;
     const kbps = s.ms > 0 && f.size > 0 ? f.size * 8 / s.ms : 200;
-    return kbps > 40 && kbps < 12000 && fileFit(s, n) >= 0.45;
+    return kbps > 40 && kbps < 12000 && fileFit(s, n, release) >= 0.45;
   });
 }
 
 class Full extends Error {}
 async function torbox(path, opts = {}) {
-  const r = await fetch(TORBOX + path, { ...opts, headers: { Authorization: 'Bearer ' + torboxKey(), ...(opts.headers ?? {}) }, signal: AbortSignal.timeout(30000) });
+  const r = await fetch(TORBOX + path, { ...opts, headers: { Authorization: 'Bearer ' + torboxKey(), ...(opts.headers ?? {}) }, signal: AbortSignal.timeout(TORBOX_MS) });
   const j = await r.json().catch(() => ({}));
   if (r.status === 429 || /download limit|cooldown|too many|rate limit/i.test(j.detail ?? '')) throw new Full(j.detail || 'TorBox is busy');
   if (r.status >= 400 || j.success === false) throw new Error(j.detail || 'TorBox HTTP ' + r.status);
@@ -1593,7 +1667,26 @@ async function firstIn(l, max) {
   return maybe;
 }
 
-async function sendCopy(c, onlyCached) {
+// TorBox took too long to say so, but it may have started the download all the same: then that's the one.
+async function startedAnyway(c, before) {
+  const name = musicWords(c.title).join(' ');
+  for (let i = 0; i < 3; i++) {
+    await new Promise((ok) => setTimeout(ok, SOON_MS));
+    try {
+      await readBox();
+      for (const [k, x] of box) {
+        if (before.has(k)) continue;
+        if (c.kind === 'nzb' ? x.kind === 'usenet' && musicWords(x.name).join(' ') === name : x.kind === 'torrents' && String(x.hash ?? '').toLowerCase() === c.infoHash) return { kind: x.kind, id: x.id };
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+const SOON_MS = Number(env('SOON_MS', '4000'));
+// The connection, or TorBox being slow: says nothing about the copy.
+const lostTouch = (e) => /abort|timeout|fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|network|socket|TorBox HTTP 5/i.test((e?.name ?? '') + ' ' + (e?.message ?? e) + ' ' + (e?.cause?.code ?? ''));
+
+async function sendCopy(c, onlyCached, before = null) {
   const usenet = c.kind === 'nzb', form = new FormData();
   if (c.kind === 'magnet') form.set('magnet', c.url);
   else {
@@ -1606,7 +1699,14 @@ async function sendCopy(c, onlyCached) {
   if (!usenet) form.set('seed', '3');
   form.set('allow_zip', 'false');
   if (onlyCached) form.set('add_only_if_cached', 'true');
-  const d = await torbox(usenet ? '/usenet/createusenetdownload' : '/torrents/createtorrent', { method: 'POST', body: form });
+  let d;
+  try {
+    d = await torbox(usenet ? '/usenet/createusenetdownload' : '/torrents/createtorrent', { method: 'POST', body: form });
+  } catch (e) {
+    const got = before && lostTouch(e) ? await startedAnyway(c, before) : null;
+    if (got) return got;
+    throw e;
+  }
   if (d?.queued_id && !d.torrent_id && !d.usenetdownload_id) {
     // Every spot is taken: TorBox put it in a queue that it never starts by itself. Out again, and later once more.
     await torbox('/queued/controlqueued', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queued_id: d.queued_id, operation: 'delete' }) }).catch(() => {});
@@ -1617,10 +1717,11 @@ async function sendCopy(c, onlyCached) {
   return { kind: usenet ? 'usenet' : 'torrents', id };
 }
 
-function finish(s, kind, id) {
+function finish(s, kind, id, key) {
   s.state = 'ready';
   s.kind = kind;
   s.dl = id;
+  s.got = key ?? s.dls.find((d) => d.kind === kind && d.id === id)?.key ?? box.get(kind + ':' + id)?.hash?.toLowerCase?.() ?? '';
   s.dls = [];
   s.at = Date.now();
 }
@@ -1630,13 +1731,14 @@ async function startSong(s) {
   // In TorBox already, maybe with an album fetched for another song.
   const who = musicWords(plainName(s.artist).split(/\s*(?:,|;| x )\s*/i)[0]);
   for (const d of box.values()) {
-    if (isDone(d) && inOrder(musicWords((d.name ?? '').replace(/[_.]/g, ' ')), who) >= 0 && hasSong(s, d.files ?? [])) return finish(s, d.kind, d.id);
+    if (isDone(d) && !s.bad.includes(String(d.hash ?? '').toLowerCase()) && !s.bad.includes(d.kind + ':' + d.id) && inOrder(musicWords((d.name ?? '').replace(/[_.]/g, ' ')), who) >= 0 && hasSong(s, d.files ?? [], d.name ?? '')) return finish(s, d.kind, d.id);
   }
   const all = new Map();
   const self = 'http://127.0.0.1:' + PORT + '/' + ADDON_TOKEN + '/';
   const lead = s.artist.split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0];
   const checked = new Set();
-  const usable = () => [...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0));
+  const refused = (c) => ((s.refused ?? {})[copyKey(c)] ?? 0) > Date.now();
+  const usable = () => [...all.values()].filter((c) => !refused(c) && !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0));
   const slow = (c) => (s.slow ?? []).includes(copyKey(c));
   const small = () => usable().filter((c) => !isHuge(c));
   let best = null, wide = false;
@@ -1652,45 +1754,67 @@ async function startSong(s) {
     for (let i = 0; i < ask.length; i += 40) {
       const part = ask.slice(i, i + 40);
       part.forEach((c) => checked.add(c.infoHash));
+      const ready = new Set(box.keys());
       const got = await torbox('/torrents/checkcached?format=list&list_files=true&hash=' + part.map((c) => c.infoHash).join(','));
+      // The one with the best match for the song, and of equals the smallest.
+      const fits = [];
       for (const g of Array.isArray(got) ? got : Object.values(got ?? {})) {
         const c = part.find((x) => x.infoHash === String(g?.hash ?? '').toLowerCase());
-        if (!c || !hasSong(s, (g.files ?? []).map((f) => ({ name: f.name ?? f.short_name ?? '' })))) continue;
-        const d = await sendCopy(c, true);
+        const files = (g?.files ?? []).map((f) => ({ name: f.name ?? f.short_name ?? '', size: f.size }));
+        if (c && hasSong(s, files, c.title)) fits.push({ c, fit: Math.max(...files.map((f) => fileFit(s, f.name, c.title))) });
+      }
+      fits.sort((a, b) => (Math.abs(a.fit - b.fit) > 0.08 ? b.fit - a.fit : (a.c.size ?? 0) - (b.c.size ?? 0)));
+      for (const { c } of fits) {
+        let d;
+        try { d = await sendCopy(c, true, ready); } catch (e) {
+          if (e instanceof Full || lostTouch(e)) throw e;
+          continue; // refused: the next one
+        }
         line.adds.push(Date.now());
         if (!box.has(d.kind + ':' + d.id)) boxAt = 0; // the rest of the album may be wanted too
-        return finish(s, d.kind, d.id);
+        return finish(s, d.kind, d.id, c.infoHash);
       }
     }
   }
-  if (!best) best = await firstIn(small().filter((c) => !slow(c)), HUGE);
-  // The slow ones from before, with more patience.
-  let more = best ? small().filter((c) => !slow(c)).length - 1 : 0;
-  if (!best) best = await firstIn(small(), HUGE);
-  if (!best) {
-    const huge = usable().filter(isHuge);
-    // Only something big has it: after the songs that go quickly.
-    if (huge.some((c) => !(c.size > TOO_BIG)) && !s.hard && s.at !== 0) {
-      s.hard = true;
-      if (ready().some((x) => x !== s && !x.hard)) return;
+  // A copy TorBox won't take isn't waited for: on to the next one, and that one again in half an hour.
+  for (let turn = 0; turn < 4; turn++) {
+    if (!best) best = await firstIn(small().filter((c) => !slow(c)), HUGE);
+    // The slow ones from before, with more patience.
+    let more = best ? small().filter((c) => !slow(c)).length - 1 : 0;
+    if (!best) best = await firstIn(small(), HUGE);
+    if (!best) {
+      const huge = usable().filter(isHuge);
+      // Only something big has it: after the songs that go quickly.
+      if (huge.some((c) => !(c.size > TOO_BIG)) && !s.hard && !pressing(s)) {
+        s.hard = true;
+        if (ready().some((x) => x !== s && !x.hard)) return;
+      }
+      more = 0;
+      best = await firstIn(huge, TOO_BIG);
     }
-    more = 0;
-    best = await firstIn(huge, TOO_BIG);
+    if (!best) break;
+    const c = best.c;
+    try {
+      const before = new Set(box.keys());
+      const d = await sendCopy(c, false, before);
+      line.adds.push(Date.now());
+      s.dls.push({ ...d, key: copyKey(c), fit: isHuge({ fit: c.fit, size: best.size }) ? 'disco' : c.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id), more, secs: Math.round(best.secs), size: best.size, seeds: best.seeds, site: c.indexer });
+      s.state = 'get';
+      console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'gets', c.kind === 'nzb' ? 'usenet' : best.seeds + ' sharing', c.fit, Math.round((best.size ?? 0) / 1e6) + ' MB', 'about ' + Math.round(best.secs) + ' s,', more, 'more');
+      return;
+    } catch (e) {
+      if (e instanceof Full || (lostTouch(e) && !e.bad)) throw e;
+      if (e.bad) s.bad.push(copyKey(c)); else (s.refused ??= {})[copyKey(c)] = Date.now() + REFUSED_MS;
+      console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'refused, on to the next:', e.message);
+      best = null;
+    }
   }
-  if (!best) { s.state = 'none'; s.at = Date.now(); return; }
-  const c = best.c;
-  try {
-    const before = new Set(box.keys());
-    const d = await sendCopy(c, false);
-    line.adds.push(Date.now());
-    s.dls.push({ ...d, key: copyKey(c), fit: isHuge({ fit: c.fit, size: best.size }) ? 'disco' : c.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id), more, secs: Math.round(best.secs), size: best.size, seeds: best.seeds, site: c.indexer });
-    s.state = 'get';
-    console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'gets', c.kind === 'nzb' ? 'usenet' : best.seeds + ' sharing', c.fit, Math.round((best.size ?? 0) / 1e6) + ' MB', 'about ' + Math.round(best.secs) + ' s,', more, 'more');
-  } catch (e) {
-    if (e.bad) s.bad.push(copyKey(c));
-    throw e;
-  }
+  // Only refused copies left: they get another chance later.
+  if (Object.values(s.refused ?? {}).some((t) => t > Date.now()) && (s.rounds = (s.rounds ?? 0) + 1) < 4) { s.until = Date.now() + REFUSED_MS; return; }
+  s.state = 'none';
+  s.at = Date.now();
 }
+const REFUSED_MS = Number(env('REFUSED_MS', '1800000'));
 
 let looking = false, workedAt = Date.now();
 // How far everything is: what's in, what's stuck.
@@ -1701,16 +1825,19 @@ async function lookLine() {
   looking = true;
   try {
     const gap = Date.now() - workedAt; // the PC slept: that time says nothing about a download being stuck
+    await readBox();
     if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) if (d.at < workedAt) { d.moved = Math.min(Date.now(), d.moved + gap); d.at = Math.min(Date.now(), d.at + gap); }
     workedAt = Date.now();
-    await readBox();
     for (const s of get) {
       for (const d of [...s.dls]) {
         const x = box.get(d.kind + ':' + d.id);
         const p = x ? (x.progress > 1 ? x.progress / 100 : x.progress ?? 0) : 0;
         if (p > d.last + 0.002) { d.last = p; d.moved = Date.now(); }
+        // Usenet starts at 0% for a while: as long as TorBox is really pulling it in, it's fine.
+        const busy = x && !isDone(x) && x.download_speed > 50000 && Date.now() - d.at < 20 * 60000;
+        if (busy) d.moved = Math.max(d.moved, Date.now() - 45000);
         if (x && isDone(x) && (x.files ?? []).length) {
-          if (hasSong(s, x.files)) { learn(d, true); finish(s, d.kind, d.id); break; }
+          if (hasSong(s, x.files, x.name ?? '')) { learn(d, true); finish(s, d.kind, d.id); break; }
           d.moved = 0; // it's in, without the song
           d.more = 0;
         }
@@ -1722,9 +1849,10 @@ async function lookLine() {
         const more = d.more ?? (d.fit === 'disco' ? 1 : 0), age = Date.now() - d.at, left = p > 0 ? age / p * (1 - p) : 0;
         const crawls = more > 0 && !failed && !nobody && p > 0 && p < 0.7 && age > 2 * START_MS && left > Math.max(6 * START_MS, 4000 * (d.secs ?? 0));
         // At 100% it's being checked and unpacked: that takes longer.
-        const wait = d.last >= 0.99 ? 20 * 60000 : d.last > 0 ? (more ? 150000 : 300000) : more && d.kind === 'torrents' ? START_MS : 180000;
+        const wait = d.last >= 0.99 ? 20 * 60000 : d.last > 0 ? (more ? 150000 : 300000) : d.kind === 'usenet' ? 300000 : more ? START_MS : 180000;
         const stuck = Date.now() - d.moved > wait;
         if (failed || nobody || crawls || stuck) {
+          console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'drops', d.kind, !d.moved ? 'without the song' : failed ? 'failed' : nobody ? 'nobody shares it' : crawls ? 'too slow' : 'not moving', Math.round(p * 100) + '%', 'after ' + Math.round(age / 1000) + ' s,', 'TorBox says', JSON.stringify(String(x?.download_state ?? 'gone').slice(0, 60)));
           if (!d.moved || failed || nobody || !more) { s.bad.push(d.key); learn(d, false); } else (s.slow ??= []).push(d.key);
           s.dls = s.dls.filter((y) => y !== d);
           await dropDownload(d);
@@ -1743,6 +1871,10 @@ async function lookLine() {
 const group = (s) => leadOf(s) + '|' + musicWords(plainName(s.album || s.title)).join(' ');
 const busyWith = new Set(); // songs being started right now
 
+// 0: moved to the top, 1: what's playing now, 2: a band being looked at, 3: the rest. Only for two hours: then it's a song like any other.
+const rankOf = (s) => (s.at === 0 ? 0 : s.rank && Date.now() - s.rankAt < 2 * 3600e3 ? s.rank : 3);
+const pressing = (s) => rankOf(s) < 2;
+
 // The songs that can be started now, in order.
 function ready() {
   const now = Date.now(), all = [...line.songs.values()];
@@ -1754,7 +1886,7 @@ function ready() {
   const size = new Map();
   for (const s of next) size.set(group(s), (size.get(group(s)) ?? 0) + 1);
   // A song moved to the top first, songs with nothing small last, then albums that cover the most waiting songs.
-  return next.sort((a, b) => (a.at === 0 ? 0 : 1) - (b.at === 0 ? 0 : 1) || (a.hard ? 1 : 0) - (b.hard ? 1 : 0) || size.get(group(b)) - size.get(group(a)) || a.at - b.at);
+  return next.sort((a, b) => rankOf(a) - rankOf(b) || (rankOf(a) < 3 ? a.rankAt - b.rankAt : 0) || (a.hard ? 1 : 0) - (b.hard ? 1 : 0) || size.get(group(b)) - size.get(group(a)) || a.at - b.at);
 }
 
 // The next song to start, or null when there's no room or nothing to do.
@@ -1764,8 +1896,10 @@ function nextSong() {
   const mine = new Set([...line.songs.values()].flatMap((x) => x.dls.map((d) => d.kind + d.id))).size + busyWith.size;
   // Six for music, and never TorBox's last spots: books and a song you tap need room too. The same goes for the 60 new
   // downloads an hour TorBox allows the whole account: a third of them stay free.
-  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.adds.length + busyWith.size >= 40 || line.fullUntil > now || line.paused) return null;
-  return ready()[0] ?? null;
+  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.fullUntil > now || line.paused) return null;
+  // What you're listening to may use some of that room; songs of a band you only look at never use the last of it.
+  const n = line.adds.length + busyWith.size;
+  return ready().find((s) => n < [50, 50, 30, 40][rankOf(s)]) ?? null;
 }
 
 async function startNext() {
@@ -1779,8 +1913,8 @@ async function startNext() {
       if (e instanceof Full) line.fullUntil = Date.now() + 90000;
       else {
         // TorBox or a site had a hiccup: the same copy again in a bit.
-        s.until = Date.now() + 60000 * Math.min(10, 1 + (s.slips = (s.slips ?? 0) + 1));
-        if (s.slips % 4 === 0) s.tries++;
+        s.until = Date.now() + (lostTouch(e) ? 30000 : 60000 * Math.min(10, 1 + (s.slips = (s.slips ?? 0) + 1)));
+        if (!lostTouch(e) && s.slips % 4 === 0) s.tries++;
         if (s.tries > 5) { s.state = 'none'; s.at = Date.now(); }
         console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), e.message);
       }
@@ -1794,7 +1928,7 @@ async function startNext() {
 let starters = 0;
 async function workLine() {
   if (!torboxKey() || line.paused || ![...line.songs.values()].some((s) => s.state === 'wait' || s.state === 'get')) return;
-  const checked = lookLine();
+  const checked = lookLine().catch((e) => console.error(new Date().toISOString(), 'line: TorBox can\'t be reached,', e.message));
   if (Date.now() - boxAt > 60000 && !looking) await readBox();
   // Three songs are worked out side by side, so one slow search doesn't hold up the rest.
   while (starters < 3 && nextSong()) {
@@ -1827,7 +1961,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.2.2',
+  version: '2.3.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

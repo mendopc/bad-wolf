@@ -11,6 +11,7 @@ import 'find.dart';
 import 'library.dart';
 import 'menu.dart';
 import 'music.dart';
+import 'music_find.dart';
 import 'music_pages.dart';
 import 'music_player.dart';
 import 'pages.dart';
@@ -70,7 +71,11 @@ Future<void> main() async {
   );
   await Audio.init();
   Tunes.init();
-  AppLifecycleListener(onInactive: Mu.flush, onPause: Mu.flush);
+  AppLifecycleListener(onInactive: Mu.flush, onPause: () {
+    Mu.flush();
+    Mu.away = true;
+  }, onResume: Mu.back);
+  Keeper.wake();
   SeriesGet.restore();
   CoverFiles.trim();
   runApp(const BadWolfApp());

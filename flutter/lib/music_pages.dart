@@ -76,10 +76,20 @@ class _MusicShellState extends State<MusicShell> {
     }).catchError((_) {});
     Keeper.sync();
     unawaited(MusicWeb.fillCovers());
+    Mu.news.addListener(_tell);
+    if (Mu.news.value.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => _tell());
+  }
+
+  void _tell() {
+    final t = Mu.news.value;
+    if (t.isEmpty || !mounted) return;
+    Mu.news.value = '';
+    say(context, t);
   }
 
   @override
   void dispose() {
+    Mu.news.removeListener(_tell);
     musicTab.removeListener(_moved);
     super.dispose();
   }
@@ -468,7 +478,7 @@ class _ListenPageState extends State<ListenPage> {
             SliverList.builder(itemCount: fresh.length, itemBuilder: (_, i) => SongRow(fresh[i], onTap: () => Tunes.play(fresh, first: fresh[i], name: 'Popular songs'))),
           ],
           if (who.length > 2) ...[
-            _box(_head('Artists you play')),
+            _box(_head('Artists you play', act: 'Your stats', onAct: () => openMusic(context, const MusicStats()))),
             _box(SizedBox(
               height: 142,
               child: ListView.separated(
@@ -631,6 +641,10 @@ class _MusicLibraryState extends State<MusicLibrary> {
             )),
             if (Mu.lists.isEmpty) _box(EmptyNote(Icons.queue_music, 'No playlists yet', 'Search for one, bring one in with a link, or start your own.', action: PillButton('Find playlists', primary: true, icon: Icons.search, onTap: () => musicTab.value = 2))),
             SliverList.builder(itemCount: Mu.lists.length, itemBuilder: (_, i) => ListRow(Mu.lists[i])),
+            if (mine.isNotEmpty) ...[
+              _box(_head('Smart playlists', sub: 'These fill themselves')),
+              SliverList.builder(itemCount: Mu.smartNames.length, itemBuilder: (_, i) => _SmartRow(i)),
+            ],
           ],
           if (_what == 1) ...[
             if (left > 0)
@@ -1145,7 +1159,7 @@ class _ListPageState extends State<ListPage> {
                   ]),
                 )),
                 _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l, keep: p?.keep ?? false))),
-                if (p?.keep != true) _box(ReadyAll(l)),
+                if (p?.keep != true) _box(ReadyAll(l, name: name)),
               ],
               if (_tools) ...[
                 _box(Padding(
@@ -1340,7 +1354,7 @@ class _AlbumPageState extends State<AlbumPage> {
               ]),
             )),
             _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l))),
-            if (!kept) _box(ReadyAll(l)),
+            if (!kept) _box(ReadyAll(l, name: a.name, album: true)),
           ] else if (_bad)
             _box(EmptyNote(Icons.cloud_off, "Couldn't open this album", 'Check your connection.', action: PillButton('Try again', onTap: _load)))
           else
@@ -1385,6 +1399,7 @@ class _ArtistPageState extends State<ArtistPage> {
         _songs = l;
         Finder.lookNoMore();
         Finder.lookAll(l.take(6));
+        unawaited(Finder.warm(l.take(5).toList()).catchError((_) {}));
       })),
       go(MusicWeb.artistAlbums(a.id).then((l) => _albums = l)),
       go(MusicWeb.searchLists(a.name).then((l) => _lists = l.take(12).toList())),
@@ -2191,6 +2206,157 @@ class _MusicDownloadsState extends State<MusicDownloads> {
       });
 }
 
+// ---------- playlists that fill themselves ----------
+
+const _smartLook = [(Icons.new_releases_outlined, Color(0xFF34448F)), (Icons.history, Color(0xFF7A2E55)), (Icons.star_outline, Color(0xFF82421F)), (Icons.search_off, Color(0xFF3B4454))];
+
+class _SmartRow extends StatelessWidget {
+  final int i;
+  const _SmartRow(this.i);
+  @override
+  Widget build(BuildContext context) {
+    final name = Mu.smartNames[i], n = Mu.smart(name).length;
+    return InkWell(
+      onTap: () => openMusic(context, SmartPage(i)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        child: Row(children: [
+          Container(width: 54, height: 54, decoration: BoxDecoration(color: _smartLook[i].$2, borderRadius: BorderRadius.circular(12)), child: Icon(_smartLook[i].$1, color: C.text)),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 16, fontWeight: FontWeight.w600)),
+              Text(n == 0 ? 'Nothing right now' : many(n), style: dim),
+            ]),
+          ),
+          const Icon(Icons.chevron_right, color: C.muted),
+        ]),
+      ),
+    );
+  }
+}
+
+class SmartPage extends StatelessWidget {
+  final int i;
+  const SmartPage(this.i, {super.key});
+  @override
+  Widget build(BuildContext context) => MuWatch((c) {
+        final name = Mu.smartNames[i], l = Mu.smart(name);
+        const what = ['Everything you added in the last 30 days', 'Songs of yours you haven\u2019t heard for a month', 'Your most played songs, first one on top', 'Looked for again every three days, by itself'];
+        return _Page(slivers: [
+          _box(Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(left: 8), child: IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_ios_new, size: 21), onPressed: () => Navigator.of(context).maybePop())))),
+          _box(Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(name, style: const TextStyle(color: C.text, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
+              Text('${what[i]}${l.isEmpty ? '' : '  \u00b7  ${many(l.length)}'}', style: dim),
+            ]),
+          )),
+          if (l.isEmpty)
+            _box(EmptyNote(_smartLook[i].$1, 'Nothing right now', i == 3 ? 'Every song of yours has a copy, or is still being looked up.' : 'It fills itself as you add and play songs.'))
+          else ...[
+            if (i != 3)
+              _box(Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: Row(children: [
+                  Expanded(child: PillButton('Play', primary: true, icon: Icons.play_arrow, onTap: () => Tunes.play(l, name: name, mix: false))),
+                  const SizedBox(width: 11),
+                  Expanded(child: PillButton('Shuffle', icon: Icons.shuffle, onTap: () => Tunes.play(l, name: name, mix: true))),
+                ]),
+              )),
+            _box(ReadyAll(l, name: name)),
+            SliverList.builder(itemCount: l.length, itemBuilder: (_, k) => SongRow(l[k], onTap: () => i == 3 ? songMenu(context, l[k]) : Tunes.play(l, first: l[k], name: name, mix: false))),
+          ],
+        ]);
+      });
+}
+
+// ---------- what you listened to ----------
+
+class MusicStats extends StatefulWidget {
+  const MusicStats({super.key});
+  @override
+  State<MusicStats> createState() => _MusicStatsState();
+}
+
+class _MusicStatsState extends State<MusicStats> {
+  int _span = 0;
+
+  @override
+  Widget build(BuildContext context) => MuWatch((c) {
+        final d = DateTime.now(), heard = Mu.heard(['${d.year}-${d.month.toString().padLeft(2, '0')}', '${d.year}-01', ''][_span]);
+        final songs = heard.entries.toList()..sort((a, b) => b.value.$1 != a.value.$1 ? b.value.$1.compareTo(a.value.$1) : b.value.$2.compareTo(a.value.$2));
+        final who = <String, (Song, int, int)>{};
+        var secs = 0, times = 0;
+        for (final e in songs) {
+          final s = Mu.songs[e.key]!, k = mWords(leadArtist(s.artist)).join(' '), h = who[k];
+          who[k] = (h?.$1 ?? s, (h?.$2 ?? 0) + e.value.$1, (h?.$3 ?? 0) + e.value.$2);
+          secs += e.value.$2;
+          times += e.value.$1;
+        }
+        final artists = who.values.toList()..sort((a, b) => b.$2.compareTo(a.$2));
+        final time = secs < 3600 ? '${(secs / 60).round()} min' : '${(secs / 3600).toStringAsFixed(secs < 36000 ? 1 : 0)} hours';
+        Widget number(String n, String t) => Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+                decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(16)),
+                child: Column(children: [
+                  FittedBox(child: Text(n, style: const TextStyle(color: C.text, fontSize: 21, fontWeight: FontWeight.w800))),
+                  Text(t, style: dim, textAlign: TextAlign.center),
+                ]),
+              ),
+            );
+        return _Page(slivers: [
+          _box(Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(left: 8), child: IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_ios_new, size: 21), onPressed: () => Navigator.of(context).maybePop())))),
+          _box(const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 12), child: Text('Your music stats', style: TextStyle(color: C.text, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.8)))),
+          _box(Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 14), child: Segments(const ['This month', 'This year', 'All time'], _span, (i) => setState(() => _span = i)))),
+          if (songs.isEmpty)
+            _box(const EmptyNote(Icons.bar_chart, 'Nothing played yet', 'Songs count once you\u2019ve listened for half a minute.'))
+          else ...[
+            _box(Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(children: [number(time, 'listened'), const SizedBox(width: 9), number('$times', 'plays'), const SizedBox(width: 9), number('${artists.length}', artists.length == 1 ? 'artist' : 'artists')]),
+            )),
+            _box(_head('Top artists')),
+            SliverList.builder(
+              itemCount: math.min(10, artists.length),
+              itemBuilder: (_, i) {
+                final (s, n, _) = artists[i];
+                return InkWell(
+                  onTap: () => openArtist(context, s),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
+                    child: Row(children: [
+                      SizedBox(width: 26, child: Text('${i + 1}', style: dim)),
+                      Art(s.art, size: 44, radius: 22, icon: Icons.person),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(leadArtist(s.artist), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 5),
+                          ClipRRect(borderRadius: BorderRadius.circular(3), child: LinearProgressIndicator(minHeight: 5, value: n / artists.first.$2, color: C.accent, backgroundColor: const Color(0xFF263040))),
+                        ]),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(many(n, 'play'), style: dim),
+                    ]),
+                  ),
+                );
+              },
+            ),
+            _box(_head('Top songs')),
+            SliverList.builder(
+              itemCount: math.min(20, songs.length),
+              itemBuilder: (_, i) {
+                final l = [for (final e in songs.take(20)) Mu.songs[e.key]!];
+                return SongRow(l[i], number: i + 1, onTap: () => Tunes.play(l, first: l[i], name: 'Your top songs', mix: false));
+              },
+            ),
+          ],
+        ]);
+      });
+}
+
 // ---------- settings ----------
 
 class MusicSettings extends StatefulWidget {
@@ -2237,6 +2403,15 @@ class _MusicSettingsState extends State<MusicSettings> {
               Segments(const ['No limit', '2 GB', '5 GB', '10 GB', '20 GB'], const [0, 2, 5, 10, 20].indexOf(Mu.cap).clamp(0, 4).toInt(), (i) => setState(() => Mu.cap = const [0, 2, 5, 10, 20][i])),
             ]),
           )),
+          _box(Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Keep the songs you play most', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15.5)),
+              Text(Mu.fav == 0 ? 'Off' : 'Saved by themselves once you\u2019ve played them three times. ${many(Mu.favs().length)} now.', style: dim),
+              const SizedBox(height: 10),
+              Segments(const ['Off', '1 GB', '2 GB', '5 GB'], const [0, 1, 2, 5].indexOf(Mu.fav).clamp(0, 3).toInt(), (i) => setState(() => Mu.fav = const [0, 1, 2, 5][i])),
+            ]),
+          )),
           _box(ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20),
             leading: Icon(Icons.computer, color: Finder.pcHelps ? C.accent : C.muted),
@@ -2244,6 +2419,7 @@ class _MusicSettingsState extends State<MusicSettings> {
             subtitle: Text(Finder.pcHelps ? 'Also while this phone sleeps' : 'Double-click "Add TorBox key" in the BadWolfAddon folder on your PC. Then songs keep coming while this phone sleeps.', style: dim),
           )),
           _box(Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 0), child: PillButton('See downloads', icon: Icons.downloading, onTap: () => openMusic(context, const MusicDownloads())))),
+          _box(Padding(padding: const EdgeInsets.fromLTRB(20, 10, 20, 0), child: PillButton('Your music stats', icon: Icons.bar_chart, onTap: () => openMusic(context, const MusicStats())))),
           _box(_head('In the car')),
           _box(sw(Icons.bluetooth, 'Start when Bluetooth connects', 'Picks up where you left off', Mu.autoCar, (v) => Mu.autoCar = v)),
           if (Mu.autoCar)

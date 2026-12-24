@@ -1212,11 +1212,28 @@ function musicFit(rel, artist, title, album) {
   // A soundtrack or a compilation goes by its own name, without the artist.
   if (!who.length) {
     const c = musicWords(plainName(album));
-    return c.length > 1 && c.join('').length > 7 && inOrder(have, c) >= 0 ? 'album' : '';
+    // A DJ's mix has the song cut up between others.
+    if (/\b(dj|dmc|mixed|megamix|mega ?mix|monsterjam|mixtape|mash ?up|warm ?up|continuous|remixes|workout|bpm|karaoke|tribute|made famous)\b/i.test(n) && !/\b(dj|mix|remix)\b/i.test(album)) return '';
+    return c.length > 1 && c.join('').length > 7 && inOrder(have, c) >= 0 ? 'va' : '';
   }
   const at = inOrder(have, who);
-  if (at < 0 && !(who.length > 1 && inOrder([have.join('')], [who.join('')]) === 0)) return '';
-  const rest = at < 0 ? have : [...have.slice(0, at), '|', ...have.slice(at + who.length)];
+  // "N Sync" for NSYNC, "Blink182" for Blink 182.
+  let first = 0;
+  if (at < 0) {
+    const j = who.join('');
+    let w = '';
+    while (w.length < j.length && first < have.length) w += have[first++];
+    if (w !== j || j.length < 4) return '';
+  }
+  // "Black Atmosphere" isn't Atmosphere: the band's name starts a part of the title, it isn't the end of another name.
+  if (at > 0) {
+    const parts = nameParts(raw.replace(/\./g, /\s/.test(raw.trim()) ? '.' : '_')), w = parts.map((x) => x[0]);
+    const fine = (i) => { if (/^(feat|ft|featuring|with)$/.test(w[i - 1] ?? '')) return true; let k = i - 1; while (k >= 0 && parts[k][1] === parts[i][1] && /^\d+$|^(va|best|of|very|complete|new|by|from|feat|ft|featuring|with|x|vs|presents|mp3|flac|discography|collection|soundtrack|ost)$/.test(w[k])) k--; return k < 0 || parts[k][1] !== parts[i][1]; };
+    let ok = false;
+    for (let i = 0; i + who.length <= w.length && !ok; i++) ok = who.every((x, k) => w[i + k] === x) && (fine(i) || who.length > 2);
+    if (!ok) return '';
+  }
+  const rest = at < 0 ? have.slice(first) : [...have.slice(0, at), '|', ...have.slice(at + who.length)];
   const ways = titleWays(title), a = musicWords(plainName(album));
   const mb = (rel.size ?? 0) / 1e6;
   if (a.length && inOrder(rest, a) >= 0) return 'album';
@@ -1278,9 +1295,10 @@ function learn(d, ok) {
 }
 // Seconds until it would be in. sure: TorBox itself just said how many people share it.
 function takes({ nzb, seeds, size, fit, format, site }, sure) {
-  const mb = size > 0 ? size / 1e6 : { song: 12, album: 150 }[fit] ?? 3000;
+  const mb = size > 0 ? size / 1e6 : { song: 12, album: 150, va: 250 }[fit] ?? 3000;
   let t = (nzb ? 60 : 25) + mb / speedOf(speedKey(nzb, seeds));
   if (format === 'FLAC') t *= 1.4; // an MP3 when there's a choice
+  if (fit === 'va') t = t * 4 + 120; // the band's own album before something by all sorts of artists
   if (mb > 300) t *= 1 + (mb - 300) / 250; // a big album only when there's nothing smaller, however fast Usenet is
   // A site's number is often old, and one or two on it usually means nobody is left.
   if (!nzb && !sure) t = t * (seeds < 3 ? 5 : 2) + 60;
@@ -2221,7 +2239,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.0',
+  version: '2.4.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

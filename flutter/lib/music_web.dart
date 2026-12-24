@@ -42,14 +42,14 @@ class Found {
 }
 
 class MusicWeb {
-  static const _phone = {
-    'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
+  static const _desk = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
     'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
     'Accept-Language': 'en-US,en;q=0.9',
   };
 
   static Future<String> _page(String url) async {
-    final r = await Net.client.get(Uri.parse(url), headers: _phone).timeout(const Duration(seconds: 20));
+    final r = await Net.client.get(Uri.parse(url), headers: _desk).timeout(const Duration(seconds: 20));
     if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
     return utf8.decode(r.bodyBytes, allowMalformed: true);
   }
@@ -101,7 +101,54 @@ class MusicWeb {
     return out;
   }
 
-  static Future<List<Song>> songs(String q, {int limit = 40}) async => once((await _itunes('/search', {'media': 'music', 'entity': 'song', 'term': q, 'limit': '$limit'})).map(_song).whereType<Song>()).toList();
+  static Future<List<Song>> songs(String q, {int limit = 40}) async {
+    try {
+      return once((await _itunes('/search', {'media': 'music', 'entity': 'song', 'term': q, 'limit': '$limit'})).map(_song).whereType<Song>()).toList();
+    } catch (_) {
+      // Apple's quick search wants a break after some 40 questions a minute. Its web page has the same songs.
+      return once(readHits(await _page(_searchPage(q))));
+    }
+  }
+
+  static String _searchPage(String q) => 'https://music.apple.com/us/search?term=${Uri.encodeQueryComponent(q)}';
+
+  /// The songs on Apple's search page: name, artist and cover, no lengths.
+  static List<Song> readHits(String html) {
+    final out = <String, Song>{};
+    _walk(_data(html), (o) {
+      final d = o['contentDescriptor'];
+      if (d is! Map || d['kind'] != 'song' || o['title'] is! String) return;
+      final i = d['identifiers'], id = '${(i is Map ? i['storeAdamID'] : null) ?? ''}';
+      final by = _text(o['subtitle']).isNotEmpty ? _text(o['subtitle']) : (_text(o['subtitleLinks']).isNotEmpty ? _text(o['subtitleLinks']) : _text(o['artistName']));
+      final a = by.replaceAll(RegExp(r'^Song\s*\u00b7\s*'), '').trim();
+      if (int.tryParse(id) == null || a.isEmpty) return;
+      out.putIfAbsent(id, () => Song('a$id', '${o['title']}', a, art: _picture(o)));
+    });
+    return out.values.toList();
+  }
+
+  static final _tried = <String>{};
+  static bool _filling = false;
+
+  /// Playlists from Spotify and YouTube come without covers: finds Apple's details for the songs that still miss them.
+  static Future<void> fillCovers() async {
+    if (_filling) return;
+    _filling = true;
+    try {
+      for (final p in [...Mu.lists]) {
+        for (final s in Mu.of(p)) {
+          if (s.art.isNotEmpty || s.id.startsWith('a') || !_tried.add(s.id)) continue;
+          final x = await polish(s);
+          if (x == null || !Mu.songs.containsKey(s.id)) continue;
+          Mu.songs[s.id] = Song(s.id, x.title, x.artist, album: x.album, art: x.art, ms: x.ms > 0 ? x.ms : s.ms, albumId: x.albumId, artistId: x.artistId);
+          Mu.save(['songs']);
+          Mu.poke();
+        }
+      }
+    } finally {
+      _filling = false;
+    }
+  }
 
   static Future<List<Album>> albums(String q) async {
     final seen = <String>{};
@@ -237,7 +284,7 @@ class MusicWeb {
     return _keptLists(key);
   }
 
-  static Future<List<WebList>> searchLists(String q) => _lists('am-search $q', 3, () async => readLists(await _page('https://music.apple.com/us/search?term=${Uri.encodeQueryComponent(q)}')));
+  static Future<List<WebList>> searchLists(String q) => _lists('am-search $q', 3, () async => readLists(await _page(_searchPage(q))));
 
   /// What's popular on Apple Music right now.
   static Future<List<WebList>> popularLists() => _lists('am-popular', 1, () async {
@@ -280,7 +327,7 @@ class MusicWeb {
     if (uri == null || !uri.hasScheme) throw Exception("That isn't a link");
     // Share buttons give short links that lead to the real one.
     if (RegExp(r'^(spotify\.link|spotify\.app\.link|youtu\.be|apple\.co)$').hasMatch(uri.host)) {
-      final r = await Net.client.send(http.Request('GET', uri)..headers.addAll(_phone)..followRedirects = false).timeout(const Duration(seconds: 12));
+      final r = await Net.client.send(http.Request('GET', uri)..headers.addAll(_desk)..followRedirects = false).timeout(const Duration(seconds: 12));
       final to = r.headers['location'];
       unawaited(r.stream.drain<void>().catchError((_) {}));
       if (to != null) uri = uri.resolve(to);
@@ -415,7 +462,7 @@ class MusicWeb {
         final sameName = mWords(plainName(x.title)).join(' ') == mWords(plainName(s.title)).join(' ');
         final a = mWords(x.artist), b = mWords(leadArtist(s.artist));
         if (!sameName || !(b.isEmpty || b.any(a.contains))) continue;
-        if (x.key == s.key && (s.ms == 0 || (x.ms - s.ms).abs() < 8000)) return x;
+        if (x.key == s.key && (s.ms == 0 || x.ms == 0 || (x.ms - s.ms).abs() < 8000)) return x;
         near ??= x;
       }
       return near;

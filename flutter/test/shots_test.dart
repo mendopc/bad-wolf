@@ -17,6 +17,10 @@ import 'package:bad_wolf/stats.dart';
 import 'package:bad_wolf/storage.dart';
 import 'package:bad_wolf/ui.dart';
 import 'package:bad_wolf/whole.dart';
+import 'package:bad_wolf/music.dart';
+import 'package:bad_wolf/music_pages.dart';
+import 'package:bad_wolf/music_player.dart';
+import 'package:bad_wolf/music_bits.dart';
 import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -196,6 +200,51 @@ void main() {
     await shot('stats1', const StatsScreen());
     await shot('stats2', const StatsScreen(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -900)));
     await shot('year', const YearPage());
+    // The music part, with made-up songs in every state.
+    Mu.load(again: true);
+    const tunes = ['Porch Light Season', 'Exit 41', 'Half a Tank', 'Loud Quiet Loud', 'Static on the Line', 'Paper Crowns', 'Gravel Heart', 'Seventeen Forever Ago', 'Summer Teeth', 'Slow Riot', 'Good Bruise', 'North of Nowhere'];
+    const bands = ['The Midnight Lot', 'Cardinal Avenue', 'Juniper Wrecks', 'Neon Parade'];
+    final songs = [for (var i = 0; i < 12; i++) Song('a$i', tunes[i], bands[i % 4], album: 'Side ${i % 3}', art: await pic(), ms: 180000 + i * 7000, artistId: '${i % 4}')];
+    final drive = Mu.create('Late Night Drive', songs, keep: true);
+    Mu.create('Gym', songs.reversed.take(6).toList());
+    Mu.create('Emo Essentials', songs.skip(3).take(7).toList(), by: 'Apple Music');
+    for (final i in [0, 1, 2]) {
+      Mu.files['a$i'] = 'music/a$i.mp3';
+    }
+    Mu.live['a3'] = (Stage.saving, 0.62);
+    Mu.live['a4'] = (Stage.getting, 0.35);
+    Mu.live['a5'] = (Stage.looking, 0);
+    for (final i in [6, 7, 8]) {
+      Mu.looks['a$i'] = ('c', Mu.now);
+    }
+    Mu.looks['a9'] = ('x', Mu.now);
+    Mu.looks['a10'] = ('u', Mu.now);
+    Tunes.now.value = Song('a99', 'Blue Hour Radio', 'Cardinal Avenue', art: await pic(), ms: 214000);
+    Mu.looks['a99'] = ('c', Mu.now);
+    inMusic.value = true;
+    await shot('mlisten', const Shell());
+    musicTab.value = 1;
+    await shot('mlibrary', const Shell());
+    musicTab.value = 2;
+    await shot('msearch', const Shell());
+    musicTab.value = 0;
+    await shot('mlist', const Shell(), then: () async => openMusic(t.element(find.byType(MusicMini)), ListPage(drive)));
+    await shot('mlist2', const Shell(), then: () async {
+      openMusic(t.element(find.byType(MusicMini)), ListPage(drive));
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      await t.drag(find.byType(CustomScrollView).last, const Offset(0, -470));
+      await t.pump(const Duration(milliseconds: 300));
+    });
+    await shot('mmenu', Scaffold(body: ListPage(drive)), then: () async => songMenu(t.element(find.byType(ListPage)), songs[3], inList: drive));
+    await shot('mplayer', const MusicPlayerPage());
+    await shot('mcar', const CarPage());
+    await shot('mcombine', Scaffold(body: CombinePage(first: drive.id)), then: () async => t.tap(find.text('Gym')));
+    await shot('msettings', const Scaffold(body: MusicSettings()));
+    await shot('mdrawer', const Shell(), then: () async => t.tap(find.byTooltip('Menu').first));
+    inMusic.value = false;
+    Tunes.now.value = null;
     shellTab.value = 2;
     await shot('library', const Shell());
     await shot('scrolled', const Shell(), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -620)));

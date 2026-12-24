@@ -112,7 +112,7 @@ class Song {
       };
 
   /// The cover at the size it's needed: Apple's links carry the size in the name.
-  String cover([int size = 300]) => art.replaceAll(RegExp(r'/\d+x\d+[a-z]*(-\d+)?\.'), '/${size}x${size}bb.');
+  String cover([int size = 300]) => art.replaceAllMapped(RegExp(r'/\d+x\d+(SC\.[A-Z0-9]+)?[a-z]*(-\d+)?\.(?=\w+(\?|$))'), (m) => '/${size}x$size${m.group(1) ?? 'bb'}.');
 
   /// The same for two copies of one song from different albums; different for a live, acoustic or remixed version.
   String get key {

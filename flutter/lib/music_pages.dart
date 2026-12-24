@@ -74,6 +74,7 @@ class _MusicShellState extends State<MusicShell> {
       Mu.poke();
     }).catchError((_) {});
     Keeper.sync();
+    unawaited(MusicWeb.fillCovers());
   }
 
   @override
@@ -1577,6 +1578,7 @@ class _ImportPageState extends State<ImportPage> {
 
   void _make(bool keep) {
     final p = Mu.create(_name, _take, by: _by, art: _art, keep: keep);
+    unawaited(MusicWeb.fillCovers());
     Navigator.of(context).pop();
     final to = musicContext;
     if (to == null) return;

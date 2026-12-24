@@ -151,6 +151,19 @@ void main() {
     expect(yt.last.artist, 'Mariah Carey');
   });
 
+  test('covers keep their shape, and search still works when Apple wants a break', () {
+    expect(s('x', 'y').cover(), '');
+    String c(String u) => Song('', '', '', art: u).cover(600);
+    expect(c('https://is1-ssl.mzstatic.com/image/thumb/a/b.png/100x100SC.DN02.jpg?l=en-US'), endsWith('b.png/600x600SC.DN02.jpg?l=en-US'));
+    expect(c('https://is1-ssl.mzstatic.com/image/thumb/a/b.png/1200x630SC.DN02-60.jpg?l=en-US'), endsWith('b.png/600x600SC.DN02.jpg?l=en-US'));
+    expect(c('https://is1-ssl.mzstatic.com/image/thumb/a/b.jpg/100x100bb.jpg'), endsWith('b.jpg/600x600bb.jpg'));
+    final l = MusicWeb.readHits('<script type="application/json" id="serialized-server-data">${jsonEncode([
+          {'title': 'Lucid Dreams', 'subtitle': 'Song \u00b7 Juice WRLD', 'contentDescriptor': {'kind': 'song', 'identifiers': {'storeAdamID': '1571797456'}}},
+        ])}</script>');
+    expect(l.single.artist, 'Juice WRLD');
+    expect(l.single.id, 'a1571797456');
+  });
+
   void fill() {
     final l = [for (var i = 0; i < 14; i++) s('A Song With Quite a Long Name Number $i', 'An Artist With a Rather Long Name ${i % 4}', album: 'Album $i', id: 'a$i')];
     final p = Mu.create('A Playlist With a Very Long Name Indeed for a Phone', l, keep: true, by: 'Somebody');
@@ -189,7 +202,8 @@ void main() {
     fill();
     await phone(t, Scaffold(body: ListPage(Mu.lists.last)));
     final row = find.byType(SongRow).first;
-    await t.ensureVisible(row);
+    await t.scrollUntilVisible(find.byType(SongRow), 120, scrollable: find.byType(Scrollable).first);
+    await t.drag(find.byType(CustomScrollView), const Offset(0, -200));
     await t.pump(const Duration(milliseconds: 300));
     await t.longPress(find.descendant(of: row, matching: find.byType(Text)).first);
     await t.pump(const Duration(milliseconds: 600));

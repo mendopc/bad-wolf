@@ -1760,8 +1760,9 @@ function nextSong() {
   const now = Date.now();
   line.adds = line.adds.filter((t) => now - t < 3600e3);
   const mine = new Set([...line.songs.values()].flatMap((x) => x.dls.map((d) => d.kind + d.id))).size + busyWith.size;
-  // Six for music, and never TorBox's last spots: books and a song you tap need room too.
-  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.adds.length + busyWith.size >= 48 || line.fullUntil > now || line.paused) return null;
+  // Six for music, and never TorBox's last spots: books and a song you tap need room too. The same goes for the 60 new
+  // downloads an hour TorBox allows the whole account: a third of them stay free.
+  if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.adds.length + busyWith.size >= 40 || line.fullUntil > now || line.paused) return null;
   return ready()[0] ?? null;
 }
 
@@ -1824,7 +1825,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.2.0',
+  version: '2.2.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

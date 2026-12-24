@@ -506,7 +506,7 @@ void main() {
       expect((Log.all().single.time, Stats.finished), (1800, 1));
       // It survives being written down and read back.
       final again = ReadBook.fromJson(jsonDecode(jsonEncode(b.toJson())) as Map);
-      expect((again.title, again.number, again.time, again.keys, again.byDay.length), (b.title, 1.0, 1800, {'e5'}, 1));
+      expect((again.title, again.number, again.time, again.keys.single, again.byDay.length), (b.title, 1.0, 1800, 'e5', 1));
     });
 
     test('one book, one spine; reading it again adds a date', () async {

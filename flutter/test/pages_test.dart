@@ -748,6 +748,8 @@ void main() {
     for (var i = 0; i < 12; i++) {
       await t.pump(const Duration(milliseconds: 80));
     }
+    // ignore: avoid_print
+    print('EXCEPTIONDBG ${[for (final w in t.widgetList<Text>(find.byType(Text))) w.data].take(60)}');
     expect(find.text('Day by day'), findsOneWidget);
     expect(find.text('Your notes'), findsOneWidget);
     await t.tap(find.byTooltip('The next book'));
@@ -808,17 +810,19 @@ void main() {
         ..parent.createSync(recursive: true)
         ..writeAsBytesSync(List.filled(90000, 1));
     });
-    await phone(t, const StorageSettings());
-    for (var i = 0; i < 6; i++) {
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
-      await t.pump(const Duration(milliseconds: 100));
+    Future<void> measured() async {
+      for (var i = 0; i < 60; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
     }
+
+    await phone(t, const StorageSettings());
+    await measured();
     expect(find.text('used by Bad Wolf'), findsOneWidget);
     await t.tap(find.text('Comics and PDFs'));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.text('used by Bad Wolf'), findsNothing);
-    await t.tap(find.text('Clear cache', skipOffstage: false), warnIfMissed: false);
-    await t.pump(const Duration(milliseconds: 300));
     await t.ensureVisible(find.text('Clear cache'));
     await t.pump(const Duration(milliseconds: 300));
     await t.tap(find.text('Clear cache'));
@@ -830,10 +834,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 500));
     await t.tap(find.text('Yes'));
     await t.pump();
-    for (var i = 0; i < 8; i++) {
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
-      await t.pump(const Duration(milliseconds: 100));
-    }
+    await measured();
     expect(Directory(Store.path('past')).existsSync(), isFalse);
     expect(Store.ebooks().length, 6);
     expect(t.takeException(), isNull);

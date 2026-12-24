@@ -486,6 +486,13 @@ class Finder {
       return null;
     }
     if (_pc.contains(s.id) && !tapped && rank < 3) first([s]);
+    // Tapped, and what was on its way for it hasn't moved for a good while: from the start, with another copy.
+    if (tapped && (waits[s.id]?.every((w) => w.last < 0.05 && Mu.now - w.at > 8 * 60000) ?? false)) {
+      for (final w in waits[s.id]!) {
+        if (w.tried.isNotEmpty) _badCopy(s, w.tried.last);
+      }
+      _unwait(s.id);
+    }
     if (waits.containsKey(s.id) || (_pc.contains(s.id) && !tapped)) return null;
     if (tapped) {
       _queued.remove(s.id);
@@ -1279,6 +1286,33 @@ class Finder {
     Mu.poke();
   }
 
+  static final _lost = <String, int>{}; // download -> times in a row TorBox had no answer about it
+
+  /// TorBox keeps giving an error for this download: is it gone?
+  static Future<bool> _isGone(String kind, int id) async {
+    final n = _lost['$kind:$id'] = (_lost['$kind:$id'] ?? 0) + 1;
+    if (n < 3) return false;
+    _lost['$kind:$id'] = 0;
+    try {
+      final all = await TorBox.everything(key, refresh: true).timeout(const Duration(seconds: 25));
+      return !all.any((d) => d['_kind'] == kind && d['id'] == id);
+    } catch (_) {
+      return false; // TorBox itself is having trouble
+    }
+  }
+
+  /// Leaves the copy that's on its way and looks for another.
+  static Future<void> another(Song s) async {
+    for (final w in waits[s.id] ?? const <Wait>[]) {
+      if (w.tried.isNotEmpty) _badCopy(s, w.tried.last);
+    }
+    _unwait(s.id);
+    Mu.clearLive(s.id);
+    try {
+      await get(s, fast: true, tapped: true);
+    } catch (_) {}
+  }
+
   static Future<void> _progress(String kind, int id, List<String> ids) async {
     Object? failed;
     double p = 0;
@@ -1287,6 +1321,7 @@ class Finder {
       final (r, v, _, _) = await TorBox.torrent(key, id, kind: kind).timeout(const Duration(seconds: 12));
       ready = r;
       p = v > 1 ? v / 100 : v;
+      _lost.remove('$kind:$id');
     } on TorBoxFailed catch (e) {
       failed = e;
     } on TimeoutException {
@@ -1296,8 +1331,9 @@ class Finder {
     } on http.ClientException {
       return;
     } catch (e) {
-      if (!'$e'.contains('not in your TorBox')) return;
-      failed = e;
+      // A download that was removed gets an error too, not only "it isn't there".
+      if (!'$e'.contains('not in your TorBox') && !await _isGone(kind, id)) return;
+      failed = 'it is not in TorBox any more';
     }
     for (final k in ids) {
       final l = waits[k], s = Mu.songs[k], w = l?.where((w) => w.kind == kind && w.dl == id).firstOrNull;
@@ -1336,7 +1372,9 @@ class Finder {
       final still = Mu.now - w.moved, age = Mu.now - w.at - w.slept;
       final limit = w.last >= 0.99 ? 20 * 60000 : w.last > 0 ? (w.more > 0 ? 150000 : 300000) : (kind == 'usenet' ? 300000 : w.more > 0 ? 90000 : 180000);
       final crawls = w.more > 0 && p > 0 && p < 0.7 && age > 180000 && age / p * (1 - p) > 9 * 60000;
-      if (failed != null || nobody || crawls || still > limit) {
+      // Days can go by with the app opened for a minute at a time: an hour and a half is enough for any song.
+      final old = !ready && w.last < 0.9 && Mu.now - w.at > 90 * 60000;
+      if (failed != null || nobody || crawls || old || still > limit) {
         final slow = failed == null && !nobody && w.more > 0;
         if (slow) (_slow[k] ??= {}).add(w.tried.last);
         l.remove(w);

@@ -102,7 +102,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.9.5';
+const appVersion = '0.9.6';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {

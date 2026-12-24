@@ -60,8 +60,8 @@ void main() {
                 {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 2, 'size': 90000000, 'title': 'Pickers - Small', 'fit': 'album', 'format': 'mp3', 'score': 5},
               ]})}\n{"sources":[],"done":true}\n');
         }
-        if (t == 'Refused' || t == 'Late' || t == 'Impostor') {
-          final k = t == 'Refused' ? ['a1', 'a2'] : (t == 'Late' ? ['b1'] : ['a3', 'a4']);
+        if (t == 'Refused' || t == 'Late' || t == 'Impostor' || t == 'Vanished' || t == 'Stale') {
+          final k = t == 'Vanished' ? ['a5'] : t == 'Stale' ? ['a6'] : t == 'Refused' ? ['a1', 'a2'] : (t == 'Late' ? ['b1'] : ['a3', 'a4']);
           return res('${jsonEncode({'sources': [
                 for (final (i, x) in k.indexed) {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'0' * 38}$x', 'infoHash': '${'0' * 38}$x', 'seeders': 30, 'size': 9000000 + i * 60000000, 'title': 'Testers - $t $i', 'fit': 'song', 'format': 'mp3', 'score': 50},
               ]})}\n{"sources":[],"done":true}\n');
@@ -150,9 +150,10 @@ void main() {
         return res({'success': true, 'data': null});
       }
       if (u.path.endsWith('mylist')) {
-        Map test(String k, String id) => {'id': int.parse(id), 'name': 'Testers', 'hash': '${'0' * 38}$k', 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'seeds': 3, 'files': [file(1, 'Testers - ${k == 'a2' ? 'Refused' : (k == 'b1' ? 'Late' : 'Impostor')}.mp3')]};
+        if (u.queryParameters['id'] == '404') return res({'success': false, 'detail': 'Database error'}, 500);
+        Map test(String k, String id) => {'id': int.parse(id), 'name': 'Testers', 'hash': '${'0' * 38}$k', 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'seeds': 3, 'files': [file(1, 'Testers - ${k == 'a2' ? 'Refused' : (k == 'b1' ? 'Late' : k == 'a5' ? 'Vanished' : k == 'a6' ? 'Stale' : 'Impostor')}.mp3')]};
         final dlId = u.queryParameters['id'];
-        if (const {'42': 'a2', '41': 'b1', '43': 'a3', '44': 'a4'}[dlId] case final String k) return res({'success': true, 'data': test(k, dlId!)});
+        if (const {'42': 'a2', '41': 'b1', '43': 'a3', '44': 'a4', '45': 'a5', '46': 'a6'}[dlId] case final String k) return res({'success': true, 'data': test(k, dlId!)});
         if (u.queryParameters['id'] == '20') return res({'success': true, 'data': {'id': 20, 'name': 'Dead Copy', 'hash': 'e' * 40, 'download_state': 'checking', 'download_finished': false, 'download_present': false, 'progress': 0, 'seeds': 0, 'peers': 0, 'files': []}});
         if (u.queryParameters['id'] == '21') return res({'success': true, 'data': {'id': 21, 'name': 'Ghosts - Dead Copy', 'hash': 'f' * 40, 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'seeds': 5, 'files': [file(8, 'Ghosts - Dead Copy/01 - Dead Copy.mp3'), file(9, 'Ghosts - Dead Copy/02 - For The PC.mp3')]}});
         final id = u.queryParameters['id'];
@@ -296,6 +297,24 @@ void main() {
       expect(Mu.copies[fake.id]!.dl, 44);
       expect(File(Mu.path(fake)!).lengthSync(), song.length);
       Mu.delete(q);
+
+      // A download from an earlier day that TorBox doesn't have any more, and only gives errors about: another copy, by itself.
+      added.clear();
+      final gone1 = s('Vanished', 'Testers');
+      Mu.learn(gone1);
+      Mu.setLive(gone1.id, Stage.getting);
+      Finder.waits[gone1.id] = [Wait('torrents', 404, Mu.now, ['old'])];
+      // One you tap that has been stuck for long is started over at once.
+      final stale = s('Stale', 'Testers');
+      Mu.learn(stale);
+      Finder.waits[stale.id] = [Wait('torrents', 404, Mu.now - 3 * 3600000, ['old'])];
+      expect(await Finder.get(stale, fast: true, tapped: true), isNull);
+      expect(added, contains('a6'));
+      expect(Finder.waits[stale.id]!.single.dl, 46);
+      for (var i = 0; i < 80 && Mu.copies[gone1.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(Mu.copies[gone1.id]!.dl, 45);
 
       // TorBox takes too long to answer but did start it: that one is used, not a second.
       added.clear();

@@ -504,6 +504,11 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
           }, sub: kept ? '' : 'Plays with no signal'),
         if (s.artistId.isNotEmpty || s.artist.isNotEmpty) _item(c, Icons.person_outline, 'Go to ${leadArtist(s.artist)}', () => openArtist(context, s)),
         if (s.albumId.isNotEmpty) _item(c, Icons.album_outlined, 'Go to the album', () => openMusic(context, AlbumPage(Album(s.albumId, s.album, s.artist, art: s.art, artistId: s.artistId)))),
+        if (st == Stage.getting && !Finder.onPc(s))
+          _item(c, Icons.find_replace, 'Try another copy', () {
+            say(context, 'Looking for another copy');
+            Finder.another(s);
+          }, sub: 'When this one takes too long'),
         if (st == Stage.queued) _item(c, Icons.vertical_align_top, 'Move to the top of the line', () {
           Finder.toTop(s);
           say(context, '"${s.title}" is next in line');

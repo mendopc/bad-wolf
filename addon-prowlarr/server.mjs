@@ -1143,7 +1143,7 @@ const uncensor = (s) => (s ?? '')
 
 const MUSIC_STOP = new Set(['the', 'a', 'an', 'and']);
 function musicWords(s) {
-  return decodeEntities(uncensor(s)).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  return decodeEntities(uncensor(s)).replace(/(?<=[a-z])!(?=[a-z])/gi, 'i').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
     .replace(/['’`´]/g, '').replace(/&/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter((w) => w && !MUSIC_STOP.has(w));
 }
 const inOrder = (hay, needle) => {

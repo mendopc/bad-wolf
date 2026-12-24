@@ -24,7 +24,7 @@ void main() {
     ]));
     Mu.load(again: true);
     final a = 'a' * 40, b = 'b' * 40, w = 'c' * 40, h2 = 'd' * 40;
-    final asked = <String>[], added = <String>[], gone = <String>[], handed = <String>[], pcIds = <String>{};
+    final asked = <String>[], added = <String>[], gone = <String>[], handed = <String>[], news = <String>[], pcIds = <String>{};
     var busy = true, pcKey = false, knows = false;
     var later = 0;
     final song = [0xFF, 0xFB, ...List.filled(5000, 1)];
@@ -60,6 +60,12 @@ void main() {
                 {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 2, 'size': 90000000, 'title': 'Pickers - Small', 'fit': 'album', 'format': 'mp3', 'score': 5},
               ]})}\n{"sources":[],"done":true}\n');
         }
+        if (t == 'Refused' || t == 'Late' || t == 'Impostor') {
+          final k = t == 'Refused' ? ['a1', 'a2'] : (t == 'Late' ? ['b1'] : ['a3', 'a4']);
+          return res('${jsonEncode({'sources': [
+                for (final (i, x) in k.indexed) {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'0' * 38}$x', 'infoHash': '${'0' * 38}$x', 'seeders': 30, 'size': 9000000 + i * 60000000, 'title': 'Testers - $t $i', 'fit': 'song', 'format': 'mp3', 'score': 50},
+              ]})}\n{"sources":[],"done":true}\n');
+        }
         if (t == 'Race') {
           return res('${jsonEncode({'sources': [
                 {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 9, 'size': 90000000, 'title': 'Racers - Race', 'fit': 'song', 'format': 'mp3', 'score': 60},
@@ -85,6 +91,13 @@ void main() {
       }
       if (u.path.endsWith('createtorrent')) {
         final s = await utf8.decodeStream(body);
+        if (RegExp('${'0' * 38}([ab]\\d)').firstMatch(s)?.group(1) case final String k) {
+          added.add(k);
+          if (k == 'a1') return res({'success': false, 'detail': 'An error occurred'});
+          news.add(k);
+          if (k == 'b1') await Future<void>.delayed(const Duration(seconds: 40)); // it starts, but TorBox forgets to say so
+          return res({'success': true, 'data': {'torrent_id': 40 + int.parse(k[1])}});
+        }
         if (s.contains('e' * 40)) {
           added.add('dead');
           if (busy) {
@@ -137,6 +150,9 @@ void main() {
         return res({'success': true, 'data': null});
       }
       if (u.path.endsWith('mylist')) {
+        Map test(String k, String id) => {'id': int.parse(id), 'name': 'Testers', 'hash': '${'0' * 38}$k', 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'seeds': 3, 'files': [file(1, 'Testers - ${k == 'a2' ? 'Refused' : (k == 'b1' ? 'Late' : 'Impostor')}.mp3')]};
+        final dlId = u.queryParameters['id'];
+        if (const {'42': 'a2', '41': 'b1', '43': 'a3', '44': 'a4'}[dlId] case final String k) return res({'success': true, 'data': test(k, dlId!)});
         if (u.queryParameters['id'] == '20') return res({'success': true, 'data': {'id': 20, 'name': 'Dead Copy', 'hash': 'e' * 40, 'download_state': 'checking', 'download_finished': false, 'download_present': false, 'progress': 0, 'seeds': 0, 'peers': 0, 'files': []}});
         if (u.queryParameters['id'] == '21') return res({'success': true, 'data': {'id': 21, 'name': 'Ghosts - Dead Copy', 'hash': 'f' * 40, 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'seeds': 5, 'files': [file(8, 'Ghosts - Dead Copy/01 - Dead Copy.mp3'), file(9, 'Ghosts - Dead Copy/02 - For The PC.mp3')]}});
         final id = u.queryParameters['id'];
@@ -148,8 +164,16 @@ void main() {
           return res({'success': true, 'data': {'id': 8, 'name': 'An Album', 'hash': w, 'download_state': ok ? 'cached' : 'downloading', 'download_finished': ok, 'download_present': ok, 'progress': ok ? 1 : 0.4, 'files': [file(3, 'An Album/05 - Slow One.mp3')]}});
         }
         if (u.path.contains('usenet')) return res({'success': true, 'data': []});
+        if (news.contains('b1')) return res({'success': true, 'data': [test('b1', '41')]});
         // What was in TorBox before.
         return res({'success': true, 'data': [{'id': 3, 'name': 'Other Band - Old Songs', 'hash': b, 'download_finished': true, 'download_present': true, 'files': [file(4, 'Other Band - Old Songs/03 Owned Already.mp3')]}]});
+      }
+      if (u.path.endsWith('requestdl') && u.queryParameters['torrent_id'] == '43') {
+        // The name was right, but it's somebody else's song.
+        List<int> tag(String id, String t) => [...id.codeUnits, 0, 0, 0, t.length + 1, 0, 0, 3, ...t.codeUnits];
+        final f = [...tag('TIT2', 'Impostor'), ...tag('TPE1', 'Some Tribute Band')];
+        final b = [...'ID3'.codeUnits, 3, 0, 0, 0, 0, f.length >> 7, f.length & 127, ...f, ...song];
+        return http.StreamedResponse(Stream.value(b), 200, contentLength: b.length);
       }
       if (u.path.endsWith('requestdl')) return http.StreamedResponse(Stream.value(song), 200, contentLength: song.length);
       return res({'success': false}, 404);
@@ -250,6 +274,37 @@ void main() {
       expect(await Finder.get(s('Small Wins', 'Pickers')), isNull);
       expect(added, ['c']);
 
+      // A copy TorBox won't take: the next one, at once.
+      added.clear();
+      final no = s('Refused', 'Testers');
+      expect(await Finder.get(no), isNull);
+      expect(added, ['a1', 'a2']);
+      for (var i = 0; i < 30 && Mu.copies[no.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(Mu.copies[no.id]!.dl, 42);
+
+      // The file turns out to be another song: it's thrown out and the next copy is saved, without anyone doing a thing.
+      added.clear();
+      final fake = s('Impostor', 'Testers');
+      final q = Mu.create('Keep', [fake], keep: true);
+      for (var i = 0; i < 90 && Mu.step(fake).$1 != Stage.saved; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(added, ['a3', 'a4']);
+      expect(Mu.step(fake).$1, Stage.saved);
+      expect(Mu.copies[fake.id]!.dl, 44);
+      expect(File(Mu.path(fake)!).lengthSync(), song.length);
+      Mu.delete(q);
+
+      // TorBox takes too long to answer but did start it: that one is used, not a second.
+      added.clear();
+      final late = s('Late', 'Testers');
+      expect(await Finder.get(late), isNull);
+      expect(added, ['b1']);
+      expect(Finder.waits[late.id]!.single.dl, 41);
+      news.clear();
+
       // With a TorBox key on the PC, the waiting is handed over to it.
       pcKey = true;
       Store.p.setString('addons', Store.p.getString('addons')!.replaceAll('"music":true', '"music":true,"fetch":true'));
@@ -268,5 +323,5 @@ void main() {
       expect(File(f).existsSync(), isFalse);
       Mu.flush();
     }, () => fake);
-  }, timeout: const Timeout(Duration(minutes: 6)));
+  }, timeout: const Timeout(Duration(minutes: 10)));
 }

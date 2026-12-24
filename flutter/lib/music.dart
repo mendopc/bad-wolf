@@ -191,7 +191,12 @@ List<(String, int)> _nameParts(String base) {
 
 /// How well a file inside a download fits a song: 0 is not it, 1 is exactly it. [release]: the download's own name, when
 /// it's known. The PC addon has the same rules (fileFit in server.mjs); test/fixtures/song_files.json holds for both.
-double fileFit(Song s, String path, {String release = ''}) {
+double fileFit(Song s, String path, {String release = ''}) => _fit(Song(s.id, unbang(s.title), unbang(s.artist), album: unbang(s.album)), unbang(path), unbang(release));
+
+/// "P!nk" is written "Pink" as often.
+String unbang(String t) => t.contains('!') ? t.replaceAllMapped(RegExp(r'(?<=[A-Za-z])!(?=[A-Za-z])'), (_) => 'i') : t;
+
+double _fit(Song s, String path, String release) {
   final dirs = path.replaceAll('\\', '/').split('/');
   final base = dirs.removeLast().replaceAll(RegExp(r'\.[^.]{2,4}$'), '');
   final all = _nameParts(base), name = [for (final x in all) x.$1], folder = mWords(dirs.join(' ').replaceAll('_', ' '));

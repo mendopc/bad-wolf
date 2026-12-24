@@ -245,6 +245,17 @@ void main() {
     await shot('mcombine', Scaffold(body: CombinePage(first: drive.id)), then: () async => t.tap(find.text('Gym')));
     await shot('mdownloads', const Scaffold(body: MusicDownloads()));
     await shot('msettings', const Scaffold(body: MusicSettings()));
+    for (var i = 0; i < 9; i++) {
+      for (var k = 0; k < 14 - i; k++) {
+        Mu.played(songs[i], songs[i].ms);
+      }
+    }
+    await shot('mstats', const Scaffold(body: MusicStats()));
+    await shot('msmart', const Scaffold(body: SmartPage(2)));
+    musicTab.value = 1;
+    await shot('mlibrary2', const Shell(), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -400)));
+    musicTab.value = 0;
+    await shot('msettings2', const Scaffold(body: MusicSettings()), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -520)));
     await shot('mdrawer', const Shell(), then: () async => t.tap(find.byTooltip('Menu').first));
     inMusic.value = false;
     Tunes.now.value = null;

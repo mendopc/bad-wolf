@@ -112,6 +112,12 @@ void main() {
     expect(SongCheck.judge(s('Dammit', 'blink-182', ms: 165000), (await mp3('Dammit', 'Blink 182', 165))!, 'Dammit.mp3'), Verdict.fine);
   });
 
+  test('a band whose name is written another way is still that band', () {
+    expect(SongCheck.judge(s('So What', 'P!nk', ms: 215000), const SongFacts(title: 'So What', artist: 'Pink', ms: 215500), 'So What.mp3'), Verdict.fine);
+    expect(SongCheck.judge(s('Stronger', 'Kanye West', ms: 311000), const SongFacts(title: 'Stronger', artist: 'Ye', ms: 311800), 'Stronger.mp3'), Verdict.fine);
+    expect(SongCheck.judge(s('Stronger', 'Kanye West', ms: 311000), const SongFacts(title: 'Stronger', artist: 'Kelly Clarkson', ms: 221000), 'Stronger.mp3'), Verdict.wrong);
+  });
+
   test('songs you play a lot stay on the phone, and what you heard is counted by month', () {
     final a = s('One', 'A Band'), b = s('Two', 'A Band');
     final p = Mu.create('Mine', [a, b]);

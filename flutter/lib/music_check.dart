@@ -26,7 +26,10 @@ enum Verdict { fine, close, wrong }
 class SongCheck {
   static const _nobody = {'various', 'artists', 'unknown', 'artist', 'va', 'track'};
 
-  static Verdict judge(Song s, SongFacts f, String path) {
+  static Verdict judge(Song s, SongFacts f, String path) =>
+      _judge(Song(s.id, unbang(s.title), unbang(s.artist), album: unbang(s.album), ms: s.ms), SongFacts(title: unbang(f.title), artist: unbang(f.artist), album: unbang(f.album), ms: f.ms), unbang(path));
+
+  static Verdict _judge(Song s, SongFacts f, String path) {
     final full = mWords(s.title).toSet(), title = mWords(f.title), by = mWords(f.artist);
     final known = {...full, ...mWords(s.artist), ...mWords(s.album)};
     // Karaoke and tribute bands put it in their tags, when the file's name kept quiet about it.
@@ -36,7 +39,9 @@ class SongCheck {
     if (off > math.max(60000, s.ms * 0.35)) return Verdict.wrong;
     // Somebody else's song with the same name. Names are compared without spaces: "blink-182" is "Blink 182".
     final who = mWords(leadArtist(s.artist)), named = by.where((w) => !_nobody.contains(w)).toList();
-    if (who.isNotEmpty && named.isNotEmpty && who.join().length > 1) {
+    // The same title to the second is the same song, whatever way the band's name is written there.
+    final twin = off >= 0 && off <= 3000 && titleWays(s.title).any((w) => titleWays(f.title).any((x) => x.join() == w.join()));
+    if (!twin && who.isNotEmpty && named.isNotEmpty && who.join().length > 1) {
       final a = who.join(), b = named.join(), all = '$b|${title.join()}|${mWords(path).join()}';
       if (!all.contains(a) && !a.contains(b) && !mWords(s.artist).any((w) => w.length > 2 && named.contains(w))) return Verdict.wrong;
     }

@@ -79,37 +79,56 @@ jobs:
     with:
       os: ${{ matrix.os }}
 
+  # Files are replaced one by one on a release that stays up. (Deleting it first once left nothing to download when
+  # GitHub then refused to make the new one.) Android doesn't wait for the iPhone.
   release:
-    needs: [android, ios]
-    if: always() && needs.android.result == 'success'
+    needs: android
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      # Each build lands in its own folder. (Merging them wrote two BadWolf.ipa files over each other and corrupted it.)
       - uses: actions/download-artifact@v4
-      - name: Pick one good iPhone build
+        with:
+          name: apk
+      - name: Publish Android
         run: |
-          cp apk/BadWolf.apk . || true
-          for f in ipa-*/BadWolf.ipa; do
-            if unzip -tq "$f" >/dev/null 2>&1; then cp "$f" BadWolf.ipa; break; fi
-          done
-          ls -l BadWolf.*
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # No new iPhone build this time (Mac machines busy)? Keep the last one rather than leaving none.
-          if [ ! -f BadWolf.ipa ]; then gh release download flutter -p BadWolf.ipa -R ${{ github.repository }} || true; fi
-          gh release delete flutter --yes --cleanup-tag -R ${{ github.repository }} || true
-          sleep 5
-          gh release create flutter -R ${{ github.repository }} --target ${{ github.sha }} \
-            --title "Bad Wolf for Android and iPhone" \
-            --notes "BadWolf.apk installs on Android. BadWolf.ipa is unsigned: install it with SideStore, which signs it with your Apple ID." \
-            $(ls BadWolf.apk BadWolf.ipa 2>/dev/null)
-          # GitHub sometimes leaves a replaced release as a hidden draft. Make sure anyone can see it, or fail loudly.
+          unzip -tq BadWolf.apk
+          if gh release view flutter >/dev/null 2>&1; then
+            gh release upload flutter BadWolf.apk --clobber
+          else
+            # From the newest main: GitHub refuses an older commit when the workflows changed since.
+            gh release create flutter BadWolf.apk --target main --title "Bad Wolf for Android and iPhone" \
+              --notes "BadWolf.apk installs on Android. BadWolf.ipa is unsigned: install it with SideStore, which signs it with your Apple ID."
+          fi
+          # GitHub sometimes leaves a new release as a hidden draft. Make sure anyone can see it, or fail loudly.
           for n in 1 2 3 4 5 6; do
             sleep 5
-            if gh api repos/${{ github.repository }}/releases/tags/flutter -q .draft 2>/dev/null | grep -qx false; then echo "The release is public."; exit 0; fi
-            gh release edit flutter --draft=false -R ${{ github.repository }} || true
+            gh release edit flutter --draft=false --latest || true
+            if gh api repos/$GH_REPO/releases/tags/flutter -q .draft 2>/dev/null | grep -qx false; then echo "The release is public."; exit 0; fi
           done
           echo "::error::The release is still hidden. Publish it by hand on the Releases page."
           exit 1
+
+  release-iphone:
+    needs: [release, ios]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Each build lands in its own folder. (Merging them wrote two BadWolf.ipa files over each other and corrupted it.)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ipa-*
+      - name: Publish iPhone
+        run: |
+          for f in ipa-*/BadWolf.ipa; do
+            if [ -f "$f" ] && unzip -tq "$f" >/dev/null 2>&1; then
+              cp "$f" BadWolf.ipa
+              gh release upload flutter BadWolf.ipa --clobber
+              exit 0
+            fi
+          done
+          echo "::warning::GitHub had no Mac for the iPhone build this time, so the iPhone file is unchanged."

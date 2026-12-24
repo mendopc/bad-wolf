@@ -1214,7 +1214,12 @@ function musicFit(rel, artist, title, album) {
     const c = musicWords(plainName(album));
     // A DJ's mix has the song cut up between others.
     if (/\b(dj|dmc|mixed|megamix|mega ?mix|monsterjam|mixtape|mash ?up|warm ?up|continuous|remixes|workout|bpm|karaoke|tribute|made famous)\b/i.test(n) && !/\b(dj|mix|remix)\b/i.test(album)) return '';
-    return c.length > 1 && c.join('').length > 7 && inOrder(have, c) >= 0 ? 'va' : '';
+    // And its name has to be all of a part of the title: "Essential 90s" isn't "Essential 90s Warm Up Party".
+    const extra = /^(\d+|va|various|artists?|mp3|flac|web|cd|cds|320|v0|kbps|vbr|cbr|ost|soundtrack|original|motion|picture|music|from|deluxe|edition|album|retail|\d+cd|remastered|lossless|m4a|aac|24bit|16bit)$/;
+    const parts = nameParts(raw.replace(/\./g, /\s/.test(raw.trim()) ? '.' : '_')), by = new Map();
+    for (const [w, k] of parts) if (!extra.test(w)) by.set(k, [...(by.get(k) ?? []), w]);
+    const name = c.filter((w) => !extra.test(w)).join(' ');
+    return c.length > 1 && name.length > 9 && [...by.values()].some((l) => l.join(' ') === name) ? 'va' : '';
   }
   const at = inOrder(have, who);
   // "N Sync" for NSYNC, "Blink182" for Blink 182.
@@ -1252,7 +1257,14 @@ function musicFit(rel, artist, title, album) {
     if (other && !new RegExp('\\b' + other[1] + '\\b', 'i').test(title)) return '';
     return 'song';
   }
-  if (/\b(discograph\w*|discografia|collection|complete|anthology|all albums|studio albums|essentials?|greatest hits|best of|albums)\b/i.test(n)) return 'disco';
+  if (/\b(discograph\w*|discografia|collection|complete|anthology|all albums|studio albums|essentials?|greatest hits|best of|albums)\b/i.test(n)) {
+    // "The Paradox Twin - Discography" isn't by The Paradox: the name has to stop where the band's does.
+    const parts = nameParts(raw.replace(/\./g, /\s/.test(raw.trim()) ? '.' : '_')), w = parts.map((x) => x[0]);
+    const after = /^(\d+|discogra\w*|collection|complete|anthology|all|studio|essentials?|greatest|best|hits|full|albums?|mp3|flac|320|the|of|and|feat|ft|web|cd|cds|lossless|deluxe|very|ultimate|definitive|singles|eps?|lps?|music)$/;
+    const wj = w.join('');
+    for (let i = 0; i + who.length <= w.length; i++) if (who.every((x, k) => w[i + k] === x)) { const e = i + who.length; if (e >= w.length || parts[e][1] !== parts[e - 1][1] || after.test(w[e])) return 'disco'; }
+    return at < 0 || !who.every((x) => w.includes(x)) ? (wj.startsWith(who.join('')) ? 'disco' : '') : '';
+  }
   return '';
 }
 
@@ -1298,6 +1310,7 @@ function takes({ nzb, seeds, size, fit, format, site }, sure) {
   const mb = size > 0 ? size / 1e6 : { song: 12, album: 150, va: 250 }[fit] ?? 3000;
   let t = (nzb ? 60 : 25) + mb / speedOf(speedKey(nzb, seeds));
   if (format === 'FLAC') t *= 1.4; // an MP3 when there's a choice
+  if (fit === 'disco') t *= 1.3;
   if (fit === 'va') t = t * 4 + 120; // the band's own album before something by all sorts of artists
   if (mb > 300) t *= 1 + (mb - 300) / 250; // a big album only when there's nothing smaller, however fast Usenet is
   // A site's number is often old, and one or two on it usually means nobody is left.
@@ -1307,7 +1320,8 @@ function takes({ nzb, seeds, size, fit, format, site }, sure) {
 }
 const HUGE = 2e9, TOO_BIG = 3e9;
 // Everything by an artist, or anything that size: only when there's nothing smaller.
-const isHuge = (c) => c.fit === 'disco' || c.size > HUGE;
+// A band with two albums has a small one: that's as good as an album.
+const isHuge = (c) => c.size > HUGE || (c.fit === 'disco' && !(c.size > 0 && c.size < 800e6));
 
 function musicScore(rel, fit) {
   const t = takes({ nzb: rel.usenet, seeds: rel.seeders ?? 0, size: rel.size, fit, format: musicFormat(rel.title ?? ''), site: rel.indexer }, false);
@@ -2239,7 +2253,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.2',
+  version: '2.4.3',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

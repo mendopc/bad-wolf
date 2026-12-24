@@ -52,6 +52,8 @@ class _Stopped implements Exception {}
 
 class _Later implements Exception {}
 
+class _Skipped implements Exception {}
+
 class SeriesGet extends ChangeNotifier {
   final String series;
   final List<WantedBook> books;
@@ -104,7 +106,7 @@ class SeriesGet extends ChangeNotifier {
   static const _key = 'whole_series';
   void _save() {
     if (current.value != this) return;
-    Store.p.setString(_key, jsonEncode({'s': series, 'step': step.name, 'b': [for (final b in books) b.toJson()]}));
+    Store.p.setString(_key, jsonEncode({'s': series, 'step': step.name, 'b': [for (final b in books) b.toJson()], 'sent': {for (final e in _sent.entries) e.key: [e.value.$1, e.value.$2]}}));
   }
 
   static void restore() {
@@ -112,6 +114,9 @@ class SeriesGet extends ChangeNotifier {
       final j = jsonDecode(Store.p.getString(_key) ?? 'null');
       if (j is! Map || current.value != null) return;
       final g = SeriesGet('${j['s']}', [for (final b in j['b'] as List) WantedBook.fromJson(b as Map)])..step = Step.values.byName('${j['step']}');
+      for (final e in ((j['sent'] ?? const {}) as Map).entries) {
+        g._sent['${e.key}'] = ('${(e.value as List)[0]}', (e.value as List)[1] as int);
+      }
       if (g.step == Step.done || g.step == Step.choose) return close();
       for (final b in g.books) {
         if (b.state == Got.searching) b.state = Got.waiting;
@@ -180,7 +185,7 @@ class SeriesGet extends ChangeNotifier {
       }
       if (b.copies.isEmpty) {
         b.state = Got.none;
-        b.note = 'No ${b.audio ? 'audiobook' : 'ebook'} found that is clearly this book';
+        b.note = _onlyBad.remove(b) ? 'The only copy found is broken: TorBox couldn\u2019t finish it' : 'No ${b.audio ? 'audiobook' : 'ebook'} found that is clearly this book';
       } else {
         b.state = Got.found;
       }
@@ -212,6 +217,7 @@ class SeriesGet extends ChangeNotifier {
       }
       if (paused) return true;
       if (feed.unreachable) return false;
+      if (copiesOf(feed, title: b.title, author: b.author, series: series, audio: b.audio).isEmpty && copiesOf(feed, title: b.title, author: b.author, series: series, audio: b.audio, broken: true).isNotEmpty) _onlyBad.add(b);
       b.copies = copiesOf(feed, title: b.title, author: b.author, series: series, audio: b.audio);
       // One pack can hold several of the books: no need to look for those again.
       for (final o in wanted) {
@@ -234,6 +240,12 @@ class SeriesGet extends ChangeNotifier {
 
   // ---- getting ----
 
+  final _onlyBad = <WantedBook>{};
+  bool _skip = false, _quick = false;
+
+  /// Leaves the book it's working on and goes to the next one.
+  void skip() => _skip = true;
+
   final _sent = <String, (String, int)>{}; // a pack is sent to TorBox once, however many of its books are wanted
 
   Future<void> get() async {
@@ -245,9 +257,14 @@ class SeriesGet extends ChangeNotifier {
     problem = '';
     unawaited(_awake(true));
     _changed();
-    for (final b in wanted) {
+    // First everything that comes quickly. What TorBox needs longer for gets its full time after the others.
+    final line = wanted.where((b) => b.state == Got.found).toList(), slow = <WantedBook>{};
+    for (var k = 0; k < line.length; k++) {
+      final b = line[k];
       if (paused) break;
       if (b.state != Got.found) continue;
+      _quick = !slow.contains(b) && line.length - k > 1;
+      _skip = false;
       b.state = Got.getting;
       b.progress = 0;
       while (true) {
@@ -260,10 +277,28 @@ class SeriesGet extends ChangeNotifier {
         } on _Stopped {
           b.state = Got.found;
           b.note = '';
+        } on _Skipped {
+          b.state = Got.failed;
+          b.note = 'You skipped it';
         } on _Later {
-          b.state = Got.later;
-          b.note = 'Still downloading in your TorBox';
+          if (_quick) {
+            slow.add(b);
+            line.add(b);
+            b.state = Got.found;
+            b.note = 'TorBox needs longer, so the others go first';
+          } else if (b.tried + 1 < b.copies.length) {
+            b.tried++; // it isn't moving: try the next best copy
+            continue;
+          } else {
+            b.state = Got.later;
+            b.note = 'Still downloading in your TorBox';
+          }
         } catch (x) {
+          if (x is TorBoxFailed && b.copy != null) {
+            final s = b.copy!.r.src;
+            BadCopies.add(s);
+            _sent.remove(s.infoHash.isNotEmpty ? s.infoHash : s.url);
+          }
           Problems.add('Series', "Couldn't get ${b.title}: $x");
           b.note = plainWhy(x);
           b.tried++;
@@ -315,6 +350,7 @@ class SeriesGet extends ChangeNotifier {
     var misses = 0;
     while (true) {
       if (paused) throw _Stopped();
+      if (_skip) throw _Skipped();
       try {
         final t = await TorBox.torrent(Store.apiKey, id, kind: kind);
         misses = 0;
@@ -324,12 +360,17 @@ class SeriesGet extends ChangeNotifier {
           moved = DateTime.now();
         }
         b.progress = t.$2 * 0.9;
-        b.note = t.$2 > 0 ? 'TorBox is downloading it, ${(t.$2 * 100).round()}%' : 'Waiting for TorBox';
+        final secs = DateTime.now().difference(began).inSeconds;
+        final time = '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
+        b.note = t.$2 >= 0.995 ? 'TorBox is finishing it up, $time' : (t.$2 > 0 ? 'TorBox is downloading it, ${(t.$2 * 100).round()}%' : 'Waiting for TorBox, $time');
         _changed();
+      } on TorBoxFailed {
+        rethrow;
       } catch (_) {
         if (++misses > 8) rethrow; // it can take a moment to show up
       }
       final now = DateTime.now();
+      if (_quick && now.difference(began).inSeconds >= 45) throw _Later();
       if (now.difference(moved).inMinutes >= 3 || now.difference(began).inMinutes >= 15) throw _Later();
       await Future<void>.delayed(const Duration(seconds: 3));
     }
@@ -543,7 +584,16 @@ class _WholeSeriesPageState extends State<WholeSeriesPage> {
         ]),
       ),
       if (g.problem.isNotEmpty) _say(g.problem, color: C.amber),
-      if (g.paused) _button('Continue', g.resume, primary: true, icon: Icons.play_arrow) else _button('Pause', g.stop, icon: Icons.pause),
+      if (g.paused)
+        _button('Continue', g.resume, primary: true, icon: Icons.play_arrow)
+      else
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: Row(children: [
+            Expanded(child: PillButton('Pause', icon: Icons.pause, onTap: g.stop)),
+            if (!looking) ...[const SizedBox(width: 10), Expanded(child: PillButton('Skip this one', icon: Icons.skip_next, onTap: g.skip))],
+          ]),
+        ),
       _say(g.paused ? '' : 'You can leave this page and use the app. Keep Bad Wolf open: iPhones pause apps in the background, and it goes on when you come back.'),
       for (final b in g.wanted) _row(b),
       _cancel(),
@@ -662,7 +712,7 @@ class _WholeSeriesPageState extends State<WholeSeriesPage> {
       Got.have || Got.added => (Icons.check_circle, C.accent, 'Added'),
       Got.waiting => (Icons.schedule, C.muted, 'Waiting'),
       Got.searching => (Icons.search, C.blue, 'Looking for it'),
-      Got.found => (Icons.task_alt, C.accent, g.step == Step.getting ? 'Next up' : 'Found: ${b.copy?.why ?? ''}'),
+      Got.found => (Icons.task_alt, C.accent, g.step == Step.getting ? (b.note.isEmpty ? 'Next up' : b.note) : 'Found: ${b.copy?.why ?? ''}'),
       Got.none => (Icons.search_off, C.amber, b.note),
       Got.getting => (Icons.downloading, C.blue, b.note),
       Got.later => (Icons.cloud_download_outlined, C.amber, b.note),

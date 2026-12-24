@@ -2060,6 +2060,30 @@ class Covers {
 
 // ---------- TorBox (the user's own account) ----------
 
+/// TorBox gave up on a download: it will never finish.
+class TorBoxFailed implements Exception {
+  final String state, kind;
+  const TorBoxFailed(this.state, this.kind);
+
+  static bool isFailed(String state) => RegExp(r'fail|error|abort|cannot be completed|missing', caseSensitive: false).hasMatch(state);
+
+  @override
+  String toString() => kind == 'usenet' && RegExp(r'abort|cannot be completed|incomplete|missing|repair', caseSensitive: false).hasMatch(state)
+      ? 'This copy is broken: parts of it are gone from Usenet, so TorBox stopped'
+      : 'TorBox couldn\'t finish this copy (${state.split(' - ').first})';
+}
+
+/// Copies that failed in TorBox, so they aren't picked again.
+class BadCopies {
+  static String key(AddonSource s) => s.infoHash.isNotEmpty ? s.infoHash : '${s.release}|${s.size}'.toLowerCase();
+  static List<String> _all() => Store.p.getStringList('bad_copies') ?? [];
+  static bool has(AddonSource s) => _all().contains(key(s));
+  static void add(AddonSource s) {
+    final k = key(s);
+    if (k.length > 1) Store.p.setStringList('bad_copies', [k, ..._all().where((x) => x != k)].take(300).toList());
+  }
+}
+
 class TbDownload {
   final String kind;
   final int id;
@@ -2072,8 +2096,7 @@ class TbDownload {
   const TbDownload(this.kind, this.id, this.name, this.progress, this.size, this.state, this.finished, this.created);
 
   bool get failed {
-    final s = state.toLowerCase();
-    return s.contains('fail') || s.contains('error');
+    return !finished && TorBoxFailed.isFailed(state);
   }
 }
 
@@ -2293,6 +2316,9 @@ class TorBox {
     if (d is! Map) throw Exception(kind == 'usenet' ? 'That Usenet download is not in your TorBox' : 'That torrent is not in your TorBox');
     final name = Meta.decode((d['name'] ?? '').toString());
     final ready = d['download_finished'] == true || d['download_present'] == true;
+    final state = '${d['download_state'] ?? ''}';
+    // A download that failed can still say 100%: only its state gives it away.
+    if (!(d['download_present'] == true && ((d['files'] ?? const []) as List).isNotEmpty) && TorBoxFailed.isFailed(state)) throw TorBoxFailed(state, kind);
     final files = <TbFile>[];
     for (final f in ((d['files'] ?? []) as List)) {
       if (f is! Map) continue;

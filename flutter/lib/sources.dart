@@ -389,7 +389,7 @@ class Copy {
 
 /// The copies that are clearly this book in English, best first: ready ones, then packs that hold it, then the rest.
 /// Shortened recordings, single parts, other languages and names that leave room for doubt are not in here.
-List<Copy> copiesOf(SourceFeed f, {required String title, required String author, String series = '', bool audio = false}) {
+List<Copy> copiesOf(SourceFeed f, {required String title, required String author, String series = '', bool audio = false, bool broken = false}) {
   final out = <(int, int, Copy)>[];
   var i = 0;
   for (final r in [...f.good, ...f.slow]) {
@@ -397,6 +397,7 @@ List<Copy> copiesOf(SourceFeed f, {required String title, required String author
     final s = r.src;
     if (!(s.toTorBox || s.usenet || (s.kind == 'epub' && !audio)) || _kindOf(s, f.audio).$1 != audio) continue;
     if (!const {'', 'English'}.contains(languageOf(s.release, given: s.language, known: '$title $author $series'))) continue;
+    if (!broken && BadCopies.has(s)) continue; // it already failed in TorBox
     if (abridgedOf(s.release) == 'Abridged' || (partOf(s.release).isNotEmpty && partOf(title).isEmpty)) continue;
     final fit = fitOf(title, author, s.release, series: series, pack: s.pack || s.detail.startsWith('Series pack'));
     Copy? c;
@@ -410,7 +411,7 @@ List<Copy> copiesOf(SourceFeed f, {required String title, required String author
     out.add(((c.ready ? 0 : (r.speed == Speed.slow ? 40 : 20)) + (c.inside ? 5 : 0) + odd, i, c));
   }
   out.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
-  return [for (final x in out.take(4)) x.$3];
+  return [for (final x in out.take(6)) x.$3];
 }
 
 /// Sends a copy to TorBox and says which download it became.
@@ -587,7 +588,7 @@ class _CopiesPanelState extends State<CopiesPanel> {
   /// recordings, single parts and copies that may never finish only win when there's nothing else.
   RankedSource? _bestOf(List<RankedSource> l) {
     int off(RankedSource r) =>
-        (const {'', 'English'}.contains(_lang(r)) ? 0 : 8) + (abridgedOf(r.src.release) == 'Abridged' ? 4 : 0) + (partOf(r.src.release).isNotEmpty && partOf(widget.title).isEmpty ? 4 : 0) + (r.speed == Speed.slow ? 2 : 0);
+        (const {'', 'English'}.contains(_lang(r)) ? 0 : 8) + (abridgedOf(r.src.release) == 'Abridged' ? 4 : 0) + (partOf(r.src.release).isNotEmpty && partOf(widget.title).isEmpty ? 4 : 0) + (r.speed == Speed.slow ? 2 : 0) + (BadCopies.has(r.src) ? 16 : 0);
     RankedSource? best;
     for (final r in l) {
       if (best == null || off(r) < off(best)) best = r;
@@ -1170,6 +1171,7 @@ Widget _tags(RankedSource r, bool audioPage, {bool pack = false, String language
     if (language.isNotEmpty) tag(language, fg: language == 'English' ? C.blue : C.amber, icon: Icons.translate),
     if (editionOf(s.release, title) case final e when e.isNotEmpty) tag(e),
     if (isAudio && recordingOf(s.release) == 'Dramatized') tag('Dramatized', fg: C.pink),
+    if (BadCopies.has(s)) tag('Broken', bg: const Color(0xFF4A2226), fg: C.red, icon: Icons.error_outline),
     if (part.isNotEmpty) tag(part, fg: C.amber),
     if (length.isNotEmpty) tag(length, fg: length == 'Abridged' ? C.amber : C.muted),
     if (narrator.isNotEmpty) tag(narrator, fg: C.purple, icon: Icons.mic_none),
@@ -1442,7 +1444,7 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick?
     return;
   }
   if (!context.mounted) return;
-  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!));
+  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, src: s));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files, inside: inside);
 }
@@ -1488,7 +1490,7 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title,
     return;
   }
   if (!context.mounted) return;
-  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet'));
+  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet', src: s));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files, kind: 'usenet', inside: inside);
 }
@@ -1722,7 +1724,8 @@ Future<void> _openFromTorBox(BuildContext context, int id, List<TbFile> files, {
 class _TorBoxWait extends StatefulWidget {
   final int id;
   final String kind; // 'torrents' or 'usenet'
-  const _TorBoxWait(this.id, {this.kind = 'torrents'});
+  final AddonSource? src;
+  const _TorBoxWait(this.id, {this.kind = 'torrents', this.src});
   @override
   State<_TorBoxWait> createState() => _TorBoxWaitState();
 }
@@ -1734,6 +1737,7 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
   String? error;
   int checks = 0;
   int emptyChecks = 0;
+  String? dead; // it failed for good
 
   @override
   void initState() {
@@ -1773,6 +1777,11 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
         name = t.$3;
         error = null;
       });
+    } on TorBoxFailed catch (x) {
+      // It will never finish: stop looking, say so, and don't offer this copy first again.
+      timer?.cancel();
+      if (widget.src != null) BadCopies.add(widget.src!);
+      if (mounted) setState(() => dead = '$x. Pick another copy.');
     } catch (x) {
       // TorBox can take a moment to list a torrent it just accepted.
       if (mounted && ++checks > 3) setState(() => error = x.toString().replaceFirst('Exception: ', ''));
@@ -1784,19 +1793,22 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
   @override
   Widget build(BuildContext context) => AlertDialog(
         backgroundColor: C.panel,
-        title: const Text('Getting it from TorBox', style: TextStyle(color: Colors.white)),
+        title: Text(dead == null ? 'Getting it from TorBox' : 'This copy didn\u2019t work', style: const TextStyle(color: Colors.white)),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (name.isNotEmpty) Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted)),
           const SizedBox(height: 12),
+          if (dead != null) Text(dead!, style: const TextStyle(color: C.text, height: 1.4)) else ...[
           LinearProgressIndicator(value: progress > 0 ? progress.clamp(0.0, 1.0).toDouble() : null),
           const SizedBox(height: 8),
-          Text(progress > 0 ? '${(progress * 100).round()}%' : 'Waiting for TorBox…', style: const TextStyle(color: Colors.white)),
+          Text(progress >= 0.995 ? 'TorBox is finishing it up\u2026' : progress > 0 ? '${(progress * 100).round()}%' : 'Waiting for TorBox…', style: const TextStyle(color: Colors.white)),
           if (error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(error!, style: const TextStyle(color: C.red))),
           const SizedBox(height: 8),
           const Text('Most books are ready in seconds. If not, you can leave this; it keeps going in TorBox and shows in Downloads.',
               style: TextStyle(color: C.muted, fontSize: 12)),
+          ],
         ]),
         actions: [
+          if (dead != null) TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK')) else
           TextButton(
             onPressed: () {
               timer?.cancel();

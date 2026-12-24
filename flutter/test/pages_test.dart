@@ -387,6 +387,36 @@ void main() {
     await done(t);
   });
 
+  testWidgets('a copy that failed in TorBox: the next one is used, and it is not picked again', (t) async {
+    await prefs();
+    final had = SeriesGet.fetch;
+    AddonSource src(String name) => AddonSource(const Addon('http://x/', 'x', 'X', '', '', [], false, true, sources: true), 'X', 'nzb', 'http://x/$name', '', const [], release: name, size: 900000);
+    final bad = src('The Demigod Files by Rick Riordan EPUB'), good = src('The Demigod Files - Rick Riordan epub');
+    WantedBook book(String n, List<AddonSource> l) => WantedBook(n, 'Rick Riordan', '', null, false, state: Got.found)..copies = [for (final s in l) Copy(RankedSource(s, Speed.usenet, 0))];
+    final used = <String>[];
+    SeriesGet.fetch = (g, b) async {
+      used.add(b.copy!.r.src.release);
+      if (b.copy!.r.src.release == bad.release) throw const TorBoxFailed('failed (Aborted, cannot be completed - https://sabnzbd.org/not-complete)', 'usenet');
+    };
+    final g = SeriesGet('Percy Jackson', [book('The Demigod Files', [bad, good]), book('Greek Gods', [bad])]);
+    await g.get();
+    expect(used, [bad.release, good.release, bad.release]);
+    expect([for (final b in g.books) b.state], [Got.added, Got.failed]);
+    expect(g.books[1].note, startsWith('This copy is broken'));
+    expect(BadCopies.has(bad), isTrue);
+    expect(BadCopies.has(good), isFalse);
+    // The same search again: the broken copy is left out.
+    final feed = SourceFeed([Stream.value([bad])]);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(copiesOf(feed, title: 'The Demigod Files', author: 'Rick Riordan'), isEmpty);
+    expect(copiesOf(feed, title: 'The Demigod Files', author: 'Rick Riordan', broken: true), hasLength(1));
+    expect(TorBoxFailed.isFailed('completed'), isFalse);
+    expect(TorBoxFailed.isFailed('downloading'), isFalse);
+    SeriesGet.close();
+    SeriesGet.fetch = had;
+    await done(t);
+  });
+
   testWidgets('labels sit in the middle of their buttons', (t) async {
     await prefs();
     await phone(t, Scaffold(body: Column(children: [

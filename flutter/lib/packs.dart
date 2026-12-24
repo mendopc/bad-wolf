@@ -669,6 +669,7 @@ Future<Ebook> fetchBook(String key, String kind, int id, TbFile f) async {
 String plainWhy(Object x) {
   final s = '$x'.replaceFirst('Exception: ', '');
   if (x is TimeoutException) return 'The download took too long';
+  if (x is TorBoxFailed) return s;
   if (RegExp(r'^HTTP \d+').hasMatch(s)) return 'TorBox answered with an error ($s)';
   if (RegExp(r'SocketException|ClientException|HandshakeException|Connection').hasMatch('${x.runtimeType} $s')) return 'The connection dropped';
   final short = s.split('\n').first;

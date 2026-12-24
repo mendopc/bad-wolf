@@ -748,8 +748,8 @@ void main() {
     for (var i = 0; i < 12; i++) {
       await t.pump(const Duration(milliseconds: 80));
     }
-    // ignore: avoid_print
-    print('EXCEPTIONDBG ${[for (final w in t.widgetList<Text>(find.byType(Text))) w.data].join('|')}');
+    expect(find.text('Day by day'), findsOneWidget);
+    expect(find.text('Your notes'), findsOneWidget);
     await t.tap(find.byTooltip('The next book'));
     for (var i = 0; i < 20; i++) {
       await t.pump(const Duration(milliseconds: 100));
@@ -779,6 +779,8 @@ void main() {
     await t.tap(find.text('Save').first);
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
+    // ignore: avoid_print
+    print('EXCEPTIONDBG ${[for (final w in t.widgetList<Text>(find.byType(Text))) w.data].join('|')} ## ${[for (final x in Log.all()) x.title]} ## ${[for (final w in t.widgetList<TextField>(find.byType(TextField))) w.controller?.text]}');
     final b = Log.all().firstWhere((x) => x.title == 'Hatchet');
     expect((b.series, b.number, b.pages, b.time, b.typed, Stats.readMs), ('Brian\u2019s Saga', 1.0, 195, 12600, true, 0));
     await phone(t, EditReadPage(book: b));

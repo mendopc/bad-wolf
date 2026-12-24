@@ -804,7 +804,7 @@ class _OpenBookPageState extends State<OpenBookPage> with TickerProviderStateMix
   Widget _book(double pw, double ph) {
     final v = _open.value;
     final fly = Curves.easeOutCubic.transform((v / 0.34).clamp(0.0, 1.0).toDouble());
-    final o = Curves.easeInOutCubic.transform(((v - 0.34) / 0.66).clamp(0.0, 1.0).toDouble()); // the front cover
+    final o = v >= 1 ? 1.0 : Curves.easeInOutCubic.transform(((v - 0.34) / 0.66).clamp(0.0, 1.0).toDouble()); // the front cover
     final t = Curves.easeInOutCubic.transform(_turn.value); // the page
     // From its place on the shelf to the middle of the screen, unless it's the next one while a book is open.
     var shift = Offset.zero, scale = 1.0;

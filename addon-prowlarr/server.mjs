@@ -1221,7 +1221,8 @@ function musicSearch(q, onBatch, alive = () => true, fast = false) {
   }
   let run = musicRunning.get(k);
   if (!run) {
-    run = { rels: [], waiting: new Set() };
+    run = { rels: [], waiting: new Set([{ onBatch, alive }]) };
+    musicRunning.set(k, run);
     let failed = false;
     const got = (rels) => {
       run.rels.push(...rels);
@@ -1241,9 +1242,10 @@ function musicSearch(q, onBatch, alive = () => true, fast = false) {
         Promise.all(late).then(keep, () => {});
         while (musicKept.size > 800) musicKept.delete(musicKept.keys().next().value);
       });
-    musicRunning.set(k, run);
-  } else if (run.rels.length) onBatch([...run.rels]);
-  run.waiting.add({ onBatch, alive });
+  } else {
+    if (run.rels.length) onBatch([...run.rels]);
+    run.waiting.add({ onBatch, alive });
+  }
   return run.done;
 }
 

@@ -273,7 +273,7 @@ class Store {
   }
 
   // ---------- backup ----------
-  static const _noBackup = {'api_key'};
+  static const _noBackup = {'api_key', 'whole_series'};
 
   /// Everything the app remembers except the TorBox key, as one JSON text.
   static String backup() {

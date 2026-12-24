@@ -15,6 +15,7 @@ import 'reader.dart';
 import 'screens.dart';
 import 'sync.dart';
 import 'ui.dart';
+import 'whole.dart';
 
 // ---------- one book on the shelf: its ebook, its audiobook, or both ----------
 
@@ -1320,6 +1321,19 @@ Future<void> seriesMenu(BuildContext context, String name) async {
   await deleteWorks(context, s.works, 'Delete the whole “${s.name}” series?');
 }
 
+/// A series from your library, ready to look for the ebooks and audiobooks you don't have.
+SeriesGet missingOf(Shelf s) => SeriesGet.of(s.name, [
+      for (final x in s.slots)
+        if (x.listed != null || x.work != null)
+          (
+            book: Ebook(0, x.listed?.book.title ?? x.title, x.listed?.book.author.isNotEmpty ?? false ? x.listed!.book.author : (x.work?.author ?? s.author), x.work?.cover ?? x.listed?.book.cover ?? '', ''),
+            number: x.number,
+            year: x.listed?.year ?? 0,
+            ebook: x.work?.e != null,
+            audio: x.work?.b != null,
+          ),
+    ]);
+
 /// A series in your library: how far you are, what's next, and every book in order.
 class ShelfPage extends StatelessWidget {
   final String name;
@@ -1383,6 +1397,11 @@ class ShelfPage extends StatelessWidget {
                 )
               else
                 const Padding(padding: EdgeInsets.fromLTRB(24, 20, 24, 0), child: Text("You've finished every book here.", textAlign: TextAlign.center, style: TextStyle(color: C.accent, fontSize: 15, fontWeight: FontWeight.w600))),
+              if (s.complete && Addons.enabled().any((a) => a.sources))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: PillButton('Find missing books', icon: Icons.playlist_add, onTap: () => openSeriesGet(context, missingOf(s))),
+                ),
               sectionTitle(s.complete ? 'All ${s.slots.length} books in order' : 'In your library'),
               for (final x in s.slots)
                 if (x.work case final w?)

@@ -12,7 +12,8 @@ import 'package:bad_wolf/pages.dart';
 import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/screens.dart';
 import 'package:bad_wolf/ui.dart';
-import 'package:flutter/material.dart';
+import 'package:bad_wolf/whole.dart';
+import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -162,6 +163,31 @@ void main() {
       await t.pump(const Duration(milliseconds: 300));
       t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(420);
     });
+    SeriesGet whole() => SeriesGet.of('The Tidebound Saga', [for (var i = 0; i < 5; i++) (book: listed[i].book, number: i + 1.0, year: 2015, ebook: i < 2, audio: false)]);
+    await shot('whole1', WholeSeriesPage(whole()));
+    final going = whole()..step = Step.getting;
+    for (final (i, b) in going.books.indexed) {
+      b.on = !b.audio;
+      if (i == 4) b.state = Got.added;
+      if (i == 6) {
+        b.state = Got.getting;
+        b.note = 'TorBox is downloading it, 40%';
+        b.progress = 0.4;
+      }
+      if (i == 8) b.state = Got.waiting;
+    }
+    await shot('whole2', WholeSeriesPage(going));
+    SeriesGet.current.value = going;
+    shellTab.value = 2;
+    await shot('wholebar', const Shell());
+    SeriesGet.current.value = null;
+    final over = whole()..step = Step.done;
+    for (final (i, b) in over.books.indexed) {
+      if (b.state == Got.have) continue;
+      b.state = i == 8 || i == 7 ? Got.none : Got.added;
+      if (b.state == Got.none) b.note = 'No ${b.audio ? 'audiobook' : 'ebook'} found that is clearly this book';
+    }
+    await shot('whole3', WholeSeriesPage(over));
     await shot('linkcard', page(const [LinkCard('magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=Dune+by+Frank+Herbert')]));
     Audio.chapters = [for (var i = 1; i <= 20; i++) Chapter('Chapter $i', 'http://x/$i.mp3')];
     Audio.current.value = Store.library().firstWhere((b) => b.id == 'addon:y:0');

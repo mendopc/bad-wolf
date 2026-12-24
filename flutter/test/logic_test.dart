@@ -1,3 +1,4 @@
+import 'package:bad_wolf/like.dart';
 import 'package:bad_wolf/importer.dart';
 import 'package:archive/archive.dart';
 import 'dart:convert';
@@ -407,5 +408,19 @@ void main() {
     expect(at(1).title, 'Strange Dogs');
     expect(at(2).author, 'James S. A. Corey');
     expect(at(3).title, 'Drive (short)');
+  });
+
+  test('more like this leaves out what you have and what does not fit', () async {
+    CatBook b(int i, String t, String a, [String s = '']) => CatBook(Ebook(i, t, a, '', 'ol:$i'), series: s);
+    expect(tellingSubjects(['Fiction', 'Space warfare', 'nyt:x=1', 'space warfare', 'Accessible book', 'Interplanetary voyages']), ['Space warfare', 'Interplanetary voyages']);
+    final found = [
+      b(1, 'Leviathan Wakes', 'James S. A. Corey', 'The Expanse'), b(2, 'Red Rising', 'Pierce Brown', 'Red Rising Saga'), b(3, 'Golden Son', 'Pierce Brown', 'Red Rising Saga'), //
+      b(4, 'The Martian', 'Andy Weir'), b(5, 'Dune Study Guide', 'Somebody'), b(6, 'Artemis', 'Andy Weir'), b(7, 'Project Hail Mary', 'Andy Weir'),
+    ];
+    var a = await sortAlike(found, title: "Caliban's War", series: 'The Expanse');
+    expect([for (final s in a.series) s.name], ['Red Rising Saga']);
+    expect([for (final x in a.books) x.title], ['The Martian', 'Artemis']);
+    a = await sortAlike(found, title: "Caliban's War", series: 'The Expanse', audio: (x) async => x.title == 'Artemis' ? x.e : null);
+    expect((a.series.length, a.books.single.title), (0, 'Artemis'));
   });
 }

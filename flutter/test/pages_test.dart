@@ -14,8 +14,9 @@ import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/screens.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:bad_wolf/ui.dart';
+import 'package:bad_wolf/whole.dart';
 import 'package:bad_wolf/reader.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -317,6 +318,72 @@ void main() {
     expect(find.text('Read'), findsOneWidget);
     expect(find.text('2 books  ·  you have 1'), findsOneWidget);
     await phone(t, SeriesPacksPage(s));
+    await done(t);
+  });
+
+  testWidgets('a whole series: pick, look, check, get, and what is missing', (t) async {
+    await prefs();
+    final had = SeriesGet.feedFor, hadFetch = SeriesGet.fetch;
+    AddonSource src(String name, {List<String> files = const [], int size = 900000}) => AddonSource(
+        const Addon('http://x/', 'x', 'X', '', '', [], false, true, sources: true), 'X', 'torrent', 'http://x/${name.hashCode}', '', const [], release: name, files: files, pack: files.isNotEmpty, seeders: 20, size: size, infoHash: name.hashCode.toRadixString(16).padLeft(40, '0'));
+    final asked = <String>[];
+    SeriesGet.feedFor = (e, audio, health) {
+      asked.add('${audio ? 'a' : 'e'}:${e.title}');
+      return SourceFeed([
+        Stream.value([
+          if (e.title == 'Shift') src(audio ? 'Shift by Hugh Howey (Unabridged) M4B' : 'Shift by Hugh Howey EPUB', size: audio ? 500000000 : 900000),
+          if (e.title == 'Shift') src('Shift by Hugh Howey German EPUB'),
+          if (e.title == 'Dust' && !audio) src('Dust by Hugh Howey EPUB'),
+        ])
+      ], audio: audio, health: health);
+    };
+    SeriesGet.fetch = (g, b) async {
+      if (b.title == 'Dust') throw Exception('HTTP 500');
+    };
+    Ebook b(int i, String n) => Ebook(i, n, 'Hugh Howey', '', 'ol:$i');
+    final g = SeriesGet.of('Silo', [
+      (book: b(1, 'Wool'), number: 1, year: 2011, ebook: true, audio: false),
+      (book: b(2, 'Shift'), number: 2, year: 2012, ebook: false, audio: false),
+      (book: b(3, 'In the Air'), number: 2.5, year: 2012, ebook: false, audio: false),
+      (book: b(4, 'Dust'), number: 3, year: 2013, ebook: false, audio: false),
+    ]);
+    await phone(t, WholeSeriesPage(g));
+    expect(find.text('#2.5  In the Air'), findsOneWidget);
+    expect(find.textContaining('Wool'), findsNothing); // starts on ebooks, and that one is here
+    expect(find.text('Find these 2'), findsOneWidget); // the short story isn't ticked
+    await t.tap(find.text('Both'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Find these 5'), findsOneWidget);
+    await t.ensureVisible(find.text('Find these 5'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Find these 5'));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.text('STEP 1 OF 2: FINDING COPIES'), findsOneWidget);
+    expect(find.text('Now looking for'), findsOneWidget);
+    expect(SeriesGet.current.value, g);
+    for (var i = 0; i < 1200 && g.step == Step.searching; i++) {
+      await t.pump(const Duration(milliseconds: 500));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    expect(g.step, Step.review);
+    expect(asked, ['a:Wool', 'e:Shift', 'a:Shift', 'e:Dust', 'a:Dust']);
+    expect([for (final x in g.wanted) x.state], [Got.none, Got.found, Got.found, Got.found, Got.none]);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Found 3 of 5. Have a look, then get them all. Untick any that look wrong.'), findsOneWidget);
+    // It is remembered, also when the app closes.
+    expect(Store.p.getString('whole_series'), contains('Silo'));
+    await g.get();
+    expect(g.step, Step.done);
+    await t.pump(const Duration(milliseconds: 300));
+    expect([for (final o in g.outcome) (o.audio, o.have, o.total)], [(false, 2, 3), (true, 1, 3)]);
+    expect(find.text('Some books are still missing'), findsOneWidget);
+    expect(find.text('2 of 3'), findsOneWidget);
+    expect(find.textContaining('TorBox answered with an error'), findsOneWidget);
+    expect(find.text('Try the missing ones again', skipOffstage: false), findsOneWidget);
+    SeriesGet.close();
+    expect(Store.p.getString('whole_series'), isNull);
+    SeriesGet.feedFor = had;
+    SeriesGet.fetch = hadFetch;
     await done(t);
   });
 

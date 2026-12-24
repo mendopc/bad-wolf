@@ -9,6 +9,7 @@ import 'pages.dart';
 import 'screens.dart';
 import 'sources.dart';
 import 'ui.dart';
+import 'whole.dart';
 
 // ---------- one book in a list of results ----------
 
@@ -614,11 +615,22 @@ class SeriesCard extends StatelessWidget {
         if (_hasSources)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: PillButton('Get several at once', height: 46, icon: Icons.checklist, onTap: () => _openPacks(context, s)),
+            child: PillButton('Get the whole series', height: 46, icon: Icons.playlist_add, onTap: () => _openWhole(context, s.name, books)),
           ),
       ]),
     );
   }
+}
+
+void _openWhole(BuildContext context, String name, List<CatBook> books, {bool ordered = false}) {
+  final works = shelfWorks(0);
+  openSeriesGet(
+      context,
+      SeriesGet.of(name, [
+        for (final (i, b) in books.indexed)
+          if (ownedWork(b, works) case final w)
+            (book: b.e, number: (b.number ?? (ordered && books.every((x) => x.number == null) ? i + 1 : null))?.toDouble(), year: b.year, ebook: w?.e != null, audio: w?.b != null),
+      ]));
 }
 
 void _openPacks(BuildContext context, CatSeries s) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SeriesPacksPage(s)));
@@ -896,7 +908,11 @@ class _SeriesPageState extends State<SeriesPage> {
           Text(busy ? 'Finding the reading order\u2026' : '${books.length} books${ordered ? ' in reading order' : ''}', textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
           const SizedBox(height: 18),
           if (!busy && _hasSources && books.length > 1)
-            Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 14), child: PillButton('Get several at once', icon: Icons.checklist, onTap: () => _openPacks(context, CatSeries(widget.s.name, widget.s.author, books)))),
+            Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 14), child: Row(children: [
+              Expanded(child: PillButton('Get the whole series', primary: true, icon: Icons.playlist_add, onTap: () => _openWhole(context, widget.s.name, books, ordered: ordered))),
+              const SizedBox(width: 8),
+              IconBox(Icons.library_books_outlined, tip: 'Series packs', onTap: () => _openPacks(context, CatSeries(widget.s.name, widget.s.author, books))),
+            ])),
           BookRows(books, numbered: ordered, mode: Store.searchIn),
         ]),
       ));

@@ -609,7 +609,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
     status.value = 'Adding ${i + 1} of ${files.length}: ${Meta.clean(_fileBase(f.name))}';
     try {
       final isPart = f.fileId >= _partBase;
-      var b = isPart ? parts[f.fileId - _partBase] : await _fetch(key, kind, id, f);
+      var b = isPart ? parts[f.fileId - _partBase] : await fetchBook(key, kind, id, f);
       // The same book twice (another format of it) is only added once.
       final dupe = added.any((x) => Meta.words(x.title).join(' ') == Meta.words(b.title).join(' ') && x.author == b.author && x.url == b.url);
       if (dupe) {
@@ -643,7 +643,7 @@ Future<void> addPack(BuildContext context, String kind, int id, List<TbFile> fil
 }
 
 /// One book of a pack. A file that won't download or open gets one more try, then the pack's other formats of that book.
-Future<Ebook> _fetch(String key, String kind, int id, TbFile f) async {
+Future<Ebook> fetchBook(String key, String kind, int id, TbFile f) async {
   Future<Ebook> get(TbFile x) async => Importer.importBytes(await Net.bytes(TorBox.fileUrl(key, kind, id, x.fileId)), x.name.split('/').last);
   try {
     return await get(f);

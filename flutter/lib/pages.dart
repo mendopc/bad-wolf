@@ -11,6 +11,7 @@ import 'comfort.dart';
 import 'data.dart';
 import 'find.dart';
 import 'importer.dart';
+import 'like.dart';
 import 'packs.dart';
 import 'player.dart';
 import 'reader.dart';
@@ -1074,6 +1075,8 @@ class AboutPage extends StatelessWidget {
           (Icons.checklist, 'Choose which books to take from a series pack'),
           (Icons.history, 'Earlier searches show right away, also when your PC is off'),
           (Icons.link, 'Paste a magnet, torrent or NZB link into Search'),
+          (Icons.playlist_add, 'Get a whole series: it finds each missing ebook or audiobook and says what it couldn\u2019t find'),
+          (Icons.recommend_outlined, 'Similar series and books on every book\u2019s page'),
           (Icons.tune, 'New settings pages, and Home rows you can drag around'),
         ])
           Padding(
@@ -1378,6 +1381,10 @@ class _EbookDetailState extends State<EbookDetail> {
           ]),
         ),
         _seriesRow(),
+        FutureBuilder<SeriesInfo?>(
+          future: series,
+          builder: (_, s) => s.connectionState == ConnectionState.waiting ? const SizedBox.shrink() : MoreLike(title: e.title, author: e.author, series: widget.series.isNotEmpty ? widget.series : (Store.ownSeries(e.id)?.$1 ?? s.data?.name ?? ''), audio: audioBook),
+        ),
       ]),
     );
   }
@@ -1592,6 +1599,7 @@ class _AudioDetailState extends State<AudioDetail> {
                 ],
               ]),
             ),
+            MoreLike(title: b.title, author: b.author, series: Store.audioSeries(b) ?? '', audio: true),
           ]);
         },
       ),

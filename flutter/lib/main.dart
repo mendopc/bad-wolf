@@ -13,6 +13,7 @@ import 'pages.dart';
 import 'player.dart';
 import 'screens.dart';
 import 'ui.dart';
+import 'whole.dart';
 
 /// Shown in place of a page (or part of one) that failed to draw, instead of a blank grey box with no way back.
 class BrokenPage extends StatelessWidget {
@@ -63,6 +64,7 @@ Future<void> main() async {
     rewindInterval: Duration(seconds: Store.skipSeconds),
   );
   await Audio.init();
+  SeriesGet.restore();
   runApp(const BadWolfApp());
   Power.start();
   // Books already in the library without a cover get one in the background.
@@ -189,6 +191,7 @@ class _ShellState extends State<Shell> {
       bottomNavigationBar: Padding(
         padding: EdgeInsets.fromLTRB(12, 0, 12, MediaQuery.paddingOf(context).bottom > 0 ? MediaQuery.paddingOf(context).bottom - 8 : 12),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SeriesGetBar(),
           const MiniPlayer(),
           ClipRRect(
             borderRadius: BorderRadius.circular(26),

@@ -267,11 +267,23 @@ class SourceFeed extends ChangeNotifier {
       _errors++;
       finish();
     }, onDone: finish, cancelOnError: true);
+    _subs.add(sub);
     // Slow indexers get most of two minutes; whatever was sent by then stays.
     limit = Timer(const Duration(seconds: 110), () {
       sub.cancel();
       finish();
     });
+  }
+
+  final _subs = <StreamSubscription<List<AddonSource>>>[];
+
+  /// Hangs up on everything still being asked.
+  void stop() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    pending = 0;
   }
 
   void _checkCached(List<AddonSource> l) {
@@ -356,6 +368,86 @@ class Past {
     }();
   }
 }
+
+/// A copy chosen for a book: the file itself, or a pack that has the book [inside].
+class Copy {
+  final RankedSource r;
+  final bool inside;
+  final int books; // in the pack
+  const Copy(this.r, {this.inside = false, this.books = 0});
+  bool get ready => r.speed == Speed.owned || r.speed == Speed.instant;
+
+  /// How soon, what it is and how big: only what its source or its files say.
+  String get why {
+    final f = r.src.formats.isNotEmpty ? r.src.formats.first : _plainFormat(_kindOf(r.src, false).$2);
+    return [_speedLabel(r).$1, f, if (inside) 'inside a $books-book pack' else copySize(r.src.size)].where((x) => x.isNotEmpty).join('  \u00b7  ');
+  }
+
+  Map<String, dynamic> toJson() => {'s': r.src.toJson(), 'sp': r.speed.name, 'o': r.ownedId, 'i': inside, 'b': books};
+  static Copy fromJson(Map j) => Copy(RankedSource(AddonSource.fromJson(j['s'] as Map), Speed.values.byName('${j['sp']}'), 0, ownedId: j['o'] as int?), inside: j['i'] == true, books: (j['b'] ?? 0) as int);
+}
+
+/// The copies that are clearly this book in English, best first: ready ones, then packs that hold it, then the rest.
+/// Shortened recordings, single parts, other languages and names that leave room for doubt are not in here.
+List<Copy> copiesOf(SourceFeed f, {required String title, required String author, String series = '', bool audio = false}) {
+  final out = <(int, int, Copy)>[];
+  var i = 0;
+  for (final r in [...f.good, ...f.slow]) {
+    i++;
+    final s = r.src;
+    if (!(s.toTorBox || s.usenet || (s.kind == 'epub' && !audio)) || _kindOf(s, f.audio).$1 != audio) continue;
+    if (!const {'', 'English'}.contains(languageOf(s.release, given: s.language, known: '$title $author $series'))) continue;
+    if (abridgedOf(s.release) == 'Abridged' || (partOf(s.release).isNotEmpty && partOf(title).isEmpty)) continue;
+    final fit = fitOf(title, author, s.release, series: series, pack: s.pack || s.detail.startsWith('Series pack'));
+    Copy? c;
+    if (fit == CopyFit.exact) c = Copy(r);
+    if (fit == CopyFit.pack) {
+      final books = booksInside(s.files.isNotEmpty ? s.files : (TorBox.filesOf[s.infoHash] ?? const []));
+      if (insidePack(title, author, books, series: series) != null) c = Copy(r, inside: true, books: books.length);
+    }
+    if (c == null) continue;
+    final odd = audio && recordingOf(s.release) == 'Dramatized' ? 1 : 0;
+    out.add(((c.ready ? 0 : (r.speed == Speed.slow ? 40 : 20)) + (c.inside ? 5 : 0) + odd, i, c));
+  }
+  out.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+  return [for (final x in out.take(4)) x.$3];
+}
+
+/// Sends a copy to TorBox and says which download it became.
+Future<(String, int)> sendCopy(AddonSource s, String title) async {
+  final key = Store.apiKey;
+  final kind = s.usenet ? 'usenet' : 'torrents';
+  int? id;
+  if (s.usenet) {
+    final r = await Net.client.get(Uri.parse(s.url), headers: Net.ua).timeout(const Duration(seconds: 45));
+    if (r.statusCode >= 400) {
+      var why = 'HTTP ${r.statusCode}';
+      try {
+        why = (jsonDecode(utf8.decode(r.bodyBytes)) as Map)['error']?.toString() ?? why;
+      } catch (_) {}
+      throw Exception("your indexer didn't give the file: $why");
+    }
+    id = await TorBox.addNzbFile(key, r.bodyBytes, title);
+  } else {
+    id = s.kind == 'magnet' ? await TorBox.addMagnet(key, s.url) : await TorBox.addTorrentFile(key, await Net.bytes(s.url), title);
+  }
+  id ??= await _findSent(kind, title);
+  if (id == null) throw Exception("TorBox took it but didn't say where it is. Look in Downloads");
+  return (kind, id);
+}
+
+/// The file in a download that is this book: the only book there, or in a pack the one whose name says so.
+TbFile? bookFileFor(List<TbFile> files, Pick p, {bool inside = false}) {
+  final books = files.where((f) => _isBook(f.name)).toList()..sort((a, b) => _bookRank(a.name).compareTo(_bookRank(b.name)));
+  if (books.isEmpty) return null;
+  final each = splitPack(books);
+  final mine = each.where((x) => fitOf(p.title, p.author, x.file.name.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), ''), series: p.series) == CopyFit.exact).toList();
+  if (mine.length == 1) return mine.first.file;
+  if (inside || isPackDownload(books, books.first.downloadName)) return null;
+  return each.isNotEmpty ? each.first.file : books.first;
+}
+
+Future<Ebook> importAny(List<int> bytes, String name) => _import(bytes, name);
 
 /// Every copy found for a book. Hidden when no addon offers sources.
 Widget addonSourcesSection(BuildContext context, SourceFeed? feed,

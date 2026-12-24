@@ -3,7 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
-    paths-ignore: ['flutter/**', '.github/workflows/flutter.yml', 'addon-prowlarr/**']
+    paths-ignore: ['flutter/**', '.github/**', 'addon-prowlarr/**', 'codemagic.yaml', '**.md']
   workflow_dispatch:
 
 permissions:

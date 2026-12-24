@@ -58,10 +58,12 @@ class Finder {
 
   static final _shelf = <String, List<(Copy, String)>>{}; // a word of the file's name -> files
   static final _onShelf = <String>{};
+  static final _mine = <String, int>{}; // finished torrents by their hash
   static int _shelfAt = 0;
   static Future<void>? _filling;
 
   static void _put(String kind, int dl, String name, String hash, List files) {
+    if (kind == 'torrents' && hash.isNotEmpty) _mine[hash] = dl;
     for (final f in files) {
       if (f is! Map || f['id'] is! num) continue;
       final path = '${f['name'] ?? f['short_name'] ?? ''}';
@@ -376,6 +378,13 @@ class Finder {
   static Future<Copy?> _add(Song s, Cand c, {bool cached = false}) async {
     int? id;
     final kind = c.kind == 'nzb' ? 'usenet' : 'torrents';
+    // Another song from something that's in your TorBox: nothing to add.
+    final had = _mine[c.hash];
+    if (had != null) {
+      final got = await _fileIn(s, kind, had, c.hash);
+      if (got.$1 != null) return got.$1;
+      _mine.remove(c.hash);
+    }
     try {
       final req = http.MultipartRequest('POST', Uri.parse('${TorBox.base}/$kind/${kind == 'usenet' ? 'createusenetdownload' : 'createtorrent'}'))..headers['Authorization'] = 'Bearer $key';
       if (c.kind == 'magnet') {

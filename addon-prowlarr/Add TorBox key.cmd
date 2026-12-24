@@ -1,0 +1,6 @@
+@echo off
+title Bad Wolf: TorBox key
+cd /d "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$f = Join-Path (Get-Location) 'torbox-key.txt'; Write-Host 'This lets your PC fetch music for Bad Wolf while your phone sleeps.'; Write-Host 'Copy your API key from torbox.app (Settings), then right-click here to paste it and press Enter.'; Write-Host 'The key stays on this PC and is only ever sent to TorBox.'; Write-Host ''; $s = Read-Host 'TorBox key' -AsSecureString; $k = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)).Trim(); if ($k.Length -lt 20) { Write-Host 'That does not look like a TorBox key. Nothing was saved.' -ForegroundColor Yellow; exit }; try { $a = Invoke-RestMethod 'https://api.torbox.app/v1/api/user/me?settings=false' -Headers @{ Authorization = 'Bearer ' + $k } -TimeoutSec 20 } catch { Write-Host 'TorBox did not accept that key. Nothing was saved.' -ForegroundColor Yellow; exit }; Set-Content -Path $f -Value $k -Encoding ASCII -NoNewline; icacls $f /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' ($env:USERNAME + ':F') | Out-Null; Write-Host 'Done. TorBox accepted the key, and your PC now fetches music by itself.' -ForegroundColor Green"
+echo.
+pause

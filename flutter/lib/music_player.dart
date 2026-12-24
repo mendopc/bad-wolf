@@ -12,6 +12,7 @@ import 'covers.dart';
 import 'data.dart';
 import 'music.dart';
 import 'music_find.dart';
+import 'music_gain.dart';
 import 'player.dart';
 import 'sync.dart';
 
@@ -116,6 +117,40 @@ class Tunes {
       if (on.value) _failed();
     });
     _watchCar();
+    now.addListener(_loud);
+    soundChanged();
+  }
+
+  // ---- how loud ----
+
+  static double _set = -1;
+  static Timer? _fader;
+
+  /// Sets the volume for the song playing: evened out, and faded near its ends when you want that.
+  static void _loud() {
+    final s = now.value;
+    if (!on.value || s == null) return;
+    var v = Mu.even ? Loudness.volume(s.id) : 1.0;
+    final d = player.duration?.inMilliseconds ?? 0, at = player.position.inMilliseconds;
+    if (Mu.fade && d > 20000) v *= math.min((at + 150) / 900, (d - at) / 2500).clamp(0.0, 1.0);
+    if ((v - _set).abs() < 0.004) return;
+    _set = v;
+    player.setVolume(v);
+  }
+
+  static void soundChanged() {
+    _fader?.cancel();
+    _fader = Mu.fade ? Timer.periodic(const Duration(milliseconds: 90), (_) {
+      if (player.playing) _loud();
+    }) : null;
+    _loud();
+  }
+
+  static void _measureLoud(Song s, Uri u) {
+    if (!Mu.even || Loudness.knows(s.id)) return;
+    Loudness.learn(s.id, u).then((_) {
+      if (now.value?.id == s.id) _loud();
+    });
   }
 
   // ---- the line ----
@@ -207,6 +242,7 @@ class Tunes {
       if (c == null) return null;
       uri = Uri.parse(Finder.url(c));
     }
+    _measureLoud(s, uri);
     final art = s.art.isEmpty ? null : s.cover(600);
     final here = art == null ? null : CoverFiles.have(art);
     return AudioSource.uri(uri, tag: MediaItem(id: 'song:${s.id}', title: s.title, artist: s.artist, album: s.album, duration: s.ms > 0 ? Duration(milliseconds: s.ms) : null, artUri: here != null ? Uri.file(here.path) : (art == null ? null : Uri.tryParse(art))));
@@ -259,6 +295,15 @@ class Tunes {
         } catch (e) {
           if (run != _run) return;
           Problems.add('Music', '${s.artist} - ${s.title}: $e');
+          // It may only be the stream the phone can't open: get the file here and try that first.
+          if (src is UriAudioSource && src.uri.scheme.startsWith('http') && _phoned.add(s.id)) {
+            final got = await Keeper.fetchNow(s);
+            if (run != _run) return;
+            if (got) {
+              i--;
+              continue;
+            }
+          }
           Mu.files.containsKey(s.id) ? _dropFile(s) : Finder.broken(s);
           if (!_retried.add(s.id)) {
             _skipped.add(i);
@@ -269,6 +314,7 @@ class Tunes {
         }
         if (run != _run) return;
         now.value = s;
+        _loud();
         _began = Mu.now;
         if (picked && i != tapped) {
           final t = _songs[_order[tapped]];
@@ -319,6 +365,7 @@ class Tunes {
     _relay();
   }
   static final _retried = <String>{};
+  static final _phoned = <String>{}; // tried from the phone after the stream wouldn't open
 
   static void _dropFile(Song s) {
     final f = Mu.files.remove(s.id);
@@ -565,6 +612,8 @@ class Tunes {
     _save();
     _startMs = player.position.inMilliseconds;
     on.value = false;
+    _set = 1;
+    player.setVolume(1);
     _src = null;
     _loaded = [];
     _run++;
@@ -591,6 +640,14 @@ class Tunes {
     final s = now.value;
     if (s == null) return;
     final at = player.position.inMilliseconds;
+    if (!Mu.files.containsKey(s.id) && Keeper.aheadFile(s) == null && _phoned.add(s.id)) {
+      final run = ++_run;
+      starting.value = true;
+      Keeper.fetchNow(s).then((_) {
+        if (run == _run) _begin(ms: at);
+      });
+      return;
+    }
     if (Mu.files.containsKey(s.id)) {
       _dropFile(s);
     } else if (_retried.contains(s.id)) {

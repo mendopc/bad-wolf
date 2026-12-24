@@ -15,6 +15,7 @@ import 'music_find.dart';
 import 'music_player.dart';
 import 'music_web.dart';
 import 'player.dart';
+import 'screens.dart' show confirm;
 import 'ui.dart';
 
 /// 0 Listen, 1 Library, 2 Search.
@@ -186,18 +187,38 @@ class _TabsState extends State<_Tabs> {
 }
 
 /// Every page's background: the colours of a cover, melting into black.
-class _Page extends StatelessWidget {
+class _Page extends StatefulWidget {
   final String art;
   final List<Widget> slivers;
   final Future<void> Function()? onRefresh;
   const _Page({this.art = '', required this.slivers, this.onRefresh});
   @override
+  State<_Page> createState() => _PageState();
+}
+
+class _PageState extends State<_Page> {
+  final _down = ValueNotifier<bool>(false); // scrolled: the clock gets a background of its own
+
+  @override
+  void dispose() {
+    _down.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final scroll = CustomScrollView(physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(), keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, slivers: [
-      SliverPadding(padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + 6)),
-      ...slivers,
-      SliverPadding(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom + 30)),
-    ]);
+    final art = widget.art, onRefresh = widget.onRefresh, top = MediaQuery.paddingOf(context).top;
+    final scroll = NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (n.metrics.axis == Axis.vertical) _down.value = n.metrics.pixels > 8;
+        return false;
+      },
+      child: CustomScrollView(physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(), keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, slivers: [
+        SliverPadding(padding: EdgeInsets.only(top: top + 6)),
+        ...widget.slivers,
+        SliverPadding(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom + 30)),
+      ]),
+    );
     return Material(
       color: C.bg,
       child: Stack(children: [
@@ -215,7 +236,23 @@ class _Page extends StatelessWidget {
               ]),
             ),
           ),
-        onRefresh == null ? scroll : RefreshIndicator(onRefresh: onRefresh!, child: scroll),
+        onRefresh == null ? scroll : RefreshIndicator(onRefresh: onRefresh, child: scroll),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          height: top + 10,
+          child: IgnorePointer(
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _down,
+              builder: (_, d, __) => AnimatedOpacity(
+                opacity: d ? 1 : 0,
+                duration: const Duration(milliseconds: 160),
+                child: const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [C.bg, Color(0xF207090D), Color(0x0007090D)], stops: [0, 0.8, 1]))),
+              ),
+            ),
+          ),
+        ),
       ]),
     );
   }
@@ -939,6 +976,33 @@ class _ListPageState extends State<ListPage> {
   List<Song>? _songs;
   String _name = '', _by = '', _art = '', _note = '', _bad = '';
   Set<String>? _sel;
+  bool _tools = false;
+  String _find = '';
+  int _only = 0, _sort = 0;
+
+  /// What the list shows: searched, filtered and sorted.
+  List<Song> _view(List<Song> l) {
+    if (!_tools) return l;
+    final q = mWords(_find).join(' ');
+    final out = [
+      for (final s in l)
+        if ((q.isEmpty || '${mWords(s.title).join(' ')} ${mWords(s.artist).join(' ')}'.contains(q)) &&
+            switch ((_only, Mu.step(s).$1)) {
+              (0, _) => true,
+              (1, Stage.ready || Stage.saved || Stage.saving) => true,
+              (2, Stage.saved) => true,
+              (3, Stage.slow || Stage.getting || Stage.queued) => true,
+              (4, Stage.missing) => true,
+              _ => false,
+            })
+          s,
+    ];
+    int by(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+    if (_sort == 1) out.sort((a, b) => by(a.title, b.title));
+    if (_sort == 2) out.sort((a, b) => by(a.artist, b.artist) != 0 ? by(a.artist, b.artist) : by(a.title, b.title));
+    if (_sort == 3) return out.reversed.toList();
+    return out;
+  }
 
   Playlist? get own => widget.own != null ? Mu.list(widget.own!.id) : ownCopy(widget.web!.link);
 
@@ -1001,7 +1065,7 @@ class _ListPageState extends State<ListPage> {
         if (widget.own != null && p == null) {
           return const _Page(slivers: [SliverToBoxAdapter(child: EmptyNote(Icons.queue_music, 'This playlist is gone', 'It was deleted.'))]);
         }
-        final l = _list(), name = p?.name ?? _name, by = p?.by ?? _by, art = p?.art.isNotEmpty == true ? p!.art : _art;
+        final l = _list(), v = _view(l), name = p?.name ?? _name, by = p?.by ?? _by, art = p?.art.isNotEmpty == true ? p!.art : _art;
         final saved = l.where((s) => Mu.files.containsKey(s.id)).length;
         final saving = saved < l.where((s) => Mu.step(s).$1 != Stage.missing).length;
         final mins = l.fold<int>(0, (n, s) => n + s.ms) ~/ 60000;
@@ -1019,9 +1083,18 @@ class _ListPageState extends State<ListPage> {
                   IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_ios_new, size: 21), onPressed: () => Navigator.of(context).maybePop()),
                   const Spacer(),
                   if (_sel != null) ...[
-                    TextButton(onPressed: () => setState(() => _sel = picked.length == l.length ? {} : {for (final s in l) s.id}), child: Text(picked.length == l.length ? 'None' : 'All')),
+                    TextButton(onPressed: () => setState(() => _sel = picked.length >= v.length ? {} : {for (final s in v) s.id}), child: Text(picked.length >= v.length ? 'None' : 'All')),
                     TextButton(onPressed: () => setState(() => _sel = null), child: const Text('Done')),
                   ] else ...[
+                    if (l.length > 5)
+                      IconButton(
+                          tooltip: 'Search, filter and sort',
+                          icon: Icon(Icons.filter_list, color: _tools ? C.accent : C.text),
+                          onPressed: () => setState(() {
+                                _tools = !_tools;
+                                _find = '';
+                                _only = _sort = 0;
+                              })),
                     if (l.isNotEmpty) TextButton(onPressed: () => setState(() => _sel = {}), child: const Text('Select')),
                     IconButton(
                         tooltip: 'More',
@@ -1074,6 +1147,19 @@ class _ListPageState extends State<ListPage> {
                 _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l, keep: p?.keep ?? false))),
                 if (p?.keep != true) _box(ReadyAll(l)),
               ],
+              if (_tools) ...[
+                _box(Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  child: TextField(onChanged: (x) => setState(() => _find = x), autocorrect: false, decoration: const InputDecoration(hintText: 'Search in this playlist', prefixIcon: Icon(Icons.search, color: C.accent))),
+                )),
+                _box(chipRow([
+                  for (final (i, n) in ['All', 'Ready', 'On phone', 'Slow', 'Not found'].indexed) pickChip(n, _only == i, () => setState(() => _only = i)),
+                ], padding: const EdgeInsets.fromLTRB(20, 0, 20, 8))),
+                _box(chipRow([
+                  for (final (i, n) in ['Playlist order', 'Title', 'Artist', 'Newest first'].indexed) pickChip(n, _sort == i, () => setState(() => _sort = i), icon: i == _sort ? Icons.sort : null),
+                ], padding: const EdgeInsets.fromLTRB(20, 0, 20, 8))),
+                if (v.isEmpty && l.isNotEmpty) _box(const Padding(padding: EdgeInsets.all(28), child: Center(child: Text('No songs match', style: dim)))),
+              ],
               _box(const _Notice()),
               if (_note.isNotEmpty) _box(Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 4), child: Text(_note, style: dim))),
               if (p == null && _songs == null && _bad.isEmpty) _box(const Padding(padding: EdgeInsets.all(44), child: Center(child: CircularProgressIndicator()))),
@@ -1085,8 +1171,8 @@ class _ListPageState extends State<ListPage> {
                   musicTab.value = 2;
                 }))),
               SliverList.builder(
-                itemCount: l.length,
-                itemBuilder: (_, i) => SongRow(l[i], inList: p, picked: _sel?.contains(l[i].id), onPick: () => _pickOne(l[i]), onTap: () => Tunes.play(l, first: l[i], name: name, id: p?.id ?? '', mix: false)),
+                itemCount: v.length,
+                itemBuilder: (_, i) => SongRow(v[i], inList: p, picked: _sel?.contains(v[i].id), onPick: () => _pickOne(v[i]), onTap: () => Tunes.play(v, first: v[i], name: name, id: p?.id ?? '', mix: false)),
               ),
               if (_sel != null) _box(const SizedBox(height: 70)),
             ]),
@@ -1239,7 +1325,9 @@ class _AlbumPageState extends State<AlbumPage> {
               padding: const EdgeInsets.fromLTRB(20, 11, 20, 0),
               child: Row(children: [
                 Expanded(
-                    child: _Tile(kept ? Icons.check_circle : Icons.arrow_circle_down, kept ? 'On this phone' : 'Save offline', kept ? C.accent : C.text, () {
+                    child: _Tile(kept ? Icons.check_circle : Icons.arrow_circle_down, kept ? 'On this phone' : 'Save offline', kept ? C.accent : C.text, () async {
+                  if (!kept && !await askSize(context, l)) return;
+                  if (!context.mounted) return;
                   for (final s in l) {
                     Mu.keepSong(s, !kept);
                   }
@@ -1493,6 +1581,7 @@ void plusSheet(BuildContext context) => sheet(context, (c) {
         }),
         it(Icons.link, 'Paste a playlist link', 'From Apple Music, Spotify or YouTube', () => importSheet(context)),
         it(Icons.playlist_add, 'New playlist', 'Start with an empty one', () => newList(context, const [])),
+        it(Icons.downloading, 'Downloads', 'What\u2019s on its way', () => openMusic(context, const DownloadsPage())),
         if (Mu.lists.length > 1) it(Icons.merge, 'Combine playlists', 'Without the duplicates', () => openMusic(context, const CombinePage())),
       ];
     });
@@ -2013,6 +2102,95 @@ class CarPage extends StatelessWidget {
       );
 }
 
+// ---------- downloads ----------
+
+class DownloadsPage extends StatefulWidget {
+  const DownloadsPage({super.key});
+  @override
+  State<DownloadsPage> createState() => _DownloadsPageState();
+}
+
+class _DownloadsPageState extends State<DownloadsPage> {
+  List<(String, int, String)>? _stuck;
+  bool _cleaning = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _check();
+  }
+
+  Future<void> _check() async {
+    if (Store.apiKey.isEmpty) return;
+    try {
+      final l = await Finder.leftovers();
+      if (mounted) setState(() => _stuck = l);
+    } catch (_) {}
+  }
+
+  Future<void> _clean() async {
+    final l = _stuck ?? const [];
+    if (!await confirm(context, 'Remove ${many(l.length, 'stuck download')}?', '${l.take(6).map((x) => x.$3).join('\n')}${l.length > 6 ? '\nand ${l.length - 6} more' : ''}\n\nNothing of these has come in. Your books and finished downloads stay.', yes: 'Remove')) return;
+    setState(() => _cleaning = true);
+    final n = await Finder.cleanUp(l);
+    if (!mounted) return;
+    setState(() {
+      _cleaning = false;
+      _stuck = null;
+    });
+    say(context, '${many(n, 'stuck download')} removed from TorBox');
+    await _check();
+  }
+
+  @override
+  Widget build(BuildContext context) => MuWatch((c) {
+        final now = Finder.fetching, line = Finder.inTheLine, saving = [for (final e in Mu.live.entries) if (e.value.$1 == Stage.saving && Mu.songs[e.key] != null) Mu.songs[e.key]!];
+        final left = Finder.timeLeft, stuck = _stuck ?? const [];
+        final time = left == null ? '' : (left.inMinutes < 2 ? 'Almost done' : (left.inMinutes < 90 ? 'About ${left.inMinutes} minutes left' : 'About ${(left.inMinutes / 60).round()} hours left'));
+        Widget rows(List<Song> l) => SliverList.builder(itemCount: l.length, itemBuilder: (_, i) => SongRow(l[i], onTap: () => songMenu(context, l[i])));
+        return _Page(slivers: [
+          _box(Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(left: 8), child: IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_ios_new, size: 21), onPressed: () => Navigator.of(context).maybePop())))),
+          _box(const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 4), child: Text('Downloads', style: TextStyle(color: C.text, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.8)))),
+          _box(Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+                [
+                  if (Finder.paused) 'Paused' else if (now.isEmpty && line.isEmpty && saving.isEmpty) 'Nothing on its way' else '${now.length} being fetched, ${line.length} in line',
+                  if (!Finder.paused && time.isNotEmpty) time,
+                ].join('  \u00b7  '),
+                style: const TextStyle(color: C.muted, fontSize: 14)),
+          )),
+          _box(const _Notice()),
+          if (Keeper.full) _box(Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: Text('Saved songs have reached your ${Mu.cap} GB limit. Raise it in Music settings to save more.', style: const TextStyle(color: C.amber, fontSize: 13.5)))),
+          if (line.isNotEmpty || now.isNotEmpty || Finder.paused)
+            _box(Padding(
+              padding: const EdgeInsets.fromLTRB(20, 2, 20, 8),
+              child: Row(children: [
+                Expanded(child: PillButton(Finder.paused ? 'Go on' : 'Pause', icon: Finder.paused ? Icons.play_arrow : Icons.pause, height: 46, primary: Finder.paused, onTap: () => Finder.paused = !Finder.paused)),
+                if (line.isNotEmpty) ...[const SizedBox(width: 10), Expanded(child: PillButton('Clear the line', icon: Icons.close, height: 46, onTap: () => Finder.stopReady(line)))],
+              ]),
+            )),
+          if (stuck.isNotEmpty)
+            _box(Container(
+              margin: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(color: C.amber.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(18)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('${many(stuck.length, 'stuck download')} in TorBox', style: const TextStyle(color: C.text, fontSize: 16.5, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                const Text('Music nobody is sharing, or left in TorBox\u2019s queue. It only takes up room for songs that do work.', style: TextStyle(color: C.muted, fontSize: 13.5, height: 1.35)),
+                const SizedBox(height: 12),
+                PillButton(_cleaning ? 'Cleaning up' : 'Clean up', icon: Icons.cleaning_services, primary: true, height: 46, onTap: _cleaning ? () {} : _clean),
+              ]),
+            )),
+          if (saving.isNotEmpty) ...[_box(_head('Saving to this phone')), rows(saving)],
+          if (now.isNotEmpty) ...[_box(_head('Being fetched', sub: 'TorBox is getting these')), rows(now)],
+          if (line.isNotEmpty) ...[_box(_head('In line', sub: Finder.pcHelps ? 'Your PC works through these' : 'Long-press a song to move it to the top')), rows(line)],
+          if (now.isEmpty && line.isEmpty && saving.isEmpty && stuck.isEmpty) _box(const EmptyNote(Icons.check_circle_outline, 'All done', 'Songs that TorBox has to fetch first show up here.')),
+        ]);
+      });
+}
+
 // ---------- settings ----------
 
 class MusicSettings extends StatefulWidget {
@@ -2041,6 +2219,31 @@ class _MusicSettingsState extends State<MusicSettings> {
           })),
           _box(sw(Icons.fast_forward, 'Save the next songs ahead', 'Keeps the next 10 ready, so a bad signal doesn\u2019t stop the music', Mu.ahead, (v) => Mu.ahead = v)),
           _box(sw(Icons.high_quality, 'Best quality', 'Prefers lossless copies. They\u2019re about four times bigger.', Mu.best, (v) => Mu.best = v)),
+          _box(sw(Icons.volume_up, 'Even volume', 'Turns loud songs down to match the rest', Mu.even, (v) {
+            Mu.even = v;
+            Tunes.soundChanged();
+          })),
+          _box(sw(Icons.blur_on, 'Fade between songs', 'Eases out of one song and into the next', Mu.fade, (v) {
+            Mu.fade = v;
+            Tunes.soundChanged();
+          })),
+          _box(sw(Icons.label_outline, 'Quiet badges', 'Only labels songs that need attention', Mu.quiet, (v) => Mu.quiet = v)),
+          _box(_head('Downloads and storage', sub: '${gb(Keeper.bytes)} of music on this phone')),
+          _box(Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Room for saved songs', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15.5)),
+              const SizedBox(height: 10),
+              Segments(const ['No limit', '2 GB', '5 GB', '10 GB', '20 GB'], const [0, 2, 5, 10, 20].indexOf(Mu.cap).clamp(0, 4).toInt(), (i) => setState(() => Mu.cap = const [0, 2, 5, 10, 20][i])),
+            ]),
+          )),
+          _box(ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+            leading: Icon(Icons.computer, color: Finder.pcHelps ? C.accent : C.muted),
+            title: Text(Finder.pcHelps ? 'Your PC fetches slow songs' : 'Let your PC fetch slow songs', style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text(Finder.pcHelps ? 'Also while this phone sleeps' : 'Double-click "Add TorBox key" in the BadWolfAddon folder on your PC. Then songs keep coming while this phone sleeps.', style: dim),
+          )),
+          _box(Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 0), child: PillButton('See downloads', icon: Icons.downloading, onTap: () => openMusic(context, const DownloadsPage())))),
           _box(_head('In the car')),
           _box(sw(Icons.bluetooth, 'Start when Bluetooth connects', 'Picks up where you left off', Mu.autoCar, (v) => Mu.autoCar = v)),
           if (Mu.autoCar)

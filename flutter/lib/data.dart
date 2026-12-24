@@ -290,7 +290,7 @@ class Store {
   }
 
   // ---------- backup ----------
-  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue', 'mu_line'};
+  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue', 'mu_line', 'mu_pc', 'mu_started', 'mu_gain', 'mu_dead'};
 
   /// Called before a backup is made, so nothing that's about to be written is missed; and after one is put back.
   static void Function() beforeBackup = () {}, afterRestore = () {};
@@ -727,7 +727,10 @@ class Addon {
 
   /// Finds songs too (the addon on your PC, from version 2).
   final bool music;
-  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on, {this.sources = false, this.music = false});
+
+  /// Fetches songs by itself while the phone sleeps (from version 2.1, once it has a TorBox key).
+  final bool fetch;
+  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on, {this.sources = false, this.music = false, this.fetch = false});
   String get base => url.substring(0, url.lastIndexOf('/') + 1);
 }
 
@@ -753,7 +756,7 @@ class Addons {
     final id = j['id'].toString();
     return Addon(url, id, (j['name'] ?? id).toString(), (j['description'] ?? '').toString(), (j['version'] ?? '').toString(), cats,
         j['search'] == true, on,
-        sources: j['sources'] == true, music: j['music'] == true);
+        sources: j['sources'] == true, music: j['music'] == true, fetch: j['fetch'] == true);
   }
 
   static List<Addon> all() {
@@ -2407,15 +2410,61 @@ class TorBox {
   /// Everything finished in your TorBox, whatever it was added for. Refreshed at most every minute.
   static Future<List<Map<String, dynamic>>> everything(String key) => _mylist(key);
 
+  static final sharing = <String, int>{}; // how many people TorBox found for a torrent, last time it was asked
+
+  /// Takes something out of the queue TorBox keeps for when all spots are taken. It never starts those by itself.
+  static Future<void> cancelQueued(String key, int id) async {
+    await Net.client
+        .post(Uri.parse('$base/queued/controlqueued'), headers: {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'}, body: jsonEncode({'queued_id': id, 'operation': 'delete'}))
+        .timeout(const Duration(seconds: 15));
+  }
+
+  /// Downloads that aren't getting anywhere: nothing in after ten minutes and nobody sharing, or left in TorBox's queue.
+  /// (kind, number, name); kind 'queued' for the queue. Never anything Bad Wolf got as a book.
+  static Future<List<(String, int, String)>> stuck(String key) async {
+    final out = <(String, int, String)>[];
+    for (final d in await _mylist(key, refresh: true)) {
+      if (d['_kind'] == 'webdl' || d['download_finished'] == true || d['download_present'] == true || isMine(d) || d['id'] is! num) continue;
+      if (((d['progress'] ?? 0) as num) > 0 || ((d['seeds'] ?? 0) as num) > 0) continue;
+      final at = DateTime.tryParse('${d['created_at'] ?? ''}');
+      if (at == null || DateTime.now().difference(at).inMinutes < 10) continue;
+      out.add((d['_kind'] as String, (d['id'] as num).toInt(), Meta.decode('${d['name'] ?? ''}')));
+    }
+    try {
+      final j = jsonDecode(await Net.text('$base/queued/getqueued?bypass_cache=true', auth: key).timeout(const Duration(seconds: 15)));
+      for (final d in ((j is Map ? j['data'] : null) ?? const []) as List) {
+        if (d is Map && d['id'] is num) out.add(('queued', (d['id'] as num).toInt(), Meta.decode('${d['name'] ?? ''}')));
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// Takes an unfinished download out of TorBox again, to free its spot.
+  static Future<void> cancel(String key, String kind, int id) async {
+    final usenet = kind == 'usenet';
+    final r = await Net.client
+        .post(Uri.parse('$base/$kind/${usenet ? 'controlusenetdownload' : 'controltorrent'}'),
+            headers: {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'}, body: jsonEncode({usenet ? 'usenet_id' : 'torrent_id': id, 'operation': 'delete'}))
+        .timeout(const Duration(seconds: 15));
+    if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
+    _raw = null;
+  }
+
   /// [quiet]: the list of downloads needn't be read again for this.
   static Future<int?> send(http.MultipartRequest req) => _send(req, quiet: true);
 
   static Future<int?> _send(http.MultipartRequest req, {bool quiet = false}) async {
     final r = await http.Response.fromStream(await req.send());
+    if (r.statusCode == 429) throw Exception('Too many requests: TorBox wants a short break');
     final j = jsonDecode(r.body) as Map<String, dynamic>;
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox refused the link').toString());
     if (!quiet) _raw = null;
     final d = j['data'];
+    if (quiet && d is Map && d['queued_id'] is num && d['torrent_id'] == null && d['usenetdownload_id'] == null) {
+      final k = (req.headers['Authorization'] ?? '').replaceFirst('Bearer ', '');
+      await cancelQueued(k, (d['queued_id'] as num).toInt()).catchError((_) {});
+      throw Exception('No free spot: active download limit');
+    }
     final id = d is Map ? (d['torrent_id'] ?? d['usenetdownload_id'] ?? d['id']) : null;
     return id is num ? id.toInt() : int.tryParse('${id ?? ''}');
   }
@@ -2426,6 +2475,7 @@ class TorBox {
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox error').toString());
     var d = j['data'];
     if (d is List) d = d.isEmpty ? null : d.first;
+    if (d is Map) sharing['$kind:$id'] = ((d['seeds'] ?? 0) as num).toInt() + ((d['peers'] ?? 0) as num).toInt();
     if (d is! Map) throw Exception(kind == 'usenet' ? 'That Usenet download is not in your TorBox' : 'That torrent is not in your TorBox');
     final name = Meta.decode((d['name'] ?? '').toString());
     final ready = d['download_finished'] == true || d['download_present'] == true;

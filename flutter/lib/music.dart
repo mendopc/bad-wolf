@@ -271,6 +271,50 @@ class Mu {
   /// What starts in the car: 0 the last thing played, 1 always music, 2 always the audiobook.
   static int get carWhat => Store.p.getInt('mu_car_what') ?? 0;
   static set carWhat(int v) => Store.p.setInt('mu_car_what', v);
+  static bool get even => Store.p.getBool('mu_even') ?? true;
+  static set even(bool v) => Store.p.setBool('mu_even', v);
+  static bool get fade => Store.p.getBool('mu_fade') ?? false;
+  static set fade(bool v) => Store.p.setBool('mu_fade', v);
+
+  /// Only songs that need attention get a badge.
+  static bool get quiet => Store.p.getBool('mu_quiet') ?? false;
+  static set quiet(bool v) {
+    Store.p.setBool('mu_quiet', v);
+    poke();
+  }
+
+  /// The most room saved songs may take, in GB. 0: as much as there is.
+  static int get cap => Store.p.getInt('mu_cap') ?? 0;
+  static set cap(int v) {
+    Store.p.setInt('mu_cap', v);
+    onKeep();
+    poke();
+  }
+
+  /// About how big these songs are on the phone, leaving out the ones that are there already.
+  static int sizeOf(Iterable<Song> l) {
+    var n = 0;
+    for (final s in l) {
+      if (files.containsKey(s.id)) continue;
+      final c = copies[s.id]?.size ?? 0;
+      n += c > 0 ? c : (s.ms > 0 ? s.ms : 210000) * (best ? 115 : 36);
+    }
+    return n;
+  }
+
+  /// Puts another song in the place of one, in every playlist that has it.
+  static void swap(Song old, Song s) {
+    learn(s);
+    for (final p in lists) {
+      final i = p.songs.indexOf(old.id);
+      if (i < 0) continue;
+      p.songs.contains(s.id) ? p.songs.removeAt(i) : p.songs[i] = s.id;
+    }
+    if (singles.remove(old.id)) singles.add(s.id);
+    save(['songs', 'lists', 'keep']);
+    onKeep();
+  }
+
   static bool get ahead => Store.p.getBool('mu_ahead') ?? true;
   static set ahead(bool v) => Store.p.setBool('mu_ahead', v);
 

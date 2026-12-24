@@ -243,6 +243,7 @@ void main() {
     await shot('mplayer', const MusicPlayerPage());
     await shot('mcar', const CarPage());
     await shot('mcombine', Scaffold(body: CombinePage(first: drive.id)), then: () async => t.tap(find.text('Gym')));
+    await shot('mdownloads', const Scaffold(body: DownloadsPage()));
     await shot('msettings', const Scaffold(body: MusicSettings()));
     await shot('mdrawer', const Shell(), then: () async => t.tap(find.byTooltip('Menu').first));
     inMusic.value = false;

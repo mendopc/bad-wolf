@@ -5,6 +5,7 @@ import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/music.dart';
 import 'package:bad_wolf/music_bits.dart';
+import 'package:bad_wolf/music_gain.dart';
 import 'package:bad_wolf/music_pages.dart';
 import 'package:bad_wolf/music_player.dart';
 import 'package:bad_wolf/music_web.dart';
@@ -164,6 +165,29 @@ void main() {
     expect(l.single.id, 'a1571797456');
   });
 
+  test('how loud a file says it is', () async {
+    Future<List<int>> Function(int, int) of(List<int> b) => (at, n) async => b.sublist(at.clamp(0, b.length), (at + n).clamp(0, b.length));
+    final flac = [...'fLaC'.codeUnits, ...List.filled(300, 0), ...'REPLAYGAIN_TRACK_GAIN=-8.25 dB'.codeUnits, ...List.filled(300, 7)];
+    expect(await Loudness.read(of(flac)), -8.25);
+    // An MP3 by LAME: a 10-byte tag, then the frame with "Xing", and the gain -6.4 (name 1, negative).
+    final mp3 = List<int>.filled(3000, 0);
+    mp3.setAll(0, [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0xff, 0xfb]);
+    mp3.setAll(46, [...'Xing'.codeUnits, 0, 0, 0, 15]);
+    mp3.setAll(46 + 120, 'LAME3.99r'.codeUnits);
+    mp3.setAll(46 + 135, [0x20 | 0x02, 64]);
+    expect(await Loudness.read(of(mp3)), -6.4);
+    expect(await Loudness.read(of(List.filled(5000, 1))), isNull);
+    expect(Loudness.level(-9), lessThan(Loudness.level(-3)));
+    expect(Loudness.level(5), 1);
+  });
+
+  test('another version takes the place of a missing song', () {
+    final a = s('Gone', 'One'), b = s('Other', 'Two'), live = s('Gone (Live)', 'One', id: 'a5');
+    final p = Mu.create('P', [a, b]);
+    Mu.swap(a, live);
+    expect(p.songs, ['a5', b.id]);
+  });
+
   void fill() {
     final l = [for (var i = 0; i < 14; i++) s('A Song With Quite a Long Name Number $i', 'An Artist With a Rather Long Name ${i % 4}', album: 'Album $i', id: 'a$i')];
     final p = Mu.create('A Playlist With a Very Long Name Indeed for a Phone', l, keep: true, by: 'Somebody');
@@ -191,7 +215,7 @@ void main() {
       expect(t.takeException(), isNull);
     }
     await done(t);
-    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const CarPage(), const MusicPlayerPage()]) {
+    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const DownloadsPage(), const CarPage(), const MusicPlayerPage()]) {
       await phone(t, Scaffold(body: w));
       expect(t.takeException(), isNull, reason: '$w');
       await done(t);

@@ -24,7 +24,8 @@ void main() {
     ]));
     Mu.load(again: true);
     final a = 'a' * 40, b = 'b' * 40, w = 'c' * 40, h2 = 'd' * 40;
-    final asked = <String>[], added = <String>[];
+    final asked = <String>[], added = <String>[], gone = <String>[], handed = <String>[], pcIds = <String>{};
+    var busy = true, pcKey = false;
     var later = 0;
     final song = [0xFF, 0xFB, ...List.filled(5000, 1)];
     http.StreamedResponse res(Object j, [int code = 200]) => http.StreamedResponse(Stream.value(j is List<int> ? j : utf8.encode(j is String ? j : jsonEncode(j))), code);
@@ -38,6 +39,13 @@ void main() {
         if (t == 'Nowhere') return res('{"sources":[],"done":true}\n');
         if (t == 'Hidden' && u.queryParameters['album'] == 'discography') {
           return res('${jsonEncode({'sources': [{'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$h2', 'infoHash': h2, 'seeders': 1, 'size': 900000000, 'title': 'Big Band Discography', 'fit': 'disco', 'format': 'mp3', 'score': 10}]})}\n{"sources":[],"done":true}\n');
+        }
+        if (t == 'Dead Copy' || t == 'For The PC') {
+          return res('${jsonEncode({'sources': [
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'e' * 40}', 'infoHash': 'e' * 40, 'seeders': 40, 'size': 9000000, 'title': 'Ghosts - Dead Copy', 'fit': 'song', 'format': 'mp3', 'score': 90},
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'f' * 40}', 'infoHash': 'f' * 40, 'seeders': 12, 'size': 90000000, 'title': 'Ghosts - Dead Copy EP', 'fit': 'album', 'format': 'mp3', 'score': 50},
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'9' * 40}', 'infoHash': '9' * 40, 'seeders': 1, 'size': 9000000, 'title': 'Ghosts - Dead Copy (one left)', 'fit': 'song', 'format': 'mp3', 'score': 70},
+              ]})}\n{"sources":[],"done":true}\n');
         }
         if (t == 'Race') {
           return res('${jsonEncode({'sources': [
@@ -64,6 +72,18 @@ void main() {
       }
       if (u.path.endsWith('createtorrent')) {
         final s = await utf8.decodeStream(body);
+        if (s.contains('e' * 40)) {
+          added.add('dead');
+          if (busy) {
+            busy = false;
+            return res({'success': true, 'data': {'queued_id': 55, 'hash': 'e' * 40}});
+          }
+          return res({'success': true, 'data': {'torrent_id': 20}});
+        }
+        if (s.contains('f' * 40)) {
+          added.add('live');
+          return res({'success': true, 'data': {'torrent_id': 21}});
+        }
         added.add(s.contains(a) ? 'a' : (s.contains(h2) ? 'd' : 'c'));
         if (s.contains(h2)) return res({'success': true, 'data': {'torrent_id': 9}});
         if (s.contains(a)) expect(s, contains('add_only_if_cached'));
@@ -74,7 +94,29 @@ void main() {
         added.add('n');
         return res({'success': true, 'data': {'usenetdownload_id': 5}});
       }
+      if (u.path.endsWith('music-line.json')) {
+        final j = jsonDecode(await utf8.decodeStream(body)) as Map;
+        for (final x in (j['add'] as List? ?? const [])) {
+          handed.add('${x['title']}');
+          pcIds.add('${x['id']}');
+        }
+        for (final x in (j['remove'] as List? ?? const [])) {
+          pcIds.remove('$x');
+        }
+        return res({'key': pcKey, 'paused': false, 'songs': {for (final x in pcIds) x: ['ready', 1, 'torrents', 21]}});
+      }
+      if (u.path.endsWith('controltorrent')) {
+        final j = jsonDecode(await utf8.decodeStream(body)) as Map;
+        gone.add('${j['torrent_id']} ${j['operation']}');
+        return res({'success': true, 'data': null});
+      }
+      if (u.path.endsWith('controlqueued')) {
+        gone.add('q${(jsonDecode(await utf8.decodeStream(body)) as Map)['queued_id']}');
+        return res({'success': true, 'data': null});
+      }
       if (u.path.endsWith('mylist')) {
+        if (u.queryParameters['id'] == '20') return res({'success': true, 'data': {'id': 20, 'name': 'Dead Copy', 'hash': 'e' * 40, 'download_state': 'checking', 'download_finished': false, 'download_present': false, 'progress': 0, 'seeds': 0, 'peers': 0, 'files': []}});
+        if (u.queryParameters['id'] == '21') return res({'success': true, 'data': {'id': 21, 'name': 'Ghosts - Dead Copy', 'hash': 'f' * 40, 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'seeds': 5, 'files': [file(8, 'Ghosts - Dead Copy/01 - Dead Copy.mp3'), file(9, 'Ghosts - Dead Copy/02 - For The PC.mp3')]}});
         final id = u.queryParameters['id'];
         if (id == '7') return res({'success': true, 'data': {'id': 7, 'name': 'An Album', 'hash': a, 'download_finished': true, 'download_present': true, 'progress': 1, 'files': [file(0, 'An Album/01 - First Song.mp3'), file(1, 'An Album/02 - Second Song.mp3')]}});
         if (id == '5') return res({'success': true, 'data': {'id': 5, 'name': 'Racers-Race-2009', 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'files': [file(2, 'Racers-Race-2009/01-racers-race.mp3')]}});
@@ -154,11 +196,43 @@ void main() {
       expect(Mu.copies[race.id]!.kind, 'usenet');
       expect(Finder.waits.containsKey(race.id), isFalse);
 
+      // The loser of the race doesn't keep a spot in TorBox.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(gone, ['8 delete']);
+
+      // TorBox is full: what it queued is taken out again and the same copy waits its turn. Then that copy turns out to
+      // have nobody sharing it: it's cancelled, remembered as dead, and the next best copy is used.
+      gone.clear();
+      added.clear();
+      final dead = s('Dead Copy', 'Ghosts');
+      expect(await Finder.get(dead), isNull);
+      expect(gone, ['q55']);
+      expect(Mu.step(dead).$1, Stage.queued);
+      for (var i = 0; i < 200 && Mu.copies[dead.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(added, ['dead', 'dead', 'live']);
+      expect(gone, ['q55', '20 delete']);
+      expect(Mu.copies[dead.id]!.dl, 21);
+      expect(Store.p.getStringList('mu_dead')!.single, startsWith('e' * 40));
+
+      // With a TorBox key on the PC, the waiting is handed over to it.
+      pcKey = true;
+      Store.p.setString('addons', Store.p.getString('addons')!.replaceAll('"music":true', '"music":true,"fetch":true'));
+      final pc = Song.of('For The PC', 'Ghosts Two', album: 'Other', ms: 200000);
+      expect(await Finder.toPc([pc]), isTrue);
+      expect(handed, ['For The PC']);
+      for (var i = 0; i < 30 && Mu.copies[pc.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(Mu.copies[pc.id]!.file, 9);
+      expect(pcIds, isEmpty);
+
       // Taking a song out of a kept playlist frees its room.
       final f = Mu.path(one)!;
       Mu.drop(p, [one.id]);
       expect(File(f).existsSync(), isFalse);
       Mu.flush();
     }, () => fake);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  }, timeout: const Timeout(Duration(minutes: 6)));
 }

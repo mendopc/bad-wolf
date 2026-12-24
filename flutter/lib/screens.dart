@@ -402,7 +402,7 @@ Future<void> bookMenu(BuildContext context, Item i, {VoidCallback? onSelect}) as
   if (pick != null && context.mounted) await opts[pick].$3();
 }
 
-Future<bool> confirm(BuildContext context, String title, String msg) async =>
+Future<bool> confirm(BuildContext context, String title, String msg, {String yes = 'Yes'}) async =>
     await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -410,7 +410,7 @@ Future<bool> confirm(BuildContext context, String title, String msg) async =>
         content: Text(msg),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Yes')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
         ],
       ),
     ) ??

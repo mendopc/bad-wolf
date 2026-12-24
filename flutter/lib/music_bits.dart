@@ -7,6 +7,7 @@ import 'music_pages.dart';
 import 'music_player.dart';
 import 'music_web.dart';
 import 'screens.dart' show confirm;
+import 'storage.dart' show PhoneSpace;
 import 'ui.dart';
 
 const dim = TextStyle(color: C.muted, fontSize: 13);
@@ -96,7 +97,7 @@ class ListProgress extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (songs.isEmpty) return const SizedBox.shrink();
-    var saved = 0, ready = 0, busy = 0, missing = 0, looking = 0;
+    var saved = 0, ready = 0, busy = 0, line = 0, missing = 0, looking = 0;
     var part = 0.0;
     for (final x in songs) {
       final (s, p) = Mu.step(x);
@@ -108,8 +109,10 @@ class ListProgress extends StatelessWidget {
         case Stage.saving:
           ready++;
           part += p;
-        case Stage.getting || Stage.queued:
+        case Stage.getting:
           busy++;
+        case Stage.queued:
+          line++;
         case Stage.looking:
           looking++;
         case Stage.missing:
@@ -118,12 +121,13 @@ class ListProgress extends StatelessWidget {
       }
     }
     final n = songs.length;
-    if (saved + ready + busy + missing + looking == 0) return const SizedBox.shrink();
+    if (saved + ready + busy + line + missing + looking == 0) return const SizedBox.shrink();
     final done = saved == n;
     final words = [
       if (done) 'All $n songs are on this phone' else if (keep) '$saved of $n on this phone' else if (saved > 0) '$saved on phone',
       if (!done && ready > 0) '$ready ready',
       if (busy > 0) '$busy being fetched',
+      if (line > 0) '$line in line',
       if (missing > 0) '$missing not found',
       if (looking > 0) 'checking the rest',
     ].join('  \u00b7  ');
@@ -137,7 +141,8 @@ class ListProgress extends StatelessWidget {
             piece(saved + part, C.accent),
             piece(ready - part, C.blue),
             piece(busy.toDouble(), C.amber),
-            piece((n - saved - ready - busy).toDouble(), const Color(0xFF263040)),
+            piece(line.toDouble(), C.amber.withValues(alpha: 0.38)),
+            piece((n - saved - ready - busy - line).toDouble(), const Color(0xFF263040)),
           ]),
         ),
       ),
@@ -146,6 +151,7 @@ class ListProgress extends StatelessWidget {
         if (done) const Padding(padding: EdgeInsets.only(right: 6), child: Icon(Icons.check_circle, size: 16, color: C.accent)),
         if (looking > 0 || (keep && !done && Keeper.left > 0)) const Padding(padding: EdgeInsets.only(right: 7), child: SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))),
         Expanded(child: Text(words, style: TextStyle(color: done ? C.accent : C.muted, fontSize: 13, fontWeight: FontWeight.w600))),
+        if (busy + line > 0) TextButton(onPressed: () => openMusic(context, const DownloadsPage()), child: const Text('See all')),
       ]),
     ]);
   }
@@ -213,8 +219,25 @@ Widget keepButton(BuildContext context, Playlist p) {
   return SaveButton(on: p.keep, progress: p.keep && open && l.isNotEmpty ? saved / l.length : null, what: p.name, onTap: () => toggleKeep(context, p));
 }
 
-void toggleKeep(BuildContext context, Playlist p) {
+String gb(int bytes) => bytes >= 950000000 ? '${(bytes / 1e9).toStringAsFixed(1)} GB' : '${(bytes / 1e6).ceil()} MB';
+
+/// Says how big it gets before a lot is saved. True when it may go ahead.
+Future<bool> askSize(BuildContext context, List<Song> l) async {
+  final more = l.where((s) => !Mu.files.containsKey(s.id)).length, size = Mu.sizeOf(l);
+  if (more < 15) return true;
+  final free = PhoneSpace.read()?.free;
+  final over = Mu.cap > 0 && Keeper.bytes + size > Mu.cap * 1000000000;
+  return confirm(
+      context,
+      'Save ${many(more)}?',
+      'That\u2019s about ${gb(size)}.${free != null ? ' Your phone has ${gb(free)} free.' : ''}${over ? ' Your limit for music is ${Mu.cap} GB, so not all of it will fit.' : ''}',
+      yes: 'Save');
+}
+
+Future<void> toggleKeep(BuildContext context, Playlist p) async {
   final on = !p.keep;
+  if (on && !await askSize(context, Mu.of(p))) return;
+  if (!context.mounted) return;
   Mu.keepList(p, on);
   say(context, on ? 'Saving "${p.name}" to this phone. Songs you add later are saved too.' : '"${p.name}" is no longer kept on this phone', undo: on ? null : () => Mu.keepList(p, true));
 }
@@ -280,8 +303,11 @@ class SongRow extends StatelessWidget {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: playing ? C.accent : C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 1),
-                    Text(song.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
-                    if (st != Stage.none) Padding(padding: const EdgeInsets.only(top: 4), child: StageBadge(song)),
+                    Row(children: [
+                      if (Mu.quiet && st == Stage.saved) const Padding(padding: EdgeInsets.only(right: 5), child: Icon(Icons.check_circle, size: 13, color: C.accent)),
+                      Expanded(child: Text(song.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim)),
+                    ]),
+                    if (st != Stage.none && !(Mu.quiet && (st == Stage.ready || st == Stage.saved))) Padding(padding: const EdgeInsets.only(top: 4), child: StageBadge(song)),
                   ]),
                 ),
               ]),
@@ -473,6 +499,11 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
           }, sub: kept ? '' : 'Plays with no signal'),
         if (s.artistId.isNotEmpty || s.artist.isNotEmpty) _item(c, Icons.person_outline, 'Go to ${leadArtist(s.artist)}', () => openArtist(context, s)),
         if (s.albumId.isNotEmpty) _item(c, Icons.album_outlined, 'Go to the album', () => openMusic(context, AlbumPage(Album(s.albumId, s.album, s.artist, art: s.art, artistId: s.artistId)))),
+        if (st == Stage.queued) _item(c, Icons.vertical_align_top, 'Move to the top of the line', () {
+          Finder.toTop(s);
+          say(context, '"${s.title}" is next in line');
+        }),
+        if (st == Stage.missing || st == Stage.slow) _item(c, Icons.swap_horiz, 'Use another version', () => versionSheet(context, s), sub: 'Live, acoustic, or from another album'),
         if (st == Stage.missing)
           _item(c, Icons.refresh, 'Look for it again', () {
             Mu.looks.remove(s.id);
@@ -489,7 +520,7 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
 }
 
 void listMenu(BuildContext context, Playlist p, {VoidCallback? onSelect, VoidCallback? onGone}) {
-  final l = Mu.of(p), twice = Mu.doubles(p).length;
+  final l = Mu.of(p), twice = Mu.doubles(p).length, gone = [for (final s in l) if (Mu.step(s).$1 == Stage.missing) s];
   sheet(context, (c) => [
         sheetHead(''),
         Padding(
@@ -532,6 +563,16 @@ void listMenu(BuildContext context, Playlist p, {VoidCallback? onSelect, VoidCal
               Mu.save(['lists']);
             });
           }),
+        if (gone.isNotEmpty)
+          _item(c, Icons.playlist_remove, 'Remove ${many(gone.length, 'song')} not found', () {
+            final before = List<String>.from(p.songs);
+            Mu.drop(p, [for (final s in gone) s.id]);
+            say(context, '${many(gone.length)} removed', undo: () {
+              p.songs = before;
+              Mu.save(['lists']);
+              Mu.onKeep();
+            });
+          }),
         _item(c, Icons.merge, 'Combine with other playlists', () => openMusic(context, CombinePage(first: p.id))),
         if (l.isNotEmpty) _item(c, Icons.playlist_add, 'Add all to another playlist', () => addSheet(context, l)),
         _item(c, Icons.edit_outlined, 'Rename', () async {
@@ -551,6 +592,51 @@ void listMenu(BuildContext context, Playlist p, {VoidCallback? onSelect, VoidCal
             Mu.onKeep();
           });
         }, color: C.red),
+      ]);
+}
+
+/// Other recordings of a song that can't be found: the one you pick takes its place in your playlists.
+Future<void> versionSheet(BuildContext context, Song s) async {
+  say(context, 'Looking for other versions\u2026');
+  List<Song> l;
+  try {
+    final want = mWords(plainName(s.title)).join(' ');
+    l = [
+      for (final x in await MusicWeb.songs('${leadArtist(s.artist)} ${plainName(s.title)}', limit: 40))
+        if (mWords(x.title).join(' ').contains(want) && !(x.same(s) && x.album == s.album)) x,
+    ];
+  } catch (_) {
+    l = const [];
+  }
+  if (!context.mounted) return;
+  ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+  if (l.isEmpty) {
+    say(context, 'No other version of "${s.title}" turned up');
+    return;
+  }
+  Finder.lookNoMore();
+  Finder.lookAll(l.take(10));
+  await sheet<void>(context, (c) => [
+        sheetHead('Another version of "${s.title}"'),
+        for (final x in l.take(20))
+          ListenableBuilder(
+            listenable: Mu.changed,
+            builder: (_, __) => ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              leading: Art(x.art, size: 48),
+              title: Text(x.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Row(children: [
+                Flexible(child: Text('${x.artist}  \u00b7  ${x.album}', maxLines: 1, overflow: TextOverflow.ellipsis, style: dim)),
+                const SizedBox(width: 8),
+                Flexible(child: StageBadge(x)),
+              ]),
+              onTap: () {
+                Navigator.of(c).pop();
+                Mu.swap(s, x);
+                say(context, '"${x.title}" takes its place');
+              },
+            ),
+          ),
       ]);
 }
 
@@ -588,7 +674,9 @@ Future<void> saveWeb(BuildContext context, WebList w, bool keep) async {
     }
     return;
   }
-  await withList(context, w, (name, l) {
+  await withList(context, w, (name, l) async {
+    if (keep && !await askSize(context, l)) return;
+    if (!context.mounted) return;
     final p = Mu.create(w.name, l, by: w.by, art: w.art, link: w.link, keep: keep);
     say(context, keep ? 'Saving "${p.name}" to this phone' : '"${p.name}" is in your library', act: keep ? 'Undo' : 'Keep on phone', undo: () => keep ? Mu.delete(p) : Mu.keepList(p, true));
   });

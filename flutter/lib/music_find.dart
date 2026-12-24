@@ -44,6 +44,12 @@ class NoSignal implements Exception {}
 /// The PC stopped answering halfway: that says nothing about whether the song is out there.
 class CutShort implements Exception {}
 
+/// TorBox has no free spot, or wants a short break: the same copy again later.
+class Full implements Exception {}
+
+/// Something went wrong that says nothing about the copy (a timeout, "try again later").
+class Hiccup implements Exception {}
+
 class Finder {
   static String get key => Store.apiKey;
 
@@ -236,6 +242,8 @@ class Finder {
     final plain = mWords(plainName(s.album)).join(' ');
     // Nothing ready among the song's own album? Its other releases, then everything by the artist, may have it.
     for (final album in [s.album, if (plain.isNotEmpty && plain != mWords(plainName(s.title)).join(' ')) '', 'discography', 'greatest hits']) {
+      // Only an artist with a lot of releases around has one of those.
+      if (album == 'greatest hits' && all.length + had.length < 12) break;
       try {
         await for (final batch in _ask(album == s.album ? s : Song(s.id, s.title, s.artist, album: album, ms: s.ms), fast)) {
           final fresh = [for (final c in batch) if (!all.any((x) => x.key == c.key)) c];
@@ -257,14 +265,14 @@ class Finder {
     bool alive(Cand c) => c.kind == 'nzb' || c.seeders > 0;
     final l = [
       for (final c in all)
-        if (!not.contains(c.key) && alive(c) && !(c.fit == 'disco' && c.size > 12e9)) c,
+        if (!not.contains(c.key) && !_isDead(c.key) && alive(c) && !(c.fit == 'disco' && c.size > 12e9)) c,
     ]..sort((a, b) => _soon(b).compareTo(_soon(a)));
     if (cut && l.isEmpty) throw CutShort();
     return (null, l);
   }
 
   /// How soon a copy is likely to be in: just the song beats a whole album, and Usenet doesn't wait for people to share.
-  static double _soon(Cand c) => c.score + (c.fit == 'song' ? 9 : 0) + (c.fit == 'disco' ? -12 : 0) + (c.kind == 'nzb' ? 9 : 0);
+  static double _soon(Cand c) => c.score + (c.kind != 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit == 'song' ? 9 : 0) + (c.fit == 'disco' ? -12 : 0) + (c.kind == 'nzb' ? 9 : 0);
 
   static final _lookLine = <Song>[];
   static int _looking = 0;
@@ -329,7 +337,7 @@ class Finder {
       _trouble('Connect TorBox in the menu to play music.');
       return null;
     }
-    if (waits.containsKey(s.id)) return null;
+    if (waits.containsKey(s.id) || (_pc.contains(s.id) && !tapped)) return null;
     if (tapped) _queued.remove(s.id);
     _lookLine.removeWhere((x) => x.id == s.id);
     Mu.learn(s);
@@ -341,7 +349,14 @@ class Finder {
       for (var i = 0; i < 3; i++) {
         final (now, later) = await _pick(s, fast: fast);
         if (now != null) {
-          final got = await _add(s, now, cached: true);
+          final Copy? got;
+          try {
+            got = await _add(s, now, cached: true);
+          } on Full {
+            return _backInLine(s, tapped, full: true);
+          } on Hiccup {
+            return _backInLine(s, tapped);
+          }
           if (got != null) return _have(s, got);
           _badCopy(s, now.key);
           continue;
@@ -351,19 +366,24 @@ class Finder {
           return null;
         }
         Mu.look(s.id, 'u');
-        if (!_room(tapped)) {
-          Mu.setLive(s.id, Stage.queued);
-          _queued[s.id] = s;
-          _tickOn();
-          return null;
-        }
+        // The PC can do the waiting: it goes on while this phone sleeps.
+        if (!tapped && await toPc([s])) return null;
+        if (!_room(tapped)) return _backInLine(s, tapped, full: true);
         final one = later.first;
-        await _add(s, one);
+        try {
+          await _add(s, one);
+        } on Full {
+          return _backInLine(s, tapped, full: true);
+        } on Hiccup {
+          return _backInLine(s, tapped);
+        }
         // You're waiting for this one: get a second copy going, from Usenet if the first is a torrent and the other way
         // round. Whichever is in first plays.
         if (tapped && waits.containsKey(s.id) && _room(true)) {
           final two = later.skip(1).where((c) => (c.kind == 'nzb') != (one.kind == 'nzb')).firstOrNull ?? later.skip(1).firstOrNull;
-          if (two != null) await _add(s, two);
+          try {
+            if (two != null) await _add(s, two);
+          } catch (_) {} // one is on its way
         }
         if (waits.containsKey(s.id)) return null;
         _badCopy(s, one.key);
@@ -375,7 +395,45 @@ class Finder {
     }
   }
 
+  static final _slips = <String, int>{}; // song -> hiccups in a row
+  static final _notBefore = <String, int>{};
+  static int _fullUntil = 0;
+
+  /// Back in line with the same copies, to be tried again in a while.
+  static Copy? _backInLine(Song s, bool tapped, {bool full = false}) {
+    if (full) {
+      _fullUntil = math.max(_fullUntil, Mu.now + (_ours >= (tapped ? 9 : 6) ? 0 : 60000));
+    } else {
+      final n = _slips[s.id] = (_slips[s.id] ?? 0) + 1;
+      if (n > 6) {
+        _slips.remove(s.id);
+        Mu.look(s.id, 'u');
+        return null;
+      }
+      _notBefore[s.id] = Mu.now + 30000 * n;
+    }
+    if (tapped) {
+      final rest = Map.of(_queued)..remove(s.id);
+      _queued
+        ..clear()
+        ..[s.id] = s
+        ..addAll(rest);
+    } else {
+      _queued[s.id] = s;
+    }
+    Mu.setLive(s.id, Stage.queued);
+    _saveLine();
+    _tickOn();
+    return null;
+  }
+
   static Copy _have(Song s, Copy c) {
+    if (_pc.remove(s.id)) {
+      _savePc();
+      unawaited(_tellPc({'remove': [s.id]}));
+    }
+    _slips.remove(s.id);
+    _doneAt.add(Mu.now);
     Mu.copies[s.id] = c;
     Mu.look(s.id, 'c');
     Mu.clearLive(s.id);
@@ -401,9 +459,24 @@ class Finder {
   }
 
   // At most 45 new things an hour, and never more than six at once, so there's always room for books and for a song you tap.
+  static int get _ours => {for (final l in waits.values) for (final w in l) '${w.kind}${w.dl}'}.length;
+
+  static int _others = 0, _othersAt = 0;
+
+  /// What else TorBox is busy with (books, things you added yourself): it stops at ten.
+  static Future<void> _countOthers() async {
+    if (Mu.now - _othersAt < 60000) return;
+    _othersAt = Mu.now;
+    try {
+      final ours = {for (final l in waits.values) for (final w in l) '${w.kind}:${w.dl}'};
+      _others = (await TorBox.everything(key)).where((d) => !(d['download_finished'] == true || d['download_present'] == true) && d['active'] != false && !ours.contains('${d['_kind']}:${d['id']}')).length;
+    } catch (_) {}
+  }
+
   static bool _room([bool tapped = false]) {
+    if (Mu.now < _fullUntil || _ours + _others >= (tapped ? 10 : 9)) return false;
     final l = [for (final x in Store.p.getStringList('mu_adds') ?? const <String>[]) int.tryParse(x) ?? 0].where((t) => Mu.now - t < 3600000).toList();
-    return l.length < (tapped ? 55 : 45) && {for (final l in waits.values) for (final w in l) '${w.kind}${w.dl}'}.length < (tapped ? 9 : 6);
+    return l.length < (tapped ? 55 : 45) && _ours < (tapped ? 9 : 6);
   }
 
   static void _added() {
@@ -414,6 +487,7 @@ class Finder {
   static Future<Copy?> _add(Song s, Cand c, {bool cached = false}) async {
     int? id;
     final kind = c.kind == 'nzb' ? 'usenet' : 'torrents';
+    var before = const <String>{'?'};
     // Another song from something that's in your TorBox: nothing to add.
     final had = _mine[c.hash];
     if (had != null) {
@@ -436,14 +510,24 @@ class Finder {
       if (cached) {
         req.fields['add_only_if_cached'] = 'true';
       } else {
+        // What was there already is never taken for something this app started.
+        before = {for (final d in await TorBox.everything(key).timeout(const Duration(seconds: 25))) '${d['_kind']}:${d['id']}'};
         _added();
       }
       id = await TorBox.send(req).timeout(const Duration(seconds: 25));
     } catch (e) {
-      Problems.add('Music', '${s.artist} - ${s.title}: $e');
-      return null;
+      final t = '$e';
+      if (RegExp(r'download limit|too many|cooldown|rate limit|short break', caseSensitive: false).hasMatch(t)) throw Full();
+      Problems.add('Music', '${s.artist} - ${s.title}: $t');
+      // The copy itself is gone from its site: that one is no use. Anything else may work next time.
+      if (RegExp(r'HTTP 4(0[0-7]|1\d)').hasMatch(t)) return null;
+      throw Hiccup();
     }
-    if (id == null) return null;
+    if (id == null) throw Hiccup();
+    if (!cached && !before.contains('$kind:$id')) {
+      _started.add('$kind:$id');
+      Store.p.setStringList('mu_started', _started.toList().reversed.take(200).toList().reversed.toList());
+    }
     if (!cached) {
       (waits[s.id] ??= []).add(Wait(kind, id, Mu.now, [...?_bad[s.id], c.key]));
       Mu.setLive(s.id, Stage.getting);
@@ -471,6 +555,10 @@ class Finder {
       if (!(d['download_finished'] == true || d['download_present'] == true) || files.isEmpty) return (null, false);
       final h = '${d['hash'] ?? hash}'.toLowerCase();
       _put(kind, id, '${d['name'] ?? ''}', h, files);
+      if (h.length == 40) {
+        _cached.add(h); // its other songs are ready now too
+        TorBox.filesOf[h] = [for (final f in files) if (f is Map) '${f['name'] ?? f['short_name'] ?? ''}'];
+      }
       final b = bestFile(s, [for (final f in files) if (f is Map && f['id'] is num) ((f['id'] as num).toInt(), '${f['name'] ?? f['short_name'] ?? ''}', ((f['size'] ?? 0) as num).toInt())]);
       return (b == null ? null : Copy(kind, id, b.$1, b.$2, hash: h, size: b.$3), true);
     } catch (_) {
@@ -504,14 +592,19 @@ class Finder {
       _queued[id] = s;
       Mu.live[id] = (Stage.queued, 0);
     }
-    if (waits.isNotEmpty || _queued.isNotEmpty) _tickOn();
+    for (final id in Store.p.getStringList('mu_pc') ?? const <String>[]) {
+      if (Mu.songs[id] == null || Mu.copies.containsKey(id)) continue;
+      _pc.add(id);
+      Mu.live[id] = (Stage.queued, 0);
+    }
+    if (waits.isNotEmpty || _queued.isNotEmpty || _pc.isNotEmpty) _tickOn();
   }
 
   static void _tickOn() => _tick ??= Timer.periodic(const Duration(seconds: 8), (_) => _tock());
 
   static Future<void> _tock() async {
     if (_ticking || key.isEmpty) return;
-    if (waits.isEmpty && _queued.isEmpty) {
+    if (waits.isEmpty && _queued.isEmpty && _pc.isEmpty) {
       _tick?.cancel();
       _tick = null;
       return;
@@ -537,6 +630,7 @@ class Finder {
       for (final g in by.entries) {
         await _progress(g.key.$1, g.key.$2, g.value);
       }
+      await _askPc();
       unawaited(_pump());
     } finally {
       _ticking = false;
@@ -547,21 +641,26 @@ class Finder {
 
   /// Works through the songs in line, as long as there's room.
   static Future<void> _pump() async {
-    if (_pumping || Mu.offline) return;
+    if (_pumping || Mu.offline || paused || _queued.isEmpty) return;
     _pumping = true;
     try {
-      while (_queued.isNotEmpty && _room()) {
-        final s = _queued.remove(_queued.keys.first)!;
+      await _countOthers();
+      while (!paused && _room()) {
+        // An album that's coming for one song brings its other songs too: those wait for it.
+        final coming = {for (final k in waits.keys) if (Mu.songs[k] != null) _group(Mu.songs[k]!)};
+        final s = _queued.values.where((s) => (_notBefore[s.id] ?? 0) <= Mu.now && !coming.contains(_group(s))).firstOrNull;
+        if (s == null) break;
+        _queued.remove(s.id);
         Mu.clearLive(s.id);
         try {
           await get(s);
         } catch (_) {
           // The PC is off or busy: back in line, and on with it at a later tick.
           _queued[s.id] = s;
+          _notBefore[s.id] = Mu.now + 60000;
           Mu.setLive(s.id, Stage.queued);
           break;
         }
-        if (Mu.live[s.id]?.$1 == Stage.queued) break;
       }
     } finally {
       _pumping = false;
@@ -571,29 +670,243 @@ class Finder {
 
   static void _saveLine() => Store.p.setStringList('mu_line', _queued.keys.toList());
 
-  static bool inLine(Song s) => _queued.containsKey(s.id);
+  static bool inLine(Song s) => _queued.containsKey(s.id) || (_pc.contains(s.id) && Mu.live[s.id]?.$1 == Stage.queued);
 
-  /// Has TorBox fetch every song in the list that isn't ready, so they all play at once later.
-  static int readyAll(List<Song> l) {
-    var n = 0;
-    for (final s in l) {
-      final st = Mu.step(s).$1;
-      if (st != Stage.slow && st != Stage.none) continue;
-      Mu.learn(s);
-      _queued[s.id] = s;
-      Mu.setLive(s.id, Stage.queued);
-      n++;
+  // ---- the line, as the downloads page shows it ----
+
+  static bool get paused => Store.p.getBool('mu_pause') ?? false;
+  static set paused(bool v) {
+    Store.p.setBool('mu_pause', v);
+    if (_pc.isNotEmpty) unawaited(_tellPc({'paused': v}));
+    if (!v) unawaited(_pump());
+    Mu.poke();
+  }
+
+  static List<Song> _live(Stage st) => [for (final e in Mu.live.entries) if (e.value.$1 == st && Mu.songs[e.key] != null) Mu.songs[e.key]!];
+  static List<Song> get fetching => _live(Stage.getting)..sort((a, b) => Mu.live[b.id]!.$2.compareTo(Mu.live[a.id]!.$2));
+  static List<Song> get inTheLine => [..._queued.values, for (final id in _pc) if (Mu.live[id]?.$1 == Stage.queued && Mu.songs[id] != null) Mu.songs[id]!];
+  static bool onPc(Song s) => _pc.contains(s.id);
+  static bool get pcHelps => _pcAddon != null;
+
+  static void toTop(Song s) {
+    _notBefore.remove(s.id);
+    if (_pc.remove(s.id)) {
+      _pc = {s.id, ..._pc};
+      unawaited(_tellPc({'top': s.id}));
+    } else if (_queued.remove(s.id) != null) {
+      final rest = Map.of(_queued);
+      _queued
+        ..clear()
+        ..[s.id] = s
+        ..addAll(rest);
+      _saveLine();
+      unawaited(_pump());
     }
+    Mu.poke();
+  }
+
+  static final _doneAt = <int>[];
+
+  /// Roughly how long the line still takes, from how fast songs came in lately. Null until that can be told.
+  static Duration? get timeLeft {
+    final l = _doneAt.where((t) => Mu.now - t < 40 * 60000).toList(), n = inTheLine.length + fetching.length;
+    if (l.length < 4 || n == 0) return null;
+    final span = math.max(60000, Mu.now - l.first);
+    return Duration(milliseconds: (n * span / l.length).round());
+  }
+
+  // ---- the PC does the waiting ----
+
+  static Set<String> _pc = {}; // songs the PC is getting
+  static Addon? get _pcAddon => _addons.where((a) => a.fetch).firstOrNull;
+  static int _pcMissed = 0, _pcAt = 0;
+
+  static Future<Map?> _tellPc(Map body) async {
+    final a = _pcAddon;
+    if (a == null) return null;
+    try {
+      final r = await Net.client.post(Uri.parse('${a.base}music-line.json'), headers: {...Net.ua, 'Content-Type': 'application/json'}, body: jsonEncode(body)).timeout(const Duration(seconds: 10));
+      if (r.statusCode >= 400) return null;
+      final j = jsonDecode(utf8.decode(r.bodyBytes, allowMalformed: true));
+      return j is Map && j['key'] == true ? j : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void _savePc() => Store.p.setStringList('mu_pc', _pc.toList());
+
+  /// Hands songs over to the PC. False when it can't take them (off, or no TorBox key in it): then the phone does it.
+  static Future<bool> toPc(List<Song> l) async {
+    if (_pcAddon == null || l.isEmpty || paused) return false;
+    final j = await _tellPc({
+      'add': [for (final s in l) {'id': s.id, 'title': s.title, 'artist': s.artist, 'album': s.album, 'ms': s.ms}],
+      'paused': false,
+    });
+    if (j == null) return false;
+    for (final s in l) {
+      Mu.learn(s);
+      _queued.remove(s.id);
+      _pc.add(s.id);
+      Mu.setLive(s.id, Stage.queued);
+    }
+    _savePc();
     _saveLine();
+    Mu.save(['songs']);
     _tickOn();
+    return true;
+  }
+
+  /// Asks the PC how far it is, and takes over what's in.
+  static Future<void> _askPc() async {
+    if (_pc.isEmpty || Mu.now - _pcAt < 7000) return;
+    _pcAt = Mu.now;
+    final j = await _tellPc(const {});
+    if (j == null) {
+      // Off for ten minutes while the app is open: the phone goes on with them itself.
+      if (++_pcMissed > 75) {
+        _pcMissed = 0;
+        for (final id in _pc) {
+          if (Mu.songs[id] != null) _queued[id] = Mu.songs[id]!;
+        }
+        _pc = {};
+        _savePc();
+        _saveLine();
+      }
+      return;
+    }
+    _pcMissed = 0;
+    final all = (j['songs'] as Map?) ?? const {}, done = <String>[];
+    for (final id in _pc.toList()) {
+      final x = all[id], s = Mu.songs[id];
+      if (s == null || x is! List) {
+        _pc.remove(id);
+        Mu.clearLive(id);
+        continue;
+      }
+      switch ('${x[0]}') {
+        case 'get':
+          Mu.setLive(id, Stage.getting, (x[1] as num).toDouble());
+        case 'ready':
+          final (c, there) = await _fileIn(s, '${x[2]}', (x[3] as num).toInt(), '');
+          if (c == null && !there) continue;
+          _pc.remove(id);
+          done.add(id);
+          c != null ? _have(s, c) : Mu.clearLive(id);
+        case 'none':
+          _pc.remove(id);
+          done.add(id);
+          Mu.clearLive(id);
+          Mu.look(id, 'x');
+        default:
+          Mu.setLive(id, Stage.queued);
+      }
+    }
+    if (done.isNotEmpty) unawaited(_tellPc({'remove': done}));
+    _savePc();
+  }
+
+  // ---- stuck downloads ----
+
+  static final _dead = <String, int>{
+    for (final x in Store.p.getStringList('mu_dead') ?? const <String>[])
+      if (x.contains('@') && Mu.now - (int.tryParse(x.split('@').last) ?? 0) < 7 * 86400000) x.substring(0, x.lastIndexOf('@')): int.parse(x.split('@').last),
+  };
+  static bool _isDead(String k) => _dead.containsKey(k);
+  static void _markDead(String k) {
+    _dead[k] = Mu.now;
+    Store.p.setStringList('mu_dead', [for (final e in _dead.entries.toList().reversed.take(800)) '${e.key}@${e.value}']);
+  }
+
+  static final _started = <String>{...?Store.p.getStringList('mu_started')}; // unfinished downloads this app began for music
+
+  /// Music that's stuck in TorBox, from before the app cleaned up after itself: only things by an artist you have songs of.
+  static Future<List<(String, int, String)>> leftovers() async {
+    final who = {for (final s in Mu.all()) mWords(leadArtist(s.artist)).join(' ')}..remove('');
+    final busy = {for (final l in waits.values) for (final w in l) '${w.kind}:${w.dl}'};
+    return [
+      for (final x in await TorBox.stuck(key))
+        if (!busy.contains('${x.$1}:${x.$2}') && !RegExp(r'\b(epub|audiobook|m4b|unabridged|1080p|720p|2160p|x26[45])\b', caseSensitive: false).hasMatch(x.$3))
+          if (' ${mWords(x.$3.replaceAll(RegExp('[._]'), ' ')).join(' ')} ' case final n when who.any((w) => n.contains(' $w '))) x,
+    ];
+  }
+
+  static Future<int> cleanUp(List<(String, int, String)> l) async {
+    var n = 0;
+    for (final (kind, id, name) in l) {
+      try {
+        kind == 'queued' ? await TorBox.cancelQueued(key, id) : await TorBox.cancel(key, kind, id);
+        n++;
+      } catch (e) {
+        Problems.add('Music', "Couldn't remove $name from TorBox: $e");
+      }
+    }
+    _othersAt = 0;
+    _fullUntil = 0;
     unawaited(_pump());
     return n;
   }
 
+  /// Frees the spot of a download that's stuck, or lost the race. Only one this app started for a song, and never a finished one.
+  static Future<void> _drop(Wait w) async {
+    final k = '${w.kind}:${w.dl}';
+    if (!_started.contains(k) || waits.values.any((l) => l.any((x) => x.kind == w.kind && x.dl == w.dl))) return;
+    try {
+      final j = jsonDecode(await Net.text('${TorBox.base}/${w.kind}/mylist?bypass_cache=true&id=${w.dl}', auth: key).timeout(const Duration(seconds: 12)));
+      var d = j is Map ? j['data'] : null;
+      if (d is List) d = d.firstOrNull;
+      if (d is Map && !(d['download_finished'] == true || d['download_present'] == true)) await TorBox.cancel(key, w.kind, w.dl);
+      _started.remove(k);
+      Store.p.setStringList('mu_started', _started.toList());
+    } catch (e) {
+      Problems.add('Music', "Couldn't cancel a stuck download: $e");
+    }
+  }
+
+  static String _group(Song s) => '${mWords(leadArtist(s.artist)).join(' ')}|${mWords(plainName(s.album.isEmpty ? s.title : s.album)).join(' ')}';
+
+  /// Has TorBox fetch every song in the list that isn't ready, so they all play at once later.
+  static int readyAll(List<Song> l) {
+    final go = <Song>[];
+    for (final s in l) {
+      final st = Mu.step(s).$1;
+      if (st != Stage.slow && st != Stage.none) continue;
+      go.add(Mu.learn(s));
+    }
+    // Albums that cover the most songs first: one download makes them all ready.
+    const album = _group;
+    final n = <String, int>{};
+    for (final s in go) {
+      n[album(s)] = (n[album(s)] ?? 0) + 1;
+    }
+    final at = {for (final (i, s) in go.indexed) s.id: i};
+    go.sort((a, b) {
+      final x = n[album(b)]!.compareTo(n[album(a)]!);
+      return x != 0 ? x : at[a.id]!.compareTo(at[b.id]!);
+    });
+    for (final s in go) {
+      _queued[s.id] = s;
+      Mu.setLive(s.id, Stage.queued);
+    }
+    _saveLine();
+    _tickOn();
+    unawaited(toPc(go).then((ok) {
+      if (!ok) _pump();
+    }));
+    return go.length;
+  }
+
   static void stopReady(List<Song> l) {
+    final off = <String>[];
     for (final s in l) {
       if (_queued.remove(s.id) != null) Mu.clearLive(s.id);
+      if (Mu.live[s.id]?.$1 == Stage.queued && _pc.remove(s.id)) {
+        off.add(s.id);
+        Mu.clearLive(s.id);
+      }
     }
+    if (off.isNotEmpty) unawaited(_tellPc({'remove': off}));
+    _savePc();
     _saveLine();
     Mu.poke();
   }
@@ -635,14 +948,21 @@ class Finder {
           waits.remove(k);
           _saveWaits();
           _have(s, c);
+          for (final x in l) {
+            if (x != w) unawaited(_drop(x)); // the one that lost the race
+          }
           continue;
         }
         if (!there) continue;
         failed = 'the song is not in it';
       }
       // Three minutes without a start, or five without moving: nobody is sharing it any more.
-      if (failed != null || Mu.now - w.moved > (w.last > 0 ? 5 : 3) * 60000) {
+      // Nobody shares it, whatever the site said: out within a minute and a half, and not tried again for a week.
+      final nobody = failed == null && kind == 'torrents' && p <= 0 && w.last <= 0 && (TorBox.sharing['$kind:$id'] ?? 1) == 0 && Mu.now - math.max(w.at, w.moved) > 90000;
+      if (nobody && w.tried.isNotEmpty) _markDead(w.tried.last);
+      if (failed != null || nobody || Mu.now - w.moved > (w.last > 0 ? 5 : 3) * 60000) {
         l.remove(w);
+        unawaited(_drop(w));
         if (l.isNotEmpty) {
           _badCopy(s, w.tried.last); // the other copy is still coming
           _saveWaits();
@@ -676,6 +996,37 @@ class Keeper {
   static final _tries = <String, int>{};
   static Timer? _later;
 
+  // ---- how much room they take ----
+
+  static int _bytes = -1;
+  static int get bytes {
+    if (_bytes < 0) {
+      _bytes = 0;
+      for (final f in Mu.files.values) {
+        try {
+          _bytes += File(Store.path(f)).lengthSync();
+        } catch (_) {}
+      }
+    }
+    return _bytes;
+  }
+
+  /// Is the limit you set reached? Songs still to save wait until there's room again.
+  static bool get full => Mu.cap > 0 && bytes >= Mu.cap * 1000000000;
+
+  /// Gets a song onto the phone right now, for when it won't play as a stream.
+  static Future<bool> fetchNow(Song s) async {
+    final c = Mu.copies[s.id];
+    if (c == null || Mu.offline) return false;
+    try {
+      _near[s.id] = await _fetch(s, c, _ahead, (_) {}).timeout(const Duration(seconds: 90));
+      return true;
+    } catch (e) {
+      Problems.add('Music', '${s.artist} - ${s.title}, onto the phone: $e');
+      return false;
+    }
+  }
+
   static String get _dir => 'music';
   static Directory get _ahead => Directory('${Store.cache}/music');
 
@@ -704,6 +1055,7 @@ class Keeper {
       } catch (_) {}
       Mu.save(['files']);
     }
+    _bytes = -1;
     _line.removeWhere((id) => !want.contains(id));
     for (final id in want) {
       if (Mu.files.containsKey(id) || _line.contains(id) || _now.contains(id) || Mu.songs[id] == null || (_tries[id] ?? 0) > 3) continue;
@@ -727,7 +1079,7 @@ class Keeper {
   static int get left => _line.length + _now.length;
 
   static void _go() {
-    while (_now.length < 3 && _line.isNotEmpty && !Mu.offline) {
+    while (_now.length < 3 && _line.isNotEmpty && !Mu.offline && !full) {
       final id = _line.removeAt(0);
       final s = Mu.songs[id];
       if (s == null) continue;
@@ -787,7 +1139,11 @@ class Keeper {
   }
 
   static void _done(Song s, String rel) {
+    final had = bytes;
     Mu.files[s.id] = rel;
+    try {
+      _bytes = had + File(Store.path(rel)).lengthSync();
+    } catch (_) {}
     Mu.clearLive(s.id);
     Mu.save(['files', 'songs']);
   }

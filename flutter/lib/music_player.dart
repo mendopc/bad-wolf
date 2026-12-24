@@ -42,6 +42,7 @@ class Tunes {
   static ConcatenatingAudioSource? _src;
   static List<int> _loaded = []; // which places in the order the player holds
   static final _skipped = <int>{}; // stepped over because they weren't ready
+  static final _late = <String>{}; // songs that weren't ready at their turn: they play once they're in
   static int _run = 0; // goes up with every new line, so late answers for an old one are dropped
   static int _lay = 0; // goes up whenever what comes next changes
   static int _filling = -1; // the one being filled now
@@ -61,6 +62,11 @@ class Tunes {
       if (s.id == _wish) {
         _wish = null;
         _bring(s);
+        return;
+      }
+      final k = _late.remove(s.id) ? _order.indexWhere((i) => _songs[i].id == s.id) : -1;
+      if (k >= 0 && k < _at) {
+        _bring(s, tapped: false);
         return;
       }
       // One that was stepped over can come next now.
@@ -138,6 +144,7 @@ class Tunes {
     from = name;
     fromId = id;
     _skipped.clear();
+    _late.clear();
     final start = first == null ? -1 : _songs.indexWhere((s) => s.id == first.id || s.key == first.key);
     _order = [for (var i = 0; i < _songs.length; i++) i];
     if (shuffle) {
@@ -156,7 +163,16 @@ class Tunes {
       }
       _at = 0;
     } else {
-      _at = start < 0 ? math.max(0, _songs.indexWhere(_playable)) : start;
+      _at = math.max(0, start);
+      if (start < 0) {
+        // Starts at once with the first one that's ready; the ones before it come right after, in their order.
+        final i = _songs.indexWhere(_playable);
+        if (i > 0) {
+          _order
+            ..remove(i)
+            ..insert(0, i);
+        }
+      }
     }
     Mu.save(['songs']);
     await _begin(picked: first != null);
@@ -289,7 +305,7 @@ class Tunes {
   static String? _wish; // the song you tapped, while another plays because it wasn't ready
 
   /// The song you tapped has come in: it plays next.
-  static void _bring(Song s) {
+  static void _bring(Song s, {bool tapped = true}) {
     final k = _order.indexWhere((i) => _songs[i].id == s.id);
     if (k < 0 || k == _at) return;
     final x = _order.removeAt(k);
@@ -299,7 +315,7 @@ class Tunes {
     } else {
       _order.insert(_at + 1, x);
     }
-    note.value = '"${s.title}" is ready and plays next';
+    if (tapped) note.value = '"${s.title}" is ready and plays next';
     _relay();
   }
   static final _retried = <String>{};
@@ -346,6 +362,7 @@ class Tunes {
         if (lay != _lay) return;
         if (src == null) {
           _skipped.add(i);
+          _late.add(s.id);
           continue;
         }
         final wasDone = player.processingState == ProcessingState.completed;

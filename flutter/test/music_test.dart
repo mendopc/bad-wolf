@@ -220,7 +220,7 @@ void main() {
     await phone(t, Scaffold(body: ListRow(Mu.lists.first)));
     await t.longPress(find.text('Gym'));
     await t.pump(const Duration(milliseconds: 600));
-    expect(find.text('Rename'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('Rename'), 80, scrollable: find.byType(Scrollable).last);
     await t.scrollUntilVisible(find.text('Delete playlist'), 80, scrollable: find.byType(Scrollable).last);
     await t.tap(find.text('Delete playlist'));
     await t.pump(const Duration(milliseconds: 600));

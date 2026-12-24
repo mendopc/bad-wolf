@@ -12,6 +12,10 @@ permissions:
 
 jobs:
   ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26, macos-15-intel]
     uses: ./.github/workflows/ios.yml
     with:
-      os: macos-15
+      os: ${{ matrix.os }}

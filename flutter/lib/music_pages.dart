@@ -589,7 +589,7 @@ class _MusicLibraryState extends State<MusicLibrary> {
                 Expanded(child: PillButton('New', icon: Icons.add, height: 46, onTap: () => newList(context, const []))),
                 const SizedBox(width: 10),
                 Expanded(child: PillButton('Import', icon: Icons.link, height: 46, onTap: () => importSheet(context))),
-                if (Mu.lists.length > 1) ...[const SizedBox(width: 10), Expanded(child: PillButton('Combine', icon: Icons.merge, height: 46, onTap: () => openMusic(context, const CombinePage())))],
+                if (Mu.lists.length > 1) ...[const SizedBox(width: 10), Expanded(child: PillButton('Combine', height: 46, onTap: () => openMusic(context, const CombinePage())))],
               ]),
             )),
             if (Mu.lists.isEmpty) _box(EmptyNote(Icons.queue_music, 'No playlists yet', 'Search for one, bring one in with a link, or start your own.', action: PillButton('Find playlists', primary: true, icon: Icons.search, onTap: () => musicTab.value = 2))),
@@ -1002,6 +1002,8 @@ class _ListPageState extends State<ListPage> {
           return const _Page(slivers: [SliverToBoxAdapter(child: EmptyNote(Icons.queue_music, 'This playlist is gone', 'It was deleted.'))]);
         }
         final l = _list(), name = p?.name ?? _name, by = p?.by ?? _by, art = p?.art.isNotEmpty == true ? p!.art : _art;
+        final saved = l.where((s) => Mu.files.containsKey(s.id)).length;
+        final saving = saved < l.where((s) => Mu.step(s).$1 != Stage.missing).length;
         final mins = l.fold<int>(0, (n, s) => n + s.ms) ~/ 60000;
         final picked = [for (final s in l) if (_sel?.contains(s.id) ?? false) s];
         return PopScope(
@@ -1054,7 +1056,7 @@ class _ListPageState extends State<ListPage> {
                   padding: const EdgeInsets.fromLTRB(20, 11, 20, 0),
                   child: Row(children: [
                     Expanded(
-                      child: _Tile(p?.keep == true ? Icons.check_circle : Icons.arrow_circle_down, p?.keep == true ? 'On this phone' : 'Save offline', p?.keep == true ? C.accent : C.text, () => p != null ? toggleKeep(context, p) : saveWeb(context, widget.web!, true)),
+                      child: _Tile(p?.keep != true ? Icons.arrow_circle_down : (saving ? Icons.downloading : Icons.check_circle), p?.keep != true ? 'Save offline' : (saving ? 'Saving $saved/${l.length}' : 'On this phone'), p?.keep != true ? C.text : (saving ? C.purple : C.accent), () => p != null ? toggleKeep(context, p) : saveWeb(context, widget.web!, true)),
                     ),
                     const SizedBox(width: 9),
                     Expanded(

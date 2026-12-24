@@ -222,37 +222,49 @@ class Finder {
   static final _bad = <String, Set<String>>{}; // song -> copies that turned out wrong
   static void _badCopy(Song s, String k) => (_bad[s.id] ??= {}).add(k);
 
-  /// Finds the copy to use. The first is one that's ready now; the second, when there is none, the best to fetch.
-  static Future<(Cand?, Cand?)> _pick(Song s, {bool fast = false}) async {
+  /// Finds the copy to use. The first is one that's ready now; the second, when there is none, the ones to fetch, best first.
+  static Future<(Cand?, List<Cand>)> _pick(Song s, {bool fast = false}) async {
     final not = _bad[s.id] ?? const <String>{};
     final had = List<Cand>.from(_seen[_who(s)] ?? const <Cand>[]);
     if (had.isNotEmpty) {
       await _check(had);
       final c = _instant(s, had, not);
-      if (c != null) return (c, null);
+      if (c != null) return (c, const []);
     }
     final all = <Cand>[];
     var cut = false;
-    try {
-      await for (final batch in _ask(s, fast)) {
-        all.addAll(batch);
-        _remember(s, batch);
-        await _check(batch);
-        final c = _instant(s, batch, not);
-        if (c != null) return (c, null);
+    final plain = mWords(plainName(s.album)).join(' ');
+    // Nothing ready among the song's own album? Its other releases, then everything by the artist, may have it.
+    for (final album in [s.album, if (plain.isNotEmpty && plain != mWords(plainName(s.title)).join(' ')) '', 'discography', 'greatest hits']) {
+      try {
+        await for (final batch in _ask(album == s.album ? s : Song(s.id, s.title, s.artist, album: album, ms: s.ms), fast)) {
+          final fresh = [for (final c in batch) if (!all.any((x) => x.key == c.key)) c];
+          all.addAll(fresh);
+          _remember(s, fresh);
+          await _check(fresh);
+          final c = _instant(s, fresh, not);
+          if (c != null) return (c, const []);
+        }
+      } on CutShort {
+        cut = true;
+        break;
+      } on NoSignal {
+        if (all.isEmpty) rethrow;
+        break;
       }
-    } on CutShort {
-      cut = true;
     }
     // Nothing ready. A single or its album beats a big collection, and nobody sharing it means waiting for nothing.
     bool alive(Cand c) => c.kind == 'nzb' || c.seeders > 0;
     final l = [
       for (final c in all)
         if (!not.contains(c.key) && alive(c) && !(c.fit == 'disco' && c.size > 12e9)) c,
-    ]..sort((a, b) => b.score.compareTo(a.score));
+    ]..sort((a, b) => _soon(b).compareTo(_soon(a)));
     if (cut && l.isEmpty) throw CutShort();
-    return (null, l.firstOrNull);
+    return (null, l);
   }
+
+  /// How soon a copy is likely to be in: just the song beats a whole album, and Usenet doesn't wait for people to share.
+  static double _soon(Cand c) => c.score + (c.fit == 'song' ? 9 : 0) + (c.fit == 'disco' ? -12 : 0) + (c.kind == 'nzb' ? 9 : 0);
 
   static final _lookLine = <Song>[];
   static int _looking = 0;
@@ -287,7 +299,7 @@ class Finder {
           continue;
         }
         final (now, later) = await _pick(s);
-        Mu.look(s.id, now != null ? 'c' : (later != null ? 'u' : 'x'));
+        Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'));
       } on NoSignal {
         _lookLine.clear();
       } catch (_) {
@@ -334,7 +346,7 @@ class Finder {
           _badCopy(s, now.key);
           continue;
         }
-        if (later == null) {
+        if (later.isEmpty) {
           Mu.look(s.id, 'x');
           return null;
         }
@@ -345,9 +357,16 @@ class Finder {
           _tickOn();
           return null;
         }
-        await _add(s, later);
+        final one = later.first;
+        await _add(s, one);
+        // You're waiting for this one: get a second copy going, from Usenet if the first is a torrent and the other way
+        // round. Whichever is in first plays.
+        if (tapped && waits.containsKey(s.id) && _room(true)) {
+          final two = later.skip(1).where((c) => (c.kind == 'nzb') != (one.kind == 'nzb')).firstOrNull ?? later.skip(1).firstOrNull;
+          if (two != null) await _add(s, two);
+        }
         if (waits.containsKey(s.id)) return null;
-        _badCopy(s, later.key);
+        _badCopy(s, one.key);
       }
       Mu.look(s.id, 'x');
       return null;
@@ -384,7 +403,7 @@ class Finder {
   // At most 45 new things an hour, and never more than six at once, so there's always room for books and for a song you tap.
   static bool _room([bool tapped = false]) {
     final l = [for (final x in Store.p.getStringList('mu_adds') ?? const <String>[]) int.tryParse(x) ?? 0].where((t) => Mu.now - t < 3600000).toList();
-    return l.length < (tapped ? 55 : 45) && {for (final w in waits.values) '${w.kind}${w.dl}'}.length < (tapped ? 9 : 6);
+    return l.length < (tapped ? 55 : 45) && {for (final l in waits.values) for (final w in l) '${w.kind}${w.dl}'}.length < (tapped ? 9 : 6);
   }
 
   static void _added() {
@@ -426,7 +445,7 @@ class Finder {
     }
     if (id == null) return null;
     if (!cached) {
-      waits[s.id] = Wait(kind, id, Mu.now, [...?_bad[s.id], c.key]);
+      (waits[s.id] ??= []).add(Wait(kind, id, Mu.now, [...?_bad[s.id], c.key]));
       Mu.setLive(s.id, Stage.getting);
       _saveWaits();
       _tickOn();
@@ -461,23 +480,30 @@ class Finder {
 
   // ---- waiting for TorBox ----
 
-  static final waits = <String, Wait>{};
+  static final waits = <String, List<Wait>>{};
   static final _queued = <String, Song>{};
   static Timer? _tick;
   static bool _ticking = false;
 
-  static void _saveWaits() => Store.p.setString('mu_waits', jsonEncode({for (final e in waits.entries) e.key: e.value.toJson()}));
+  static void _saveWaits() => Store.p.setString('mu_waits', jsonEncode({for (final e in waits.entries) e.key: [for (final w in e.value) w.toJson()]}));
 
   static void restore() {
     try {
       final j = jsonDecode(Store.p.getString('mu_waits') ?? '{}') as Map;
       for (final e in j.entries) {
         if (Mu.songs[e.key] == null) continue;
-        waits['${e.key}'] = Wait.fromJson(e.value as List);
+        final l = e.value as List;
+        waits['${e.key}'] = [for (final x in l.first is List ? l : [l]) Wait.fromJson(x as List)];
         Mu.live['${e.key}'] = (Stage.getting, 0);
       }
     } catch (_) {}
-    if (waits.isNotEmpty) _tickOn();
+    for (final id in Store.p.getStringList('mu_line') ?? const <String>[]) {
+      final s = Mu.songs[id];
+      if (s == null || Mu.copies.containsKey(id) || waits.containsKey(id)) continue;
+      _queued[id] = s;
+      Mu.live[id] = (Stage.queued, 0);
+    }
+    if (waits.isNotEmpty || _queued.isNotEmpty) _tickOn();
   }
 
   static void _tickOn() => _tick ??= Timer.periodic(const Duration(seconds: 8), (_) => _tock());
@@ -493,20 +519,72 @@ class Finder {
     try {
       final by = <(String, int), List<String>>{};
       for (final e in waits.entries) {
-        (by[(e.value.kind, e.value.dl)] ??= []).add(e.key);
+        for (final w in e.value) {
+          (by[(w.kind, w.dl)] ??= []).add(e.key);
+        }
       }
       for (final g in by.entries) {
         await _progress(g.key.$1, g.key.$2, g.value);
       }
-      while (_queued.isNotEmpty && _room()) {
-        final s = _queued.remove(_queued.keys.first)!;
-        Mu.clearLive(s.id);
-        await get(s);
-        if (Mu.live[s.id]?.$1 == Stage.queued) break;
-      }
+      unawaited(_pump());
     } finally {
       _ticking = false;
     }
+  }
+
+  static bool _pumping = false;
+
+  /// Works through the songs in line, as long as there's room.
+  static Future<void> _pump() async {
+    if (_pumping || Mu.offline) return;
+    _pumping = true;
+    try {
+      while (_queued.isNotEmpty && _room()) {
+        final s = _queued.remove(_queued.keys.first)!;
+        Mu.clearLive(s.id);
+        try {
+          await get(s);
+        } catch (_) {
+          // The PC is off or busy: back in line, and on with it at a later tick.
+          _queued[s.id] = s;
+          Mu.setLive(s.id, Stage.queued);
+          break;
+        }
+        if (Mu.live[s.id]?.$1 == Stage.queued) break;
+      }
+    } finally {
+      _pumping = false;
+      _saveLine();
+    }
+  }
+
+  static void _saveLine() => Store.p.setStringList('mu_line', _queued.keys.toList());
+
+  static bool inLine(Song s) => _queued.containsKey(s.id);
+
+  /// Has TorBox fetch every song in the list that isn't ready, so they all play at once later.
+  static int readyAll(List<Song> l) {
+    var n = 0;
+    for (final s in l) {
+      final st = Mu.step(s).$1;
+      if (st != Stage.slow && st != Stage.none) continue;
+      Mu.learn(s);
+      _queued[s.id] = s;
+      Mu.setLive(s.id, Stage.queued);
+      n++;
+    }
+    _saveLine();
+    _tickOn();
+    unawaited(_pump());
+    return n;
+  }
+
+  static void stopReady(List<Song> l) {
+    for (final s in l) {
+      if (_queued.remove(s.id) != null) Mu.clearLive(s.id);
+    }
+    _saveLine();
+    Mu.poke();
   }
 
   static Future<void> _progress(String kind, int id, List<String> ids) async {
@@ -530,8 +608,8 @@ class Finder {
       failed = e;
     }
     for (final k in ids) {
-      final w = waits[k], s = Mu.songs[k];
-      if (w == null) continue;
+      final l = waits[k], s = Mu.songs[k], w = l?.where((w) => w.kind == kind && w.dl == id).firstOrNull;
+      if (l == null || w == null) continue;
       if (s == null) {
         waits.remove(k);
         continue;
@@ -551,8 +629,14 @@ class Finder {
         if (!there) continue;
         failed = 'the song is not in it';
       }
-      // Ten minutes without moving: nobody is sharing it any more.
-      if (failed != null || Mu.now - w.moved > 10 * 60000) {
+      // Three minutes without a start, or five without moving: nobody is sharing it any more.
+      if (failed != null || Mu.now - w.moved > (w.last > 0 ? 5 : 3) * 60000) {
+        l.remove(w);
+        if (l.isNotEmpty) {
+          _badCopy(s, w.tried.last); // the other copy is still coming
+          _saveWaits();
+          continue;
+        }
         waits.remove(k);
         _saveWaits();
         for (final t in w.tried) {
@@ -566,7 +650,7 @@ class Finder {
         }
         continue;
       }
-      Mu.setLive(k, Stage.getting, p);
+      Mu.setLive(k, Stage.getting, l.fold(p, (a, x) => x.last > a ? x.last : a));
     }
   }
 

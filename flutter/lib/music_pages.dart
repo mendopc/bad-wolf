@@ -1072,6 +1072,7 @@ class _ListPageState extends State<ListPage> {
                   ]),
                 )),
                 _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l, keep: p?.keep ?? false))),
+                if (p?.keep != true) _box(ReadyAll(l)),
               ],
               _box(const _Notice()),
               if (_note.isNotEmpty) _box(Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 4), child: Text(_note, style: dim))),
@@ -1251,6 +1252,7 @@ class _AlbumPageState extends State<AlbumPage> {
               ]),
             )),
             _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l))),
+            if (!kept) _box(ReadyAll(l)),
           ] else if (_bad)
             _box(EmptyNote(Icons.cloud_off, "Couldn't open this album", 'Check your connection.', action: PillButton('Try again', onTap: _load)))
           else

@@ -23,7 +23,7 @@ void main() {
       {'url': 'http://pc.test:7171/t/manifest.json', 'on': true, 'enabled': true, 'manifest': {'id': 'bw', 'name': 'PC', 'version': '2.0.0', 'sources': true, 'music': true}},
     ]));
     Mu.load(again: true);
-    final a = 'a' * 40, b = 'b' * 40, w = 'c' * 40;
+    final a = 'a' * 40, b = 'b' * 40, w = 'c' * 40, h2 = 'd' * 40;
     final asked = <String>[], added = <String>[];
     var later = 0;
     final song = [0xFF, 0xFB, ...List.filled(5000, 1)];
@@ -36,7 +36,16 @@ void main() {
         asked.add(t);
         if (t == 'Cut Short') return res('{"sources":[]}\n');
         if (t == 'Nowhere') return res('{"sources":[],"done":true}\n');
-        final hash = t == 'Slow One' ? w : a;
+        if (t == 'Hidden' && u.queryParameters['album'] == 'discography') {
+          return res('${jsonEncode({'sources': [{'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$h2', 'infoHash': h2, 'seeders': 1, 'size': 900000000, 'title': 'Big Band Discography', 'fit': 'disco', 'format': 'mp3', 'score': 10}]})}\n{"sources":[],"done":true}\n');
+        }
+        if (t == 'Race') {
+          return res('${jsonEncode({'sources': [
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 9, 'size': 90000000, 'title': 'Racers - Race', 'fit': 'song', 'format': 'mp3', 'score': 60},
+                {'kind': 'nzb', 'url': 'http://pc.test:7171/t/nzb/1.nzb', 'infoHash': '', 'size': 90000000, 'title': 'Racers-Race-2009', 'fit': 'song', 'format': 'mp3', 'score': 40},
+              ]})}\n{"sources":[],"done":true}\n');
+        }
+        final hash = t == 'Slow One' || t == 'Hidden' ? w : a;
         return res('${jsonEncode({
               'sources': [
                 {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$hash', 'infoHash': hash.toUpperCase(), 'seeders': 9, 'size': 90000000, 'title': 'The Band - An Album [MP3]', 'indexer': 'x', 'files': [], 'fit': 'album', 'format': 'mp3', 'score': 50},
@@ -48,19 +57,28 @@ void main() {
         return res({
           'success': true,
           'data': [
+            if (h.contains(h2)) {'hash': h2, 'files': [file(6, 'Big Band Discography/2001 - Early/04 - Hidden.mp3')]},
             if (h.contains(a)) {'hash': a, 'files': [file(0, 'An Album/01 - First Song.mp3'), file(1, 'An Album/02 - Second Song.mp3')]},
           ]
         });
       }
       if (u.path.endsWith('createtorrent')) {
         final s = await utf8.decodeStream(body);
-        added.add(s.contains(a) ? 'a' : 'c');
+        added.add(s.contains(a) ? 'a' : (s.contains(h2) ? 'd' : 'c'));
+        if (s.contains(h2)) return res({'success': true, 'data': {'torrent_id': 9}});
         if (s.contains(a)) expect(s, contains('add_only_if_cached'));
         return res({'success': true, 'data': {'torrent_id': s.contains(a) ? 7 : 8}});
+      }
+      if (u.path.endsWith('1.nzb')) return res('<nzb/>');
+      if (u.path.endsWith('createusenetdownload')) {
+        added.add('n');
+        return res({'success': true, 'data': {'usenetdownload_id': 5}});
       }
       if (u.path.endsWith('mylist')) {
         final id = u.queryParameters['id'];
         if (id == '7') return res({'success': true, 'data': {'id': 7, 'name': 'An Album', 'hash': a, 'download_finished': true, 'download_present': true, 'progress': 1, 'files': [file(0, 'An Album/01 - First Song.mp3'), file(1, 'An Album/02 - Second Song.mp3')]}});
+        if (id == '5') return res({'success': true, 'data': {'id': 5, 'name': 'Racers-Race-2009', 'download_state': 'cached', 'download_finished': true, 'download_present': true, 'progress': 1, 'files': [file(2, 'Racers-Race-2009/01-racers-race.mp3')]}});
+        if (id == '9') return res({'success': true, 'data': {'id': 9, 'name': 'Big Band Discography', 'hash': h2, 'download_finished': true, 'download_present': true, 'progress': 1, 'files': [file(6, 'Big Band Discography/2001 - Early/04 - Hidden.mp3')]}});
         if (id == '8') {
           final ok = ++later > 1;
           return res({'success': true, 'data': {'id': 8, 'name': 'An Album', 'hash': w, 'download_state': ok ? 'cached' : 'downloading', 'download_finished': ok, 'download_present': ok, 'progress': ok ? 1 : 0.4, 'files': [file(3, 'An Album/05 - Slow One.mp3')]}});
@@ -95,6 +113,11 @@ void main() {
       expect((await Finder.get(mine))!.dl, 3);
       expect(added, ['a']);
 
+      // One whose own album isn't ready, but which is on a collection that is.
+      expect((await Finder.get(s('Hidden', 'Big Band')))!.dl, 9);
+      expect(added, ['a', 'd']);
+      added.remove('d');
+
       // One that nobody has.
       final none = s('Nowhere', 'Nobody');
       expect(await Finder.get(none), isNull);
@@ -118,6 +141,18 @@ void main() {
       }
       expect(Mu.step(slow).$1, Stage.saved);
       expect(added, ['a', 'c']);
+
+      // A slow song you tap: two copies race, and the one that's in first is used.
+      added.clear();
+      later = -99;
+      final race = s('Race', 'Racers');
+      expect(await Finder.get(race, fast: true, tapped: true), isNull);
+      expect(added, ['c', 'n']);
+      for (var i = 0; i < 20 && Mu.copies[race.id] == null; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(Mu.copies[race.id]!.kind, 'usenet');
+      expect(Finder.waits.containsKey(race.id), isFalse);
 
       // Taking a song out of a kept playlist frees its room.
       final f = Mu.path(one)!;

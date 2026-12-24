@@ -290,7 +290,7 @@ class Store {
   }
 
   // ---------- backup ----------
-  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue'};
+  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue', 'mu_line'};
 
   /// Called before a backup is made, so nothing that's about to be written is missed; and after one is put back.
   static void Function() beforeBackup = () {}, afterRestore = () {};

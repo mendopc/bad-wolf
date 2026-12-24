@@ -151,6 +151,30 @@ class ListProgress extends StatelessWidget {
   }
 }
 
+/// "Get it all ready": has TorBox fetch the slow songs of a playlist ahead of time.
+class ReadyAll extends StatelessWidget {
+  final List<Song> songs;
+  const ReadyAll(this.songs, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final line = songs.where(Finder.inLine).length;
+    final slow = songs.where((s) => Mu.step(s).$1 == Stage.slow).length;
+    if (Mu.offline || (line == 0 && slow == 0)) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
+      child: line > 0
+          ? PillButton('Stop getting ${many(line, 'more song')} ready', icon: Icons.close, height: 46, onTap: () {
+              Finder.stopReady(songs);
+              say(context, 'Stopped. Songs already on their way still come in.');
+            })
+          : PillButton('Get ${many(slow, 'slow song')} ready', icon: Icons.bolt, height: 46, onTap: () {
+              final n = Finder.readyAll(songs);
+              say(context, 'Getting ${many(n)} ready, a few at a time. Keep Bad Wolf open or playing.');
+            }),
+    );
+  }
+}
+
 /// The round save button: an arrow, a ring that fills, then a green check.
 class SaveButton extends StatelessWidget {
   final bool on;

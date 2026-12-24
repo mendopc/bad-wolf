@@ -772,15 +772,18 @@ void main() {
     await t.pump();
     expect(find.text('Give the book a title first'), findsOneWidget);
     await t.enterText(find.widgetWithText(TextField, 'Title'), 'Hatchet');
+    await t.pump();
     await t.enterText(find.widgetWithText(TextField, 'Series'), 'Brian\u2019s Saga');
+    await t.pump();
     await t.enterText(find.widgetWithText(TextField, 'Number'), '1');
+    await t.pump();
     await t.enterText(find.widgetWithText(TextField, 'Pages'), '195');
+    await t.pump();
     await t.enterText(find.widgetWithText(TextField, 'Hours'), '3,5');
+    await t.pump();
     await t.tap(find.text('Save').first);
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
-    // ignore: avoid_print
-    print('EXCEPTIONDBG ${[for (final w in t.widgetList<Text>(find.byType(Text))) w.data].join('|')} ## ${[for (final x in Log.all()) x.title]} ## ${[for (final w in t.widgetList<TextField>(find.byType(TextField))) w.controller?.text]}');
     final b = Log.all().firstWhere((x) => x.title == 'Hatchet');
     expect((b.series, b.number, b.pages, b.time, b.typed, Stats.readMs), ('Brian\u2019s Saga', 1.0, 195, 12600, true, 0));
     await phone(t, EditReadPage(book: b));

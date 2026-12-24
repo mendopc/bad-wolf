@@ -681,6 +681,7 @@ class _CopiesPanelState extends State<CopiesPanel> {
           look: pack ? _look(r) : null,
           language: _lang(r),
           pick: _pick(r),
+          next: () => _next(r),
           inside: pack && _look(r).name != null ? _asPick() : null));
 
   Pick _asPick([String part = '']) => Pick(part.isEmpty || partOf(widget.title).isNotEmpty ? widget.title : '${widget.title} ($part)', widget.author, widget.audioCover.isNotEmpty ? widget.audioCover : widget.cover,
@@ -690,7 +691,17 @@ class _CopiesPanelState extends State<CopiesPanel> {
   Pick? _pick(RankedSource r) => _fit(r) != CopyFit.exact || widget.author.isEmpty ? null : _asPick(partOf(r.src.release));
 
   void _get(RankedSource r, {Pick? inside, bool pack = false}) =>
-      useSource(context, r.src, title: widget.title, author: widget.author, cover: widget.cover, ownedId: r.ownedId, pick: pack ? null : _pick(r), inside: inside);
+      useSource(context, r.src, title: widget.title, author: widget.author, cover: widget.cover, ownedId: r.ownedId, pick: pack ? null : _pick(r), inside: inside, next: () => _next(r));
+
+  /// If this copy fails in TorBox: the next best one, in a few words, and what gets it.
+  (String, VoidCallback)? _next(RankedSource r) {
+    final a = _kindOf(r.src, widget.feed.audio).$1, k = BadCopies.key(r.src);
+    final c = copiesOf(widget.feed, title: widget.title, author: widget.author, series: widget.series, audio: a).where((c) => BadCopies.key(c.r.src) != k).firstOrNull;
+    if (c == null) return null;
+    return (c.why, () {
+      if (mounted) _get(c.r, inside: c.inside ? _asPick() : null, pack: c.inside);
+    });
+  }
 
   void _details(RankedSource r, {bool pack = false}) => showSourceSheet(context, r, widget.title, widget.author, widget.cover, widget.feed.audio,
       pages: widget.pages, pack: pack, pick: pack ? null : _pick(r), look: pack ? _look(r) : null, language: _lang(r), inside: pack && _look(r).name != null ? _asPick() : null);
@@ -1191,7 +1202,8 @@ class CopyCard extends StatelessWidget {
   final Pick? pick, inside;
   final PackLook? look;
   final String language;
-  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.audioPage = false, this.pages = 0, this.pack = false, this.pick, this.inside, this.look, this.language = ''});
+  final (String, VoidCallback)? Function()? next;
+  const CopyCard(this.r, {super.key, required this.title, required this.author, required this.cover, this.audioPage = false, this.pages = 0, this.pack = false, this.pick, this.inside, this.look, this.language = '', this.next});
 
   @override
   Widget build(BuildContext context) {
@@ -1241,7 +1253,7 @@ class CopyCard extends StatelessWidget {
                   height: 40,
                   icon: s.kind == 'audio' ? Icons.play_arrow : s.kind == 'html' ? Icons.menu_book : (pack ? Icons.checklist : Icons.download),
                   // One book: straight to the download. A series pack opens the details box first, so you pick the books.
-                  onTap: pack ? open : () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, pick: pick),
+                  onTap: pack ? open : () => useSource(context, s, title: title, author: author, cover: cover, ownedId: r.ownedId, pick: pick, next: next),
                 ),
               ]),
             ]),
@@ -1390,7 +1402,7 @@ int _stableId(String s) {
   return 1700000000 + h % 300000000;
 }
 
-Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId, Pick? pick, Pick? inside}) async {
+Future<void> useSource(BuildContext context, AddonSource s, {required String title, required String author, required String cover, int? ownedId, Pick? pick, Pick? inside, (String, VoidCallback)? Function()? next}) async {
   switch (s.kind) {
     case 'epub':
       return addAndOpen(context, () async {
@@ -1411,9 +1423,9 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
         Pick.note(pick, 'torrents', ownedId);
         return _fromOwned(context, ownedId, inside);
       }
-      return _viaTorBox(context, s, title, pick, inside);
+      return _viaTorBox(context, s, title, pick, inside, next);
     case 'nzb':
-      return _viaTorBoxUsenet(context, s, title, pick, inside);
+      return _viaTorBoxUsenet(context, s, title, pick, inside, next);
     default:
       toast(context, "Bad Wolf doesn't know how to open a '${s.kind}' source");
   }
@@ -1421,7 +1433,7 @@ Future<void> useSource(BuildContext context, AddonSource s, {required String tit
 
 // ---------- magnet / torrent: TorBox, then this phone ----------
 
-Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick? pick, [Pick? inside]) async {
+Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick? pick, [Pick? inside, (String, VoidCallback)? Function()? next]) async {
   final key = Store.apiKey;
   if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox…');
@@ -1444,7 +1456,7 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick?
     return;
   }
   if (!context.mounted) return;
-  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, src: s));
+  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, src: s, next: next));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files, inside: inside);
 }
@@ -1452,7 +1464,7 @@ Future<void> _viaTorBox(BuildContext context, AddonSource s, String title, Pick?
 // ---------- nzb: TorBox's Usenet downloader, then this phone ----------
 // The addon fetches the NZB on the user's computer (so their indexer key never leaves it); TorBox does the downloading.
 
-Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title, Pick? pick, [Pick? inside]) async {
+Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title, Pick? pick, [Pick? inside, (String, VoidCallback)? Function()? next]) async {
   final key = Store.apiKey;
   if (key.isEmpty) return toast(context, 'Add your TorBox key first: open the menu, then TorBox');
   toast(context, 'Sending to TorBox Usenet…');
@@ -1490,7 +1502,7 @@ Future<void> _viaTorBoxUsenet(BuildContext context, AddonSource s, String title,
     return;
   }
   if (!context.mounted) return;
-  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet', src: s));
+  final files = await showDialog<List<TbFile>>(context: context, barrierDismissible: false, builder: (_) => _TorBoxWait(id!, kind: 'usenet', src: s, next: next));
   if (files == null || !context.mounted) return; // still downloading; it stays in TorBox
   await _openFromTorBox(context, id, files, kind: 'usenet', inside: inside);
 }
@@ -1725,7 +1737,8 @@ class _TorBoxWait extends StatefulWidget {
   final int id;
   final String kind; // 'torrents' or 'usenet'
   final AddonSource? src;
-  const _TorBoxWait(this.id, {this.kind = 'torrents', this.src});
+  final (String, VoidCallback)? Function()? next;
+  const _TorBoxWait(this.id, {this.kind = 'torrents', this.src, this.next});
   @override
   State<_TorBoxWait> createState() => _TorBoxWaitState();
 }
@@ -1738,6 +1751,7 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
   int checks = 0;
   int emptyChecks = 0;
   String? dead; // it failed for good
+  (String, VoidCallback)? other;
 
   @override
   void initState() {
@@ -1781,7 +1795,8 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
       // It will never finish: stop looking, say so, and don't offer this copy first again.
       timer?.cancel();
       if (widget.src != null) BadCopies.add(widget.src!);
-      if (mounted) setState(() => dead = '$x. Pick another copy.');
+      other = widget.next?.call();
+      if (mounted) setState(() => dead = other == null ? '$x. There is no other copy it\u2019s sure about right now, but you can look through All copies.' : '$x.\n\nNext best: ${other!.$1}');
     } catch (x) {
       // TorBox can take a moment to list a torrent it just accepted.
       if (mounted && ++checks > 3) setState(() => error = x.toString().replaceFirst('Exception: ', ''));
@@ -1808,7 +1823,16 @@ class _TorBoxWaitState extends State<_TorBoxWait> {
           ],
         ]),
         actions: [
-          if (dead != null) TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK')) else
+          if (dead != null) ...[
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(other == null ? 'OK' : 'Not now', style: const TextStyle(color: C.muted))),
+            if (other != null)
+              TextButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    other!.$2();
+                  },
+                  child: const Text('Try another copy')),
+          ] else
           TextButton(
             onPressed: () {
               timer?.cancel();

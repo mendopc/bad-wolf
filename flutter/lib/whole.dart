@@ -268,12 +268,12 @@ class SeriesGet extends ChangeNotifier {
       b.state = Got.getting;
       b.progress = 0;
       while (true) {
-        b.note = 'Sending to TorBox';
+        b.note = b.tried == 0 ? 'Sending to TorBox' : 'That copy failed, trying copy ${b.tried + 1} of ${b.copies.length}';
         _changed();
         try {
           await fetch(this, b);
           b.state = Got.added;
-          b.note = '';
+          b.note = b.tried == 0 ? '' : 'Added, from another copy because the first failed';
         } on _Stopped {
           b.state = Got.found;
           b.note = '';
@@ -362,7 +362,8 @@ class SeriesGet extends ChangeNotifier {
         b.progress = t.$2 * 0.9;
         final secs = DateTime.now().difference(began).inSeconds;
         final time = '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
-        b.note = t.$2 >= 0.995 ? 'TorBox is finishing it up, $time' : (t.$2 > 0 ? 'TorBox is downloading it, ${(t.$2 * 100).round()}%' : 'Waiting for TorBox, $time');
+        final again = b.tried == 0 ? '' : 'Copy ${b.tried + 1} of ${b.copies.length}: ';
+        b.note = again + (t.$2 >= 0.995 ? 'TorBox is finishing it up, $time' : (t.$2 > 0 ? 'TorBox is downloading it, ${(t.$2 * 100).round()}%' : 'Waiting for TorBox, $time'));
         _changed();
       } on TorBoxFailed {
         rethrow;
@@ -709,7 +710,7 @@ class _WholeSeriesPageState extends State<WholeSeriesPage> {
 
   Widget _row(WantedBook b) {
     final (icon, color, text) = switch (b.state) {
-      Got.have || Got.added => (Icons.check_circle, C.accent, 'Added'),
+      Got.have || Got.added => (Icons.check_circle, C.accent, b.note.isEmpty ? 'Added' : b.note),
       Got.waiting => (Icons.schedule, C.muted, 'Waiting'),
       Got.searching => (Icons.search, C.blue, 'Looking for it'),
       Got.found => (Icons.task_alt, C.accent, g.step == Step.getting ? (b.note.isEmpty ? 'Next up' : b.note) : 'Found: ${b.copy?.why ?? ''}'),

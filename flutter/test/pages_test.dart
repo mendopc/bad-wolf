@@ -402,6 +402,7 @@ void main() {
     await g.get();
     expect(used, [bad.release, good.release, bad.release]);
     expect([for (final b in g.books) b.state], [Got.added, Got.failed]);
+    expect(g.books[0].note, contains('another copy'));
     expect(g.books[1].note, startsWith('This copy is broken'));
     expect(BadCopies.has(bad), isTrue);
     expect(BadCopies.has(good), isFalse);

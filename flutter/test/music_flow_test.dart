@@ -338,7 +338,11 @@ void main() {
         await Future<void>.delayed(const Duration(seconds: 1));
       }
       expect(Mu.copies[pc.id]!.file, 9);
-      expect(pcIds, isEmpty);
+      for (var i = 0; i < 10 && pcIds.contains(pc.id); i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      expect(pcIds, isNot(contains(pc.id))); // songs that were waiting on the phone may be on their way there now
+      expect(Finder.waits, isEmpty);
 
       // One you tap goes to the PC too. It looked inside "02.mp3", so the phone just takes the file it names.
       final num2 = s('Nameless Two', 'Blankers');

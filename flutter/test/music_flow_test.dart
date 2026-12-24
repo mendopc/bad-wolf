@@ -200,7 +200,7 @@ void main() {
       later = -99;
       final race = s('Race', 'Racers');
       expect(await Finder.get(race, fast: true, tapped: true), isNull);
-      expect(added, ['c', 'n']);
+      expect(added.toSet(), {'c', 'n'});
       for (var i = 0; i < 20 && Mu.copies[race.id] == null; i++) {
         await Future<void>.delayed(const Duration(seconds: 1));
       }

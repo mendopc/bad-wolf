@@ -1484,6 +1484,30 @@ const copyKey = (c) => c.infoHash || (c.kind + '|' + c.title + '|' + c.size).toL
 // A site's number of people sharing is often old: one or two usually means nobody is left.
 const soon = (c) => c.score + (c.kind !== 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit === 'song' ? 9 : 0) + (c.fit === 'disco' ? -12 : 0) + (c.kind === 'nzb' ? 9 : 0);
 
+// How many people share a copy, asked of TorBox before it's added. Null when it can't tell.
+async function sharedBy(hash) {
+  try {
+    const d = await torbox('/torrents/torrentinfo?timeout=10&hash=' + hash);
+    return typeof d?.seeds === 'number' ? d.seeds : null;
+  } catch (e) {
+    if (e instanceof Full) throw e;
+    return null;
+  }
+}
+
+// The first copy that's really being shared. One TorBox can't tell about is only used when there's nothing better.
+async function firstAlive(l) {
+  let maybe = null;
+  for (const c of l.slice(0, 8)) {
+    if (c.kind === 'nzb' || c.infoHash?.length !== 40) return c;
+    const n = await sharedBy(c.infoHash);
+    if (n > 0) return c;
+    if (n === 0) line.dead.set(copyKey(c), Date.now());
+    else maybe ??= c;
+  }
+  return maybe;
+}
+
 async function sendCopy(c, onlyCached) {
   const usenet = c.kind === 'nzb', form = new FormData();
   if (c.kind === 'magnet') form.set('magnet', c.url);
@@ -1544,7 +1568,7 @@ async function startSong(s) {
       }
     }
   }
-  const best = [...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0) && !(c.fit === 'disco' && c.size > 12e9)).sort((a, b) => soon(b) - soon(a))[0];
+  const best = await firstAlive([...all.values()].filter((c) => !s.bad.includes(copyKey(c)) && !isDead(copyKey(c)) && (c.kind === 'nzb' || c.seeders > 0) && !(c.fit === 'disco' && c.size > 12e9)).sort((a, b) => soon(b) - soon(a)));
   if (!best) { s.state = 'none'; s.at = Date.now(); return; }
   try {
     const before = new Set(box.keys());
@@ -1579,9 +1603,9 @@ async function workLine() {
           if (hasSong(s, x.files)) { finish(s, d.kind, d.id); break; }
           d.moved = 0; // it's in, without the song
         }
-        const failed = x && !isDone(x) && /^(failed|error|stalled \(no seeds\))/i.test(x.download_state ?? '') && Date.now() - d.at > 60000;
+        const failed = x && !isDone(x) && /^(failed|error)/i.test(x.download_state ?? '') && Date.now() - d.at > 60000;
         // Nobody shares it, whatever the site said.
-        const nobody = x && d.kind === 'torrents' && !isDone(x) && !(p > 0) && !(x.seeds > 0) && !(x.peers > 0) && Date.now() - d.moved > NOBODY_MS;
+        const nobody = x && d.kind === 'torrents' && !isDone(x) && !(x.seeds > 0) && (!(x.peers > 0) || /^stalled/i.test(x.download_state ?? '')) && Date.now() - d.moved > NOBODY_MS;
         if (nobody) line.dead.set(d.key, Date.now());
         if (failed || nobody || Date.now() - d.moved > (d.last > 0 ? 5 : 3) * 60000) {
           s.bad.push(d.key);

@@ -274,6 +274,24 @@ class Finder {
   /// How soon a copy is likely to be in: just the song beats a whole album, and Usenet doesn't wait for people to share.
   static double _soon(Cand c) => c.score + (c.kind != 'nzb' && c.seeders < 3 ? -35 : 0) + (c.fit == 'song' ? 9 : 0) + (c.fit == 'disco' ? -12 : 0) + (c.kind == 'nzb' ? 9 : 0);
 
+  /// The first of these copies that's really being shared, asked before anything is added. A copy TorBox can't tell about is
+  /// only used when there's nothing better; one with nobody sharing never is.
+  static Future<Cand?> _firstAlive(List<Cand> l) async {
+    Cand? maybe;
+    for (final c in l.take(8)) {
+      if (c.kind == 'nzb' || c.hash.length != 40) return c;
+      final n = await TorBox.sharedBy(key, c.hash);
+      if (n == null) {
+        maybe ??= c;
+      } else if (n > 0) {
+        return c;
+      } else {
+        _markDead(c.key);
+      }
+    }
+    return maybe;
+  }
+
   static final _lookLine = <Song>[];
   static int _looking = 0;
 
@@ -369,7 +387,12 @@ class Finder {
         // The PC can do the waiting: it goes on while this phone sleeps.
         if (!tapped && await toPc([s])) return null;
         if (!_room(tapped)) return _backInLine(s, tapped, full: true);
-        final one = later.first;
+        final one = await _firstAlive(later);
+        if (one == null) {
+          if (later.length > 8) continue; // the dead ones are left out next time round
+          Mu.look(s.id, 'x');
+          return null;
+        }
         try {
           await _add(s, one);
         } on Full {
@@ -380,7 +403,8 @@ class Finder {
         // You're waiting for this one: get a second copy going, from Usenet if the first is a torrent and the other way
         // round. Whichever is in first plays.
         if (tapped && waits.containsKey(s.id) && _room(true)) {
-          final two = later.skip(1).where((c) => (c.kind == 'nzb') != (one.kind == 'nzb')).firstOrNull ?? later.skip(1).firstOrNull;
+          final rest = [for (final c in later) if (c.key != one.key && !_isDead(c.key)) c];
+          final two = await _firstAlive([...rest.where((c) => (c.kind == 'nzb') != (one.kind == 'nzb')), ...rest.where((c) => (c.kind == 'nzb') == (one.kind == 'nzb'))]);
           try {
             if (two != null) await _add(s, two);
           } catch (_) {} // one is on its way
@@ -958,7 +982,7 @@ class Finder {
       }
       // Three minutes without a start, or five without moving: nobody is sharing it any more.
       // Nobody shares it, whatever the site said: out within a minute and a half, and not tried again for a week.
-      final nobody = failed == null && kind == 'torrents' && p <= 0 && w.last <= 0 && (TorBox.sharing['$kind:$id'] ?? 1) == 0 && Mu.now - math.max(w.at, w.moved) > 90000;
+      final nobody = failed == null && kind == 'torrents' && (TorBox.sharing['$kind:$id'] ?? 1) == 0 && Mu.now - w.moved > 90000;
       if (nobody && w.tried.isNotEmpty) _markDead(w.tried.last);
       if (failed != null || nobody || Mu.now - w.moved > (w.last > 0 ? 5 : 3) * 60000) {
         l.remove(w);

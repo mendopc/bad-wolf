@@ -25,7 +25,7 @@ void main() {
     Mu.load(again: true);
     final a = 'a' * 40, b = 'b' * 40, w = 'c' * 40, h2 = 'd' * 40;
     final asked = <String>[], added = <String>[], gone = <String>[], handed = <String>[], pcIds = <String>{};
-    var busy = true, pcKey = false;
+    var busy = true, pcKey = false, knows = false;
     var later = 0;
     final song = [0xFF, 0xFB, ...List.filled(5000, 1)];
     http.StreamedResponse res(Object j, [int code = 200]) => http.StreamedResponse(Stream.value(j is List<int> ? j : utf8.encode(j is String ? j : jsonEncode(j))), code);
@@ -39,6 +39,12 @@ void main() {
         if (t == 'Nowhere') return res('{"sources":[],"done":true}\n');
         if (t == 'Hidden' && u.queryParameters['album'] == 'discography') {
           return res('${jsonEncode({'sources': [{'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$h2', 'infoHash': h2, 'seeders': 1, 'size': 900000000, 'title': 'Big Band Discography', 'fit': 'disco', 'format': 'mp3', 'score': 10}]})}\n{"sources":[],"done":true}\n');
+        }
+        if (t == 'Checked') {
+          return res('${jsonEncode({'sources': [
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:${'7' * 40}', 'infoHash': '7' * 40, 'seeders': 80, 'size': 9000000, 'title': 'Askers - Checked', 'fit': 'song', 'format': 'mp3', 'score': 90},
+                {'kind': 'magnet', 'url': 'magnet:?xt=urn:btih:$w', 'infoHash': w, 'seeders': 8, 'size': 90000000, 'title': 'Askers - Checked EP', 'fit': 'song', 'format': 'mp3', 'score': 50},
+              ]})}\n{"sources":[],"done":true}\n');
         }
         if (t == 'Dead Copy' || t == 'For The PC') {
           return res('${jsonEncode({'sources': [
@@ -93,6 +99,11 @@ void main() {
       if (u.path.endsWith('createusenetdownload')) {
         added.add('n');
         return res({'success': true, 'data': {'usenetdownload_id': 5}});
+      }
+      if (u.path.endsWith('torrentinfo')) {
+        final h = u.queryParameters['hash'];
+        if (!knows) return res({'success': false, 'detail': 'nope'}, 500);
+        return res({'success': true, 'data': {'hash': h, 'seeds': h == '7' * 40 ? 0 : 12, 'peers': 1}});
       }
       if (u.path.endsWith('music-line.json')) {
         final j = jsonDecode(await utf8.decodeStream(body)) as Map;
@@ -215,6 +226,13 @@ void main() {
       expect(gone, ['q55', '20 delete']);
       expect(Mu.copies[dead.id]!.dl, 21);
       expect(Store.p.getStringList('mu_dead')!.single, startsWith('e' * 40));
+
+      // When TorBox can say who's sharing, a copy with nobody is never added at all.
+      knows = true;
+      added.clear();
+      expect(await Finder.get(s('Checked', 'Askers')), isNull);
+      expect(added, ['c']);
+      expect(Store.p.getStringList('mu_dead')!.any((x) => x.startsWith('7' * 40)), isTrue);
 
       // With a TorBox key on the PC, the waiting is handed over to it.
       pcKey = true;

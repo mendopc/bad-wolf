@@ -2419,13 +2419,24 @@ class TorBox {
         .timeout(const Duration(seconds: 15));
   }
 
-  /// Downloads that aren't getting anywhere: nothing in after ten minutes and nobody sharing, or left in TorBox's queue.
+  /// How many people share a torrent, before it's added. Null when TorBox can't tell.
+  static Future<int?> sharedBy(String key, String hash) async {
+    try {
+      final j = jsonDecode(await Net.text('$base/torrents/torrentinfo?timeout=10&hash=$hash', auth: key).timeout(const Duration(seconds: 16)));
+      final d = j is Map ? j['data'] : null;
+      return d is Map && d['seeds'] is num ? (d['seeds'] as num).toInt() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Downloads that aren't getting anywhere: ten minutes old with nobody sharing, or left in TorBox's queue.
   /// (kind, number, name); kind 'queued' for the queue. Never anything Bad Wolf got as a book.
   static Future<List<(String, int, String)>> stuck(String key) async {
     final out = <(String, int, String)>[];
     for (final d in await _mylist(key, refresh: true)) {
       if (d['_kind'] == 'webdl' || d['download_finished'] == true || d['download_present'] == true || isMine(d) || d['id'] is! num) continue;
-      if (((d['progress'] ?? 0) as num) > 0 || ((d['seeds'] ?? 0) as num) > 0) continue;
+      if (((d['seeds'] ?? 0) as num) > 0 || (((d['progress'] ?? 0) as num) > 0 && !'${d['download_state']}'.startsWith('stalled'))) continue;
       final at = DateTime.tryParse('${d['created_at'] ?? ''}');
       if (at == null || DateTime.now().difference(at).inMinutes < 10) continue;
       out.add((d['_kind'] as String, (d['id'] as num).toInt(), Meta.decode('${d['name'] ?? ''}')));
@@ -2475,7 +2486,7 @@ class TorBox {
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox error').toString());
     var d = j['data'];
     if (d is List) d = d.isEmpty ? null : d.first;
-    if (d is Map) sharing['$kind:$id'] = ((d['seeds'] ?? 0) as num).toInt() + ((d['peers'] ?? 0) as num).toInt();
+    if (d is Map) sharing['$kind:$id'] = ((d['seeds'] ?? 0) as num).toInt() + ('${d['download_state']}'.startsWith('stalled') ? 0 : ((d['peers'] ?? 0) as num).toInt());
     if (d is! Map) throw Exception(kind == 'usenet' ? 'That Usenet download is not in your TorBox' : 'That torrent is not in your TorBox');
     final name = Meta.decode((d['name'] ?? '').toString());
     final ready = d['download_finished'] == true || d['download_present'] == true;

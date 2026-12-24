@@ -2130,7 +2130,7 @@ class _MusicDownloadsState extends State<MusicDownloads> {
 
   Future<void> _clean() async {
     final l = _stuck ?? const [];
-    if (!await confirm(context, 'Remove ${many(l.length, 'stuck download')}?', '${l.take(6).map((x) => x.$3).join('\n')}${l.length > 6 ? '\nand ${l.length - 6} more' : ''}\n\nNothing of these has come in. Your books and finished downloads stay.', yes: 'Remove')) return;
+    if (!await confirm(context, 'Remove ${many(l.length, 'stuck download')}?', '${l.take(6).map((x) => x.$3).join('\n')}${l.length > 6 ? '\nand ${l.length - 6} more' : ''}\n\nThese aren\u2019t getting anywhere. Your books and finished downloads stay.', yes: 'Remove')) return;
     setState(() => _cleaning = true);
     final n = await Finder.cleanUp(l);
     if (!mounted) return;

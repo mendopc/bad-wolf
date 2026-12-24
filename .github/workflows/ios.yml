@@ -51,6 +51,7 @@ jobs:
         working-directory: flutter
         run: |
           D=ios/Runner/AppDelegate.swift
+          cp $D /tmp/AppDelegate.plain
           (echo 'import AppIntents'; cat $D ../.github/resume.swift) > /tmp/D.swift && mv /tmp/D.swift $D
           head -12 $D
       - name: iPhone settings
@@ -71,9 +72,15 @@ jobs:
       - name: Build unsigned iPhone app
         working-directory: flutter
         run: |
-          flutter build ios --release --no-codesign
+          # Should the Shortcuts action not build on this Mac's Xcode, the app goes out without it.
+          flutter build ios --release --no-codesign || {
+            echo "::warning::Built without the Shortcuts action"
+            cp /tmp/AppDelegate.plain ios/Runner/AppDelegate.swift
+            flutter build ios --release --no-codesign
+          }
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
+          ls Payload/Runner.app/Metadata.appintents 2>/dev/null || echo 'No Shortcuts action inside'
           zip -qr ../BadWolf.ipa Payload
       # GitHub's storage sometimes times out: a finished app shouldn't be lost to that.
       - name: Save the app

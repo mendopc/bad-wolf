@@ -1181,7 +1181,7 @@ function musicFit(rel, artist, title, album) {
   if (a.length && inOrder(rest, a) >= 0) return 'album';
   // Named after the band: "blink-182 - blink-182", or just the band with a year and a format.
   if (a.length && a.join(' ') === who.join(' ') && !/discogr|collection|albums/i.test(n) && mb > 30 && mb < 900 &&
-    rest.filter((w) => w !== '|' && !/^\d+$|^(mp3|flac|320|v0|kbps|cbr|vbr|web|cd|24bit|16bit|44|1khz|lossless|remastered|deluxe|edition|album|full|pop|rock|punk|hip|hop|rap|kitlope|pmedia|eac|log|cue|m4a|aac)$/.test(w)).length <= 1) return 'album';
+    ((l) => !l.length || (l.length === 1 && !/\s/.test(raw.trim()) && rest.at(-1) === l[0]))(rest.filter((w) => w !== '|' && !/^\d+$|^(mp3|flac|320|v0|kbps|cbr|vbr|web|cd|24bit|16bit|44|1khz|lossless|remastered|deluxe|edition|album|full|pop|rock|punk|hip|hop|rap|kitlope|pmedia|eac|log|cue|m4a|aac)$/.test(w)))) return 'album';
   // A short title has to stand on its own: "Stay" isn't "Stay With Me".
   const has = ways.some((t) => {
     const i = inOrder(rest, t);
@@ -1845,8 +1845,13 @@ async function lookLine() {
         if (busy) d.moved = Math.max(d.moved, Date.now() - 45000);
         if (x && isDone(x) && (x.files ?? []).length) {
           if (hasSong(s, x.files, x.name ?? '')) { learn(d, true); finish(s, d.kind, d.id); break; }
-          d.moved = 0; // it's in, without the song
-          d.more = 0;
+          // While TorBox is still unpacking and moving it, not every file is there yet.
+          d.doneAt ??= Date.now();
+          if ((x.download_present === true && !/^(completed|upload|process|unpack|extract|repair)/i.test(x.download_state ?? '')) || Date.now() - d.doneAt > 240000) {
+            d.moved = 0; // it's in, without the song
+            d.more = 0;
+            console.error(new Date().toISOString(), 'line', JSON.stringify(s.title), 'is not among', x.files.length, 'files:', JSON.stringify(x.files.slice(0, 6).map((f) => String(f.name ?? f.short_name ?? '').slice(-90))));
+          }
         }
         const failed = x && !isDone(x) && /^(failed|error)/i.test(x.download_state ?? '') && Date.now() - d.at > 60000;
         // Nobody shares it, whatever the site said.
@@ -1968,7 +1973,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.3.0',
+  version: '2.3.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

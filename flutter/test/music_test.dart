@@ -215,7 +215,7 @@ void main() {
       expect(t.takeException(), isNull);
     }
     await done(t);
-    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const DownloadsPage(), const CarPage(), const MusicPlayerPage()]) {
+    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const MusicDownloads(), const CarPage(), const MusicPlayerPage()]) {
       await phone(t, Scaffold(body: w));
       expect(t.takeException(), isNull, reason: '$w');
       await done(t);

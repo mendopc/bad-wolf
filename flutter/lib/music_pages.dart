@@ -1581,7 +1581,7 @@ void plusSheet(BuildContext context) => sheet(context, (c) {
         }),
         it(Icons.link, 'Paste a playlist link', 'From Apple Music, Spotify or YouTube', () => importSheet(context)),
         it(Icons.playlist_add, 'New playlist', 'Start with an empty one', () => newList(context, const [])),
-        it(Icons.downloading, 'Downloads', 'What\u2019s on its way', () => openMusic(context, const DownloadsPage())),
+        it(Icons.downloading, 'Downloads', 'What\u2019s on its way', () => openMusic(context, const MusicDownloads())),
         if (Mu.lists.length > 1) it(Icons.merge, 'Combine playlists', 'Without the duplicates', () => openMusic(context, const CombinePage())),
       ];
     });
@@ -2104,13 +2104,13 @@ class CarPage extends StatelessWidget {
 
 // ---------- downloads ----------
 
-class DownloadsPage extends StatefulWidget {
-  const DownloadsPage({super.key});
+class MusicDownloads extends StatefulWidget {
+  const MusicDownloads({super.key});
   @override
-  State<DownloadsPage> createState() => _DownloadsPageState();
+  State<MusicDownloads> createState() => _MusicDownloadsState();
 }
 
-class _DownloadsPageState extends State<DownloadsPage> {
+class _MusicDownloadsState extends State<MusicDownloads> {
   List<(String, int, String)>? _stuck;
   bool _cleaning = false;
 
@@ -2243,7 +2243,7 @@ class _MusicSettingsState extends State<MusicSettings> {
             title: Text(Finder.pcHelps ? 'Your PC fetches slow songs' : 'Let your PC fetch slow songs', style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text(Finder.pcHelps ? 'Also while this phone sleeps' : 'Double-click "Add TorBox key" in the BadWolfAddon folder on your PC. Then songs keep coming while this phone sleeps.', style: dim),
           )),
-          _box(Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 0), child: PillButton('See downloads', icon: Icons.downloading, onTap: () => openMusic(context, const DownloadsPage())))),
+          _box(Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 0), child: PillButton('See downloads', icon: Icons.downloading, onTap: () => openMusic(context, const MusicDownloads())))),
           _box(_head('In the car')),
           _box(sw(Icons.bluetooth, 'Start when Bluetooth connects', 'Picks up where you left off', Mu.autoCar, (v) => Mu.autoCar = v)),
           if (Mu.autoCar)

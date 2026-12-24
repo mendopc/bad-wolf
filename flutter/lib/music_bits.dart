@@ -151,7 +151,7 @@ class ListProgress extends StatelessWidget {
         if (done) const Padding(padding: EdgeInsets.only(right: 6), child: Icon(Icons.check_circle, size: 16, color: C.accent)),
         if (looking > 0 || (keep && !done && Keeper.left > 0)) const Padding(padding: EdgeInsets.only(right: 7), child: SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))),
         Expanded(child: Text(words, style: TextStyle(color: done ? C.accent : C.muted, fontSize: 13, fontWeight: FontWeight.w600))),
-        if (busy + line > 0) TextButton(onPressed: () => openMusic(context, const DownloadsPage()), child: const Text('See all')),
+        if (busy + line > 0) TextButton(onPressed: () => openMusic(context, const MusicDownloads()), child: const Text('See all')),
       ]),
     ]);
   }

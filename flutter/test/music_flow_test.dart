@@ -28,7 +28,7 @@ void main() {
     var later = 0;
     final song = [0xFF, 0xFB, ...List.filled(5000, 1)];
     http.StreamedResponse res(Object j, [int code = 200]) => http.StreamedResponse(Stream.value(j is List<int> ? j : utf8.encode(j is String ? j : jsonEncode(j))), code);
-    Map file(int id, String n) => {'id': id, 'name': n, 'size': 5002};
+    Map file(int id, String n) => {'id': id, 'name': n, 'size': 6000000};
     final fake = MockClient.streaming((req, body) async {
       final u = req.url;
       if (u.path.endsWith('music.json')) {
@@ -68,7 +68,7 @@ void main() {
         // What was in TorBox before.
         return res({'success': true, 'data': [{'id': 3, 'name': 'Other Band - Old Songs', 'hash': b, 'download_finished': true, 'download_present': true, 'files': [file(4, 'Other Band - Old Songs/03 Owned Already.mp3')]}]});
       }
-      if (u.path.endsWith('requestdl')) return res(song);
+      if (u.path.endsWith('requestdl')) return http.StreamedResponse(Stream.value(song), 200, contentLength: song.length);
       return res({'success': false}, 404);
     });
 

@@ -81,7 +81,7 @@ Future<Alike> _find(String title, String author, String series, bool audio) asyn
   }
   final found = <CatBook>[
     for (final k in docs.keys.toList()..sort((a, b) => score[b]!.compareTo(score[a]!)))
-      if (docs[k] case final d when n(d['cover_i']) > 0)
+      if (docs[k] case final Map d when n(d['cover_i']) > 0)
         CatBook(Ebook(OL.idOf(k), '${d['title'] ?? ''}', d['author_name'] is List && (d['author_name'] as List).isNotEmpty ? '${(d['author_name'] as List).first}' : '', OL.coverUrl(n(d['cover_i'])), 'ol:$k'),
             year: n(d['first_publish_year']),
             ratings: n(d['ratings_count']),

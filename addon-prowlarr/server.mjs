@@ -1448,6 +1448,13 @@ try {
   const j = JSON.parse(fs.readFileSync(LINE_FILE, 'utf8'));
   for (const s of j.songs) line.songs.set(s.id, s);
   for (const s of j.songs) for (const d of s.dls ?? []) { d.at = Math.min(d.at, Date.now()); d.moved = Math.min(d.moved, Date.now()); }
+  // Before this version "(Radio Edit)" or "This / That" in a title made good copies look wrong: those get another chance.
+  if (!(j.v >= 1)) for (const s of j.songs) {
+    s.bad = [];
+    s.slow = [];
+    s.tries = 0;
+    if (s.state === 'none') s.state = 'wait';
+  }
   line.adds = j.adds ?? [];
   line.paused = j.paused === true;
   Object.assign(learned.speeds, j.speeds);
@@ -1460,7 +1467,7 @@ let lineSave = null;
 function saveLine() {
   lineSave ??= setTimeout(() => {
     lineSave = null;
-    fs.promises.writeFile(LINE_FILE, JSON.stringify({ songs: [...line.songs.values()], adds: line.adds, paused: line.paused, dead: [...line.dead].slice(-1500), ...learned })).catch(() => {});
+    fs.promises.writeFile(LINE_FILE, JSON.stringify({ v: 1, songs: [...line.songs.values()], adds: line.adds, paused: line.paused, dead: [...line.dead].slice(-1500), ...learned })).catch(() => {});
   }, 1500);
 }
 

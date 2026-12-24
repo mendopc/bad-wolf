@@ -1107,7 +1107,7 @@ class _EditReadPageState extends State<EditReadPage> {
   late final _title = TextEditingController(text: b.title), _author = TextEditingController(text: b.author), _series = TextEditingController(text: b.series);
   late final _number = TextEditingController(text: _num(b.number)), _pages = TextEditingController(text: b.pages == 0 ? '' : '${b.pages}'), _note = TextEditingController(text: b.note);
   late final _hours = TextEditingController(text: b.time == 0 ? '' : _short(b.time));
-  late final String _hoursWas = _hours.text;
+  late final String _hoursWas;
   late String _format = b.format, _cover = b.cover;
   late int _rating = b.rating;
   late List<int> _dates = [for (final d in b.dates) if (d > 0) d];
@@ -1122,6 +1122,7 @@ class _EditReadPageState extends State<EditReadPage> {
   @override
   void initState() {
     super.initState();
+    _hoursWas = _hours.text;
     if (_new && _dates.isEmpty) _dates = [DateTime.now().millisecondsSinceEpoch];
   }
 

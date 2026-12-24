@@ -2069,7 +2069,7 @@ async function startSong(s) {
       s.dls.push({ ...d, key: copyKey(c), fit: isHuge({ fit: c.fit, size: best.size }) ? 'disco' : c.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id), more, secs: Math.round(best.secs), size: best.size, seeds: best.seeds, site: c.indexer });
       s.state = 'get';
       saveLineNow(); // written down at once: a crash now mustn't start it a second time
-      console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'gets', c.kind === 'nzb' ? 'usenet' : best.seeds + ' sharing', c.fit, Math.round((best.size ?? 0) / 1e6) + ' MB', 'about ' + Math.round(best.secs) + ' s,', more, 'more');
+      console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'gets', c.kind === 'nzb' ? 'usenet' : best.seeds + ' sharing', c.fit, Math.round((best.size ?? 0) / 1e6) + ' MB', 'about ' + Math.round(best.secs) + ' s:', JSON.stringify(c.title.slice(0, 90)), 'of', JSON.stringify([...all.values()].filter((y) => y !== c).sort((a, b) => secsOf(a) - secsOf(b)).slice(0, 9).map((y) => [y.title.slice(0, 80), y.fit, Math.round((y.size ?? 0) / 1e6) + ' MB', y.kind === 'nzb' ? 'usenet' : (y.seeders ?? 0) + ' sharing', s.bad.includes(copyKey(y)) ? 'bad' : isDead(copyKey(y)) ? 'dead' : slow(y) ? 'slow' : refused(y) ? 'refused' : 'ok'].join(' | '))));
       return;
     } catch (e) {
       if (e instanceof Full || (lostTouch(e) && !e.bad)) throw e;
@@ -2239,7 +2239,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.1',
+  version: '2.4.2',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

@@ -1,0 +1,17 @@
+name: Check the iPhone build (no release)
+
+# Only when something about the iPhone build itself changes on the work-in-progress branch.
+on:
+  push:
+    branches: [faster-search]
+    paths: ['.github/workflows/ios.yml', '.github/workflows/check-ios.yml', '.github/resume.swift']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    uses: ./.github/workflows/ios.yml
+    with:
+      os: macos-26-intel

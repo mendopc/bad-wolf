@@ -10,6 +10,8 @@ import 'catalog.dart';
 import 'covers.dart';
 import 'data.dart';
 import 'library.dart';
+import 'music.dart';
+import 'music_find.dart';
 import 'player.dart';
 import 'screens.dart';
 import 'stats.dart';
@@ -62,10 +64,10 @@ class PhoneSpace {
 
 // ---------- what takes up room ----------
 
-enum Kind { audio, comics, ebooks, cache, left }
+enum Kind { audio, music, comics, ebooks, cache, left }
 
-const kindNames = {Kind.audio: 'Audiobooks', Kind.comics: 'Comics and PDFs', Kind.ebooks: 'Ebooks', Kind.cache: 'Cache', Kind.left: 'Leftovers'};
-const kindColors = {Kind.audio: C.purple, Kind.comics: C.amber, Kind.ebooks: C.accent, Kind.cache: C.blue, Kind.left: C.red};
+const kindNames = {Kind.audio: 'Audiobooks', Kind.music: 'Music', Kind.comics: 'Comics and PDFs', Kind.ebooks: 'Ebooks', Kind.cache: 'Cache', Kind.left: 'Leftovers'};
+const kindColors = {Kind.audio: C.purple, Kind.music: C.pink, Kind.comics: C.amber, Kind.ebooks: C.accent, Kind.cache: C.blue, Kind.left: C.red};
 
 class Stored {
   final String id, title, sub, what, cover, series;
@@ -154,6 +156,24 @@ class StorageScan {
           sub: 'Audiobook  \u00b7  ${done ? 'finished' : _ago(last)}', what: 'Only the saved audio goes. The book, your place and your stats stay, and it streams again as long as it\u2019s in your TorBox.', //
           cover: b.cover, series: Store.audioSeries(b) ?? '', last: last, finished: done));
     }
+    // Songs kept on the phone, and the ones saved a little ahead.
+    Mu.load();
+    var songs = 0;
+    for (final f in Mu.files.values) {
+      songs += await _size(File(Store.path(f)));
+    }
+    if (songs > 0) {
+      out.add(Stored('music', 'Saved music', Kind.music, songs, () async {
+        for (final p in Mu.lists) {
+          p.keep = false;
+        }
+        Mu.singles.clear();
+        Mu.save(['lists', 'keep']);
+        Mu.onKeep();
+      }, sub: '${Mu.files.length} ${Mu.files.length == 1 ? 'song' : 'songs'}', what: 'The songs leave this phone and stream instead. Your playlists stay. To remove just one playlist, open Music and tap its green check.'));
+    }
+    final near = Directory('${Store.cache}/music'), nearSize = await _size(near);
+    if (nearSize > 0) out.add(Stored('music_ahead', 'Songs saved ahead', Kind.cache, nearSize, Keeper.clearAhead, sub: 'The next ones in line', what: 'They\u2019re fetched again while you listen.'));
     // Folders nothing points at any more. A folder someone just made may be a book on its way in, so new ones are left alone.
     final used = <String>{...byFolder.keys};
     for (final k in Store.p.getKeys()) {
@@ -220,7 +240,7 @@ class StorageScan {
       try {
         await for (final x in Directory(Store.cache).list(followLinks: false)) {
           final name = x.path.split('/').last;
-          if (name == 'covers' || name == 'kept' || RegExp(r'webview|webkit|chromium|^com\.apple|^Cache\.db|flutter_engine|oat_primary|code_cache|^\.', caseSensitive: false).hasMatch(name)) continue;
+          if (name == 'covers' || name == 'kept' || name == 'music' || RegExp(r'webview|webkit|chromium|^com\.apple|^Cache\.db|flutter_engine|oat_primary|code_cache|^\.', caseSensitive: false).hasMatch(name)) continue;
           if (DateTime.now().difference((await x.stat()).modified).inHours < 2) continue; // maybe in use
           l.add(x);
           n += await _size(x);

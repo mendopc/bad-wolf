@@ -49,7 +49,8 @@ function setSlow(name, slow) {
 }
 
 // Newznab categories: 7000 Books (7020 EBook), 3030 Audio/Audiobook.
-const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030] };
+// 3000 Audio (3010 MP3, 3040 Lossless) for music.
+const CATEGORIES = { ebook: [7000, 7020], audiobook: [3030], music: [3000, 3010, 3040] };
 
 const FEEDS = TORZNAB_URLS.split(/[\s,;]+/).filter(Boolean).map(parseFeed);
 
@@ -1124,6 +1125,178 @@ function samePack(series, author, releaseName) {
     /\b(collection|box(ed)?\s*set|complete|series|saga|trilogy|omnibus|bundle|pack)\b/i.test(name);
 }
 
+// ---------- music ----------
+//
+// GET music.json?artist=&title=&album=&fast=1 answers with one line of JSON per batch, best copies first:
+//   {"sources":[{kind,url,infoHash,seeders,size,format,fit,title,indexer}]}   fit: song, album or disco (everything by the artist)
+// The app picks the copy itself: one TorBox already has cached beats everything else.
+
+// Names censor words in different ways ("F*CK LOVE", "Fck Love", "Fuck Love"): bring them to one spelling.
+const uncensor = (s) => (s ?? '')
+  .replace(/\bf[*#@.\-_]*(?:[u*#@][*#@]*)?c?[*#@]*k(?=(?:in|ing|ed|er|s|boy|girl)?\b|[^a-z]|w)/gi, (m) => (/[*#@]/.test(m) || /^fck$/i.test(m) ? 'fuck' : m))
+  .replace(/\bs[h*#@][i*#@]?[*#@]*t\b/gi, 'shit')
+  .replace(/\bb[i*#@][*#@]?t?[*#@]*ch(es)?\b/gi, 'bitch$1')
+  .replace(/\bn[i*#@][*#@]+[a-z]*\b/gi, 'nigga')
+  .replace(/\bp[u*#@][*#@]+y\b/gi, 'pussy')
+  .replace(/([a-z])\$([a-z])/gi, '$1s$2').replace(/\$([a-z])/gi, 's$1').replace(/([a-z])\$/gi, '$1s');
+
+const MUSIC_STOP = new Set(['the', 'a', 'an', 'and']);
+function musicWords(s) {
+  return decodeEntities(uncensor(s)).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/['’`´]/g, '').replace(/&/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter((w) => w && !MUSIC_STOP.has(w));
+}
+const inOrder = (hay, needle) => {
+  if (!needle.length) return -1;
+  for (let i = 0; i + needle.length <= hay.length; i++) if (needle.every((w, k) => hay[i + k] === w)) return i;
+  return -1;
+};
+
+// "Goodbye & Good Riddance (5 Year Anniversary Edition)" -> "Goodbye & Good Riddance"; "Sunshine (feat. X)" -> "Sunshine"
+function plainName(t) {
+  const s = (t ?? '').replace(/\s*[([](?=[^)\]]*\b(feat|ft|featuring|with|edition|deluxe|version|remaster(ed)?|anniversary|expanded|explicit|clean|bonus|reissue|re-issue|single|ep|original|motion picture|soundtrack)\b)[^)\]]*[)\]]/gi, '')
+    .replace(/\s+-\s+(single|ep)$/i, '').replace(/\s+(feat|ft)\.?\s.*$/i, '').trim();
+  return s || (t ?? '');
+}
+
+const NOT_MUSIC = /\b(2160p|1080p|1080i|720p|480p|x26[45]|h ?26[45]|hevc|blu-?ray|bdrip|dvdrip|dvd9|web-?dl|webrip|hdtv|music video|videoclip|audiobook|unabridged|m4b|karaoke|tribute|ringtones?|sheet music|songbook|guitar pro)\b/i;
+
+// What a release is for this song: 'song', 'album', 'disco' (a collection by the artist) or '' for something else.
+function musicFit(rel, artist, title, album) {
+  const raw = decodeEntities(rel.title ?? '');
+  const n = raw.replace(/[_.]+/g, ' ');
+  const video = NOT_MUSIC.exec(n);
+  if (video && !musicWords(title + ' ' + album).includes(video[0].toLowerCase())) return '';
+  const have = musicWords(n), who = musicWords(artist);
+  const at = inOrder(have, who);
+  if (at < 0 && !(who.length > 1 && inOrder([have.join('')], [who.join('')]) === 0)) return '';
+  const rest = at < 0 ? have : [...have.slice(0, at), '|', ...have.slice(at + who.length)];
+  const t = musicWords(plainName(title)), a = musicWords(plainName(album));
+  const mb = (rel.size ?? 0) / 1e6;
+  if (a.length && inOrder(rest, a) >= 0) return 'album';
+  // Named after the band: "blink-182 - blink-182", or just the band with a year and a format.
+  if (a.length && a.join(' ') === who.join(' ') && !/discogr|collection|albums/i.test(n) && mb > 30 && mb < 900 &&
+    rest.filter((w) => w !== '|' && !/^\d+$|^(mp3|flac|320|v0|kbps|cbr|vbr|web|cd|24bit|16bit|44|1khz|lossless|remastered|deluxe|edition|album|full|pop|rock|punk|hip|hop|rap|kitlope|pmedia|eac|log|cue|m4a|aac)$/.test(w)).length <= 1) return 'album';
+  if (t.length && inOrder(rest, t) >= 0) {
+    // Someone else's version isn't this song.
+    const other = /\b(remix|live|acoustic|instrumental|cover|demo|nightcore|slowed|sped up|mashup|bootleg)\b/i.exec(n);
+    if (other && !new RegExp('\\b' + other[1] + '\\b', 'i').test(title)) return '';
+    return 'song';
+  }
+  if (/\b(discograph\w*|discografia|collection|complete|anthology|all albums|studio albums|essentials?|greatest hits|best of|albums)\b/i.test(n)) return 'disco';
+  return '';
+}
+
+function musicFormat(name) {
+  const n = name.toLowerCase();
+  if (/\b(flac|lossless|alac|24 ?bit|16 ?bit)\b/.test(n)) return 'FLAC';
+  if (/\b(m4a|aac|itunes)\b/.test(n)) return 'M4A';
+  if (/\b(mp3|320|v0|256|192|kbps|cbr|vbr|web)\b/.test(n)) return 'MP3';
+  return '';
+}
+
+// How soon a copy TorBox doesn't have yet would be ready: people sharing it, then a small size, then a format that streams well.
+function musicScore(rel, fit) {
+  const seeds = rel.usenet ? 25 : Math.min(rel.seeders ?? 0, 60);
+  const mb = (rel.size ?? 0) / 1e6;
+  let s = Math.log2(seeds + 1) * 10;
+  if (!rel.usenet && !(rel.seeders > 0)) s -= 40;
+  s -= Math.min(40, Math.log2(1 + mb / 100) * 6);
+  s += { album: 8, song: 6, disco: -8 }[fit] ?? 0;
+  s += { MP3: 6, M4A: 6, '': 0, FLAC: -3 }[musicFormat(rel.title ?? '')] ?? 0;
+  return s;
+}
+
+// Answers are kept for a few hours: ten songs from one album ask the same question ten times.
+const musicKept = new Map(); // query -> { at, rels }
+const musicRunning = new Map(); // query -> { rels, waiting: Set(callback), done: Promise }
+const MUSIC_TTL = 4 * 3600e3;
+
+// Runs one search (or joins one that is already running) and calls onBatch with what each indexer finds.
+function musicSearch(q, onBatch) {
+  const k = q.toLowerCase();
+  const had = musicKept.get(k);
+  if (had && Date.now() - had.at < MUSIC_TTL) {
+    if (had.rels.length) onBatch(had.rels);
+    return Promise.resolve();
+  }
+  let run = musicRunning.get(k);
+  if (!run) {
+    run = { rels: [], waiting: new Set() };
+    let failed = false;
+    const got = (rels) => {
+      run.rels.push(...rels);
+      for (const f of run.waiting) f(rels);
+    };
+    const late = [];
+    run.done = musicTurn(() => searchAll(q, 'music', Date.now() + 9000, got, false, { late, lateBy: Date.now() + 14000 }))
+      .catch((e) => { failed = true; console.error(new Date().toISOString(), 'music', JSON.stringify(q), e.message); })
+      .finally(() => {
+        musicRunning.delete(k);
+        const keep = () => { if (!failed) musicKept.set(k, { at: Date.now(), rels: run.rels }); };
+        keep();
+        Promise.all(late).then(keep, () => {});
+        while (musicKept.size > 800) musicKept.delete(musicKept.keys().next().value);
+      });
+    musicRunning.set(k, run);
+  } else if (run.rels.length) onBatch([...run.rels]);
+  run.waiting.add(onBatch);
+  return run.done;
+}
+
+// At most three searches at once, however many songs a playlist asks about: indexers stop answering when they're flooded.
+let musicBusy = 0;
+const musicLine = [];
+async function musicTurn(job) {
+  if (musicBusy >= 3) await new Promise((ok) => musicLine.push(ok));
+  else musicBusy++;
+  try {
+    return await job();
+  } finally {
+    const next = musicLine.shift();
+    if (next) next(); else musicBusy--;
+  }
+}
+
+async function streamMusic(artist, title, album, base, fast, write, alive) {
+  const sent = new Set();
+  const writes = [];
+  let good = 0; // copies with someone sharing them, or on Usenet
+  const onBatch = (rels) => {
+    if (!alive()) return;
+    const l = rels.map((rel) => ({ rel, fit: musicFit(rel, artist, title, album) })).filter((x) => x.fit && !sent.has(keyOf(x.rel)))
+      .map((x) => ({ ...x, score: musicScore(x.rel, x.fit) })).sort((a, b) => b.score - a.score).slice(0, 14);
+    for (const x of l) {
+      sent.add(keyOf(x.rel));
+      if (x.rel.usenet || x.rel.seeders > 0) good++;
+    }
+    if (!l.length) return;
+    const one = (x) => toSource(x.rel, 'audiobook', base).then((s) => s && {
+      kind: s.kind, url: s.url, infoHash: s.infoHash, seeders: s.seeders, size: s.size, title: s.title, indexer: s.indexer,
+      files: s.files, fit: x.fit, format: musicFormat(x.rel.title ?? ''), score: Math.round(x.score),
+    }).catch(() => null);
+    // Copies whose link is already known go out at once; the others need a visit to their site first.
+    const ready = l.filter((x) => x.rel.usenet || x.rel.infoHash || x.rel.magnetUrl?.startsWith('magnet:'));
+    const later = l.filter((x) => !ready.includes(x)).slice(0, 6);
+    const out = (xs) => writes.push(Promise.all(xs.map(one)).then((r) => { r = r.filter(Boolean); if (r.length && alive()) write(r); }));
+    if (ready.length) out(ready);
+    for (const x of later) out([x]);
+  };
+  const who = plainName(artist).split(/\s*(?:,|&| x | feat\.? | ft\.? | with )\s*/i)[0].trim() || artist;
+  const ask = (q) => musicSearch(uncensor(q).replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}$]+/gu, ' ').trim(), onBatch);
+  const t = plainName(title), al = plainName(album);
+  const self = al.toLowerCase() === who.toLowerCase();
+  const single = !al || al.toLowerCase() === t.toLowerCase();
+  const first = single ? ask(who + ' ' + t) : ask(self ? who + ' ' + who : who + ' ' + al);
+  // In a hurry (you tapped the song): ask for the song and the album at the same time.
+  if (fast && !single) await Promise.all([first, ask(who + ' ' + t)]);
+  else await first;
+  if (good < 1 && alive() && !single && !fast) await ask(who + ' ' + t);
+  if (good < 2 && alive()) await ask(who + ' discography');
+  if (good < 1 && alive()) await ask(who);
+  await Promise.all(writes);
+  console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), 'copies', sent.size, 'good', good);
+}
+
 async function searchItems(type, q) {
   if (!q.trim()) return [];
   const found = rank(await searchAll(q.trim(), type), type).slice(0, 60);
@@ -1146,11 +1319,12 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '1.10.0',
+  version: '2.0.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
   sources: true,
+  music: true,
 };
 
 // ---------- HTTP ----------
@@ -1179,6 +1353,20 @@ const server = http.createServer(async (req, res) => {
   const [, a, b, c] = parts;
   try {
     if (a === 'manifest.json') return send(res, 200, manifest);
+
+    if (a === 'music.json') {
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+      res.flushHeaders();
+      const g = (k) => (u.searchParams.get(k) ?? '').slice(0, 300);
+      const alive = () => !res.destroyed && !res.writableEnded;
+      try {
+        if (g('artist') && g('title')) await streamMusic(g('artist'), g('title'), g('album'), base, g('fast') === '1', (s) => res.write(JSON.stringify({ sources: s }) + '\n'), alive);
+        if (alive()) res.write(JSON.stringify({ sources: [], done: true }) + '\n');
+      } catch (e) {
+        console.error(new Date().toISOString(), 'music', e.message);
+      }
+      return res.end();
+    }
 
     if (a === 'search' && b?.endsWith('.json')) {
       const type = b.slice(0, -5) === 'audiobook' ? 'audiobook' : 'ebook';

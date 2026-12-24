@@ -23,6 +23,9 @@ void refreshApp() => appChanged.value++;
 /// The tab that's showing: 0 Home, 1 Search, 2 Library.
 final shellTab = ValueNotifier<int>(0);
 
+/// Is the music part of the app showing?
+final inMusic = ValueNotifier<bool>(false);
+
 /// What Library shows: 0 everything, 1 books, 2 audiobooks.
 final libraryKind = ValueNotifier<int>(0);
 
@@ -30,6 +33,7 @@ final libraryKind = ValueNotifier<int>(0);
 void goTab(BuildContext context, int tab, {int? library}) {
   if (library != null) libraryKind.value = library;
   shellTab.value = tab;
+  inMusic.value = false;
   Navigator.of(context).popUntil((r) => r.isFirst);
 }
 
@@ -125,7 +129,10 @@ class Cover extends StatefulWidget {
 
   /// An audiobook: a small headphones badge sits in the bottom corner.
   final bool audio;
-  const Cover(this.src, {super.key, this.width = 110, this.height = 160, this.radius = 12, this.audio = false});
+
+  /// What the blank card shows when there is no picture.
+  final IconData? blank;
+  const Cover(this.src, {super.key, this.width = 110, this.height = 160, this.radius = 12, this.audio = false, this.blank});
   @override
   State<Cover> createState() => _CoverState();
 }
@@ -164,7 +171,7 @@ class _CoverState extends State<Cover> {
     Widget img;
     final blank = Container(
       decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF202834), Color(0xFF151A22)], begin: Alignment.topLeft, end: Alignment.bottomRight)),
-      child: Center(child: Icon(audio ? Icons.headphones_outlined : Icons.menu_book_outlined, color: const Color(0xFF3B4757), size: (width * 0.34).clamp(14, 60).toDouble())),
+      child: Center(child: Icon(widget.blank ?? (audio ? Icons.headphones_outlined : Icons.menu_book_outlined), color: const Color(0xFF3B4757), size: (width * 0.34).clamp(14, 60).toDouble())),
     );
     // Decode covers at the size they're shown, not full size: much less work for big lists of results.
     final cw = (width * MediaQuery.devicePixelRatioOf(context)).round();

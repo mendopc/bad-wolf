@@ -1,0 +1,676 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
+
+import 'covers.dart';
+import 'data.dart';
+import 'music.dart';
+import 'music_find.dart';
+import 'player.dart';
+import 'sync.dart';
+
+// ---------- playing songs ----------
+//
+// Shares the one player with audiobooks, so the lock screen, headphones and car buttons work the same for both, and only
+// one of them plays at a time. The line can be any length; only the song playing and the next two are handed to the
+// player, so a song that isn't ready yet is stepped over and comes back later.
+
+class Tunes {
+  static AudioPlayer get player => Audio.player;
+
+  /// The song playing or paused, or null when there's none.
+  static final now = ValueNotifier<Song?>(null);
+
+  /// Is the player playing music (rather than a book)?
+  static final on = ValueNotifier<bool>(false);
+  static final line = ValueNotifier<int>(0); // bumped when what's next changes
+
+  static List<Song> _songs = [];
+  static List<int> _order = []; // the order they play in
+  static int _at = 0; // where we are in that order
+  static String from = '', fromId = '';
+  static bool shuffle = false;
+  static int repeat = 0; // 0 off, 1 the whole line, 2 this song
+  static bool stopAfter = false; // sleep timer: at the end of this song
+
+  static ConcatenatingAudioSource? _src;
+  static List<int> _loaded = []; // which places in the order the player holds
+  static final _skipped = <int>{}; // stepped over because they weren't ready
+  static int _run = 0; // goes up with every new line, so late answers for an old one are dropped
+  static bool _filling = false, _again = false;
+  static Timer? _saver;
+  static int _startMs = 0;
+  static final starting = ValueNotifier<bool>(false); // looking for the song you tapped
+  static final note = ValueNotifier<String?>(null); // why nothing plays
+
+  static void init() {
+    Mu.load();
+    Mu.queueIds = () => _songs.map((s) => s.id);
+    Finder.restore();
+    Keeper.start();
+    Keeper.ready.add((s) {
+      if (!on.value) return;
+      // One that was stepped over can come next now.
+      for (final i in _skipped.toList()) {
+        if (i < _order.length && _songs[_order[i]].id == s.id && i > _at) _skipped.remove(i);
+      }
+      _fill();
+    });
+    Audio.takeOver = leave;
+    Store.beforeBackup = Mu.flush;
+    Store.afterRestore = () {
+      Mu.load(again: true);
+      Keeper.sync();
+    };
+    _restore();
+    player.currentIndexStream.listen((i) {
+      if (!on.value || i == null || i >= _loaded.length) return;
+      final at = _loaded[i];
+      if (at < 0) return;
+      if (at == _at && now.value?.id == _songs[_order[at]].id) return;
+      _count();
+      if (stopAfter) {
+        stopAfter = false;
+        player.pause();
+      }
+      _at = at;
+      now.value = _songs[_order[_at]];
+      _began = Mu.now;
+      line.value++;
+      _save();
+      _fill();
+    });
+    player.playerStateStream.listen((s) {
+      if (!on.value) return;
+      if (s.playing) {
+        _saver ??= Timer.periodic(const Duration(seconds: 5), (_) => _save());
+      } else {
+        _saver?.cancel();
+        _saver = null;
+        _save();
+      }
+      if (s.processingState == ProcessingState.completed && !starting.value) _ended();
+    });
+    player.durationStream.listen(_measure);
+    player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
+      if (on.value) _failed();
+    });
+    _watchCar();
+  }
+
+  // ---- the line ----
+
+  static List<Song> get next {
+    final l = <Song>[];
+    for (var i = _at + 1; i < _order.length; i++) {
+      l.add(_songs[_order[i]]);
+    }
+    if (repeat == 1) {
+      for (var i = 0; i < _at && i < _order.length; i++) {
+        l.add(_songs[_order[i]]);
+      }
+    }
+    return l;
+  }
+
+  static int get count => _songs.length;
+
+  static Future<void> play(List<Song> l, {Song? first, String name = '', String id = '', bool? mix}) async {
+    if (l.isEmpty) return;
+    _count();
+    _run++;
+    if (mix != null) shuffle = mix;
+    _songs = [for (final s in l) Mu.learn(s)];
+    from = name;
+    fromId = id;
+    _skipped.clear();
+    final start = first == null ? -1 : _songs.indexWhere((s) => s.id == first.id || s.key == first.key);
+    _order = [for (var i = 0; i < _songs.length; i++) i];
+    if (shuffle) {
+      // What's ready goes first when nothing was picked, so the music starts at once.
+      _order.shuffle(math.Random());
+      if (start >= 0) {
+        _order
+          ..remove(start)
+          ..insert(0, start);
+      } else {
+        final i = _order.indexWhere((x) => _playable(_songs[x]));
+        if (i > 0) {
+          final x = _order.removeAt(i);
+          _order.insert(0, x);
+        }
+      }
+      _at = 0;
+    } else {
+      _at = start < 0 ? math.max(0, _songs.indexWhere(_playable)) : start;
+    }
+    Mu.save(['songs']);
+    await _begin(picked: first != null);
+  }
+
+  static bool _playable(Song s) => Mu.files.containsKey(s.id) || Keeper.aheadFile(s) != null || (!Mu.offline && Mu.step(s).$1 == Stage.ready);
+
+  static int _began = 0;
+  static void _count() {
+    final s = now.value;
+    if (s != null && on.value && _began > 0 && (Mu.now - _began > 30000 || player.position.inSeconds > 30)) Mu.played(s);
+    _began = 0;
+  }
+
+  /// Where a song plays from: the phone when it's there, else TorBox. Null when it isn't ready.
+  static Future<AudioSource?> _source(Song s, {bool wait = false}) async {
+    Uri? uri;
+    final f = Mu.path(s);
+    if (f != null && File(f).existsSync()) {
+      uri = Uri.file(f);
+    } else {
+      if (f != null) {
+        Mu.files.remove(s.id);
+        Mu.save(['files']);
+      }
+      final near = Keeper.aheadFile(s);
+      if (near != null) uri = Uri.file(near.path);
+    }
+    if (uri == null) {
+      if (Mu.offline) return null;
+      final c = Mu.copies[s.id] ?? (wait ? await Finder.get(s, fast: true) : null);
+      if (c == null) return null;
+      uri = Uri.parse(Finder.url(c));
+    }
+    final art = s.art.isEmpty ? null : s.cover(600);
+    final here = art == null ? null : CoverFiles.have(art);
+    return AudioSource.uri(uri, tag: MediaItem(id: 'song:${s.id}', title: s.title, artist: s.artist, album: s.album, duration: s.ms > 0 ? Duration(milliseconds: s.ms) : null, artUri: here != null ? Uri.file(here.path) : (art == null ? null : Uri.tryParse(art))));
+  }
+
+  /// Starts the song at [_at]; when it can't be had, the first one after it that can.
+  static Future<void> _begin({bool picked = false, bool go = true, int ms = 0}) async {
+    final run = _run;
+    if (Audio.current.value != null) {
+      Audio.save();
+      Audio.current.value = null;
+      Audio.chapters = [];
+    }
+    if (on.value) await player.pause();
+    if (!on.value) {
+      on.value = true;
+      unawaited(AudioSession.instance.then((s) => s.configure(const AudioSessionConfiguration.music())));
+      unawaited(player.setSpeed(1));
+    }
+    note.value = null;
+    starting.value = true;
+    line.value++;
+    try {
+      final tapped = _at;
+      for (var i = _at; i < _order.length; i++) {
+        final s = _songs[_order[i]];
+        now.value = s;
+        AudioSource? src;
+        try {
+          src = await _source(s, wait: true);
+        } on NoSignal {
+          src = null;
+        } catch (e) {
+          Problems.add('Music', '${s.artist} - ${s.title}: $e');
+        }
+        if (run != _run) return;
+        if (src == null) {
+          _skipped.add(i);
+          continue;
+        }
+        _at = i;
+        _loaded = [i];
+        _src = ConcatenatingAudioSource(children: [src]);
+        _startMs = ms;
+        try {
+          await player.setLoopMode(repeat == 2 ? LoopMode.one : LoopMode.off);
+          await player.setAudioSource(_src!, initialIndex: 0, initialPosition: Duration(milliseconds: ms));
+        } catch (e) {
+          if (run != _run) return;
+          Problems.add('Music', '${s.artist} - ${s.title}: $e');
+          Mu.files.containsKey(s.id) ? _dropFile(s) : Finder.broken(s);
+          if (!_retried.add(s.id)) {
+            _skipped.add(i);
+          } else {
+            i--; // once more, with another copy
+          }
+          continue;
+        }
+        if (run != _run) return;
+        now.value = s;
+        _began = Mu.now;
+        if (picked && i != tapped) {
+          final t = _songs[_order[tapped]];
+          note.value = Mu.step(t).$1 == Stage.missing ? 'No copy of "${t.title}" was found, so this one plays instead.' : '"${t.title}" is being fetched. It plays as soon as it\u2019s ready.';
+        }
+        starting.value = false;
+        if (go) unawaited(player.play());
+        _save();
+        _fill();
+        return;
+      }
+      // Nothing could be played.
+      final t = _songs[_order[tapped]];
+      now.value = t;
+      final st = Mu.step(t).$1;
+      note.value = Mu.offline
+          ? 'Offline mode is on, and this isn\u2019t saved on your phone.'
+          : st == Stage.missing
+              ? 'No copy of "${t.title}" was found.'
+              : st == Stage.getting || st == Stage.queued
+                  ? '"${t.title}" is being fetched. It plays as soon as it\u2019s ready.'
+                  : Finder.trouble.isNotEmpty
+                      ? Finder.trouble
+                      : 'This couldn\u2019t be played right now.';
+      _waiting = go && (st == Stage.getting || st == Stage.queued) ? t.id : null;
+    } finally {
+      if (run == _run) starting.value = false;
+    }
+  }
+
+  static String? _waiting; // starts by itself once it's ready
+  static final _retried = <String>{};
+
+  static void _dropFile(Song s) {
+    final f = Mu.files.remove(s.id);
+    if (f != null) {
+      try {
+        File(Store.path(f)).deleteSync();
+      } catch (_) {}
+    }
+    Mu.save(['files']);
+    Keeper.sync();
+  }
+
+  /// Hands the player the next songs that are ready, two ahead, and gets the ones after them going.
+  static Future<void> _fill() async {
+    if (_filling) {
+      _again = true;
+      return;
+    }
+    if (!on.value) return;
+    if (_waiting != null && Mu.copies.containsKey(_waiting)) {
+      _waiting = null;
+      unawaited(_begin());
+      return;
+    }
+    if (_src == null || _loaded.isEmpty) return;
+    _filling = true;
+    final run = _run;
+    try {
+      while (_loaded.length - 1 - (player.currentIndex ?? 0) < 2 && repeat != 2) {
+        final i = _after(_loaded.last);
+        if (i == null) break;
+        final s = _songs[_order[i]];
+        final src = await _source(s);
+        if (run != _run) return;
+        if (src == null) {
+          _skipped.add(i);
+          if (!Mu.offline && !Finder.waits.containsKey(s.id) && Mu.step(s).$1 != Stage.missing) unawaited(Finder.get(s).then((_) {}, onError: (_) {}));
+          continue;
+        }
+        final wasDone = player.processingState == ProcessingState.completed;
+        _loaded.add(i);
+        await _src!.add(src);
+        if (wasDone && on.value) {
+          await player.seek(Duration.zero, index: _loaded.length - 1);
+          unawaited(player.play());
+        }
+      }
+      Keeper.ahead(next);
+    } catch (e) {
+      Problems.add('Music', 'Up next: $e');
+    } finally {
+      _filling = false;
+      if (_again) {
+        _again = false;
+        unawaited(_fill());
+      }
+    }
+  }
+
+  /// The place that plays after place [i], stepping over songs that aren't ready.
+  static int? _after(int i) {
+    for (var k = i + 1; k < _order.length; k++) {
+      if (!_skipped.contains(k) && !_loaded.contains(k)) return k;
+    }
+    if (repeat == 1 && _order.isNotEmpty) {
+      _skipped.clear();
+      for (var k = 0; k < _order.length; k++) {
+        if (!_loaded.skip(math.max(0, _loaded.length - 3)).contains(k)) return k;
+      }
+    }
+    return null;
+  }
+
+  static void _ended() {
+    _count();
+    if (stopAfter) {
+      stopAfter = false;
+      return;
+    }
+    final had = _loaded.length;
+    _fill().then((_) {
+      // The end of the line: stay on the last song, ready to start over.
+      if (_loaded.length == had && on.value) {
+        player.pause();
+        final waits = [for (final i in _skipped) if (i > _at && i < _order.length) _songs[_order[i]]].where((s) => Mu.step(s).$1 == Stage.getting).length;
+        if (waits > 0) note.value = waits == 1 ? 'The next song is still being fetched. It plays as soon as it\u2019s ready.' : 'The next $waits songs are still being fetched. They play as soon as they\u2019re ready.';
+      }
+    });
+  }
+
+  /// Forgets what comes after the song playing, when the line has changed.
+  static Future<void> _relay() async {
+    line.value++;
+    _save();
+    final cur = player.currentIndex ?? 0;
+    if (_src == null || !on.value) return;
+    for (var i = 0; i < 40 && _filling; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (_loaded.length > cur + 1) {
+      try {
+        await _src!.removeRange(cur + 1, _loaded.length);
+      } catch (_) {}
+      _loaded = _loaded.take(cur + 1).toList();
+    }
+    _skipped.removeWhere((i) => i > _at);
+    await _fill();
+  }
+
+  // After the line is reordered the places before the current song may have moved: the player only holds this one then.
+  static void _rebase(int at) {
+    _at = at;
+    final cur = player.currentIndex ?? 0;
+    _loaded = [for (var i = 0; i < _loaded.length; i++) i == cur ? at : -1 - i];
+    _skipped.clear();
+  }
+
+  static void setShuffle(bool v) {
+    shuffle = v;
+    if (_songs.isEmpty) return;
+    final cur = _order[_at];
+    _order = [for (var i = 0; i < _songs.length; i++) i];
+    if (v) {
+      _order
+        ..shuffle(math.Random())
+        ..remove(cur)
+        ..insert(0, cur);
+      _rebase(0);
+    } else {
+      _rebase(cur);
+    }
+    _relay();
+  }
+
+  static void setRepeat(int v) {
+    repeat = v;
+    player.setLoopMode(v == 2 ? LoopMode.one : LoopMode.off);
+    _relay();
+  }
+
+  static void playNext(List<Song> l) {
+    if (_songs.isEmpty || now.value == null) {
+      play(l, name: 'Up next');
+      return;
+    }
+    final base = _songs.length;
+    _songs.addAll(l.map(Mu.learn));
+    _order.insertAll(_at + 1, [for (var i = 0; i < l.length; i++) base + i]);
+    _relay();
+  }
+
+  static void playLast(List<Song> l) {
+    if (_songs.isEmpty || now.value == null) {
+      play(l, name: 'Up next');
+      return;
+    }
+    final base = _songs.length;
+    _songs.addAll(l.map(Mu.learn));
+    _order.addAll([for (var i = 0; i < l.length; i++) base + i]);
+    _relay();
+  }
+
+  /// Moves or removes songs in "Up next" (places count from the song after this one).
+  static void moveNext(int a, int b) {
+    if (_at + 1 + a >= _order.length) return;
+    final x = _order.removeAt(_at + 1 + a);
+    _order.insert(math.min(_at + 1 + b, _order.length), x);
+    _relay();
+  }
+
+  static void dropNext(int i) {
+    if (_at + 1 + i < _order.length) _order.removeAt(_at + 1 + i);
+    _relay();
+  }
+
+  static Future<void> jump(int i) async {
+    final k = (_at + 1 + i) % _order.length;
+    _count();
+    _run++;
+    _at = k;
+    _skipped.clear();
+    await _begin(picked: true);
+  }
+
+  static Future<void> skip() async {
+    final cur = player.currentIndex ?? 0;
+    if (_loaded.length > cur + 1) {
+      await player.seekToNext();
+      if (!player.playing) unawaited(player.play());
+      return;
+    }
+    final n = _after(_at);
+    if (n == null && _at + 1 >= _order.length) return;
+    _count();
+    _run++;
+    _at = n ?? _at + 1;
+    await _begin();
+  }
+
+  static Future<void> back() async {
+    if (player.position.inSeconds > 3 || _at == 0) {
+      await player.seek(Duration.zero);
+      return;
+    }
+    _count();
+    _run++;
+    var k = _at - 1;
+    while (k > 0 && !_playable(_songs[_order[k]])) {
+      k--;
+    }
+    _at = k;
+    _skipped.clear();
+    await _begin();
+  }
+
+  static Future<void> toggle() async {
+    if (now.value == null) return;
+    if (!on.value || _src == null || player.audioSource != _src) {
+      _run++;
+      await _begin(ms: _startMs);
+      return;
+    }
+    if (player.playing) {
+      await player.pause();
+    } else {
+      if (player.processingState == ProcessingState.completed) await player.seek(Duration.zero);
+      unawaited(player.play());
+    }
+  }
+
+  static Future<void> resume() async {
+    if (!player.playing || !on.value) await toggle();
+  }
+
+  /// A book is about to play: music keeps its place.
+  static void leave() {
+    if (!on.value) return;
+    _count();
+    _save();
+    _startMs = player.position.inMilliseconds;
+    on.value = false;
+    _src = null;
+    _loaded = [];
+    _run++;
+    player.setLoopMode(LoopMode.off);
+    AudioSession.instance.then((s) => s.configure(const AudioSessionConfiguration.speech()));
+  }
+
+  static void close() {
+    player.pause();
+    leave();
+    now.value = null;
+    _songs = [];
+    _order = [];
+    _save();
+    line.value++;
+  }
+
+  // A stream broke off: another copy, once, then the next song.
+  static int _lastFail = 0;
+  static void _failed() {
+    if (starting.value || Mu.now - _lastFail < 1500) return;
+    _lastFail = Mu.now;
+    final s = now.value;
+    if (s == null) return;
+    final at = player.position.inMilliseconds;
+    if (Mu.files.containsKey(s.id)) {
+      _dropFile(s);
+    } else if (_retried.contains(s.id)) {
+      Finder.broken(s);
+    }
+    _run++;
+    if (_retried.add(s.id)) {
+      _begin(ms: at);
+    } else {
+      _skipped.add(_at);
+      if (_at + 1 < _order.length) {
+        _at++;
+        _begin();
+      }
+    }
+  }
+
+  // The file turns out to be another recording (a live version, or a whole album in one file): find a better one, once.
+  static final _measured = <String>{};
+  static void _measure(Duration? d) {
+    final s = now.value;
+    if (!on.value || d == null || s == null || s.ms == 0 || starting.value) return;
+    if (_loaded.isEmpty || (player.currentIndex ?? 0) >= _loaded.length || _loaded[player.currentIndex ?? 0] != _at) return;
+    final off = (d.inMilliseconds - s.ms).abs();
+    if (off < 45000 || off < s.ms * 0.22 || Mu.files.containsKey(s.id) || !_measured.add(s.id)) return;
+    Problems.add('Music', '${s.artist} - ${s.title}: a copy of ${fmtMs(d.inMilliseconds)} instead of ${fmtMs(s.ms)}, looking for another');
+    Finder.broken(s, wrong: true);
+    _run++;
+    _begin();
+  }
+
+  /// Finds another copy of the song because this one is wrong.
+  static Future<void> wrongCopy(Song s) async {
+    if (Mu.files.containsKey(s.id)) _dropFile(s);
+    Finder.broken(s, wrong: true);
+    if (now.value?.id == s.id && on.value) {
+      _run++;
+      await _begin();
+    } else {
+      await Finder.get(s);
+    }
+  }
+
+  // ---- where you left off ----
+
+  static void _save() {
+    if (_songs.isEmpty) {
+      Store.p.remove('mu_queue');
+      return;
+    }
+    final ms = on.value && _src != null ? player.position.inMilliseconds : _startMs;
+    Store.p.setString('mu_queue', jsonEncode({'s': [for (final s in _songs.take(1500)) s.toJson()], 'o': _order, 'at': _at, 'ms': ms, 'f': from, 'fi': fromId, 'sh': shuffle, 'r': repeat}));
+    if (on.value) Store.p.setString('mu_last_kind', 'music');
+  }
+
+  static void _restore() {
+    try {
+      final j = jsonDecode(Store.p.getString('mu_queue') ?? '') as Map;
+      _songs = [for (final x in j['s'] as List) Mu.learn(Song.fromJson(x as Map))];
+      _order = [for (final x in j['o'] as List) (x as num).toInt()].where((i) => i < _songs.length).toList();
+      _at = (j['at'] as num).toInt().clamp(0, math.max(0, _order.length - 1)).toInt();
+      _startMs = (j['ms'] as num).toInt();
+      from = '${j['f']}';
+      fromId = '${j['fi']}';
+      shuffle = j['sh'] == true;
+      repeat = (j['r'] as num?)?.toInt() ?? 0;
+      if (_order.isNotEmpty) now.value = _songs[_order[_at]];
+    } catch (_) {
+      _songs = [];
+      _order = [];
+    }
+  }
+
+  /// How far in, before anything is loaded.
+  static int get startMs => _startMs;
+
+  // ---- in the car ----
+
+  /// Picks up the last thing that played: a song or the audiobook, as chosen in the music settings.
+  static Future<bool> pickUp() async {
+    if (player.playing) return true;
+    final book = Store.library().where((b) => Store.lastPlayed(b.id) > 0).toList()..sort((a, b) => Store.lastPlayed(b.id).compareTo(Store.lastPlayed(a.id)));
+    final music = now.value != null && (Mu.carWhat == 1 || (Mu.carWhat == 0 && (Store.p.getString('mu_last_kind') ?? 'music') == 'music') || book.isEmpty);
+    if (music) {
+      await resume();
+      return true;
+    }
+    return book.isNotEmpty && await playBook(book.first);
+  }
+
+  static Future<bool> playBook(Book b) async {
+    if (Audio.current.value?.id == b.id) {
+      unawaited(player.play());
+      return true;
+    }
+    try {
+      final chs = await Sync.chaptersOf(b);
+      final p = Store.audioProgress(b.id);
+      await Audio.play(b, chs, p?.chapter ?? 0, p?.positionMs ?? 0);
+      return true;
+    } catch (e) {
+      Problems.add('Playback', '${b.title}: $e');
+      return false;
+    }
+  }
+
+  static Book? lastBook() {
+    final l = Store.library().where((b) => Store.lastPlayed(b.id) > 0).toList()..sort((a, b) => Store.lastPlayed(b.id).compareTo(Store.lastPlayed(a.id)));
+    return l.firstOrNull;
+  }
+
+  static int _askedAt = 0;
+  static void _watchCar() {
+    // The "Resume" action in Shortcuts leaves a note here; the app picks it up as soon as it runs.
+    Timer.periodic(const Duration(seconds: 2), (_) {
+      try {
+        final f = File(Store.path('resume.flag'));
+        if (!f.existsSync()) return;
+        f.deleteSync();
+        pickUp();
+      } catch (_) {}
+    });
+    AudioSession.instance.then((s) {
+      s.devicesChangedEventStream.listen((e) {
+        if (!Mu.autoCar || player.playing) return;
+        final car = e.devicesAdded.any((d) => d.isOutput && (d.type == AudioDeviceType.bluetoothA2dp || d.type == AudioDeviceType.carAudio));
+        if (!car || Mu.now - _askedAt < 20000) return;
+        _askedAt = Mu.now;
+        Timer(const Duration(milliseconds: 1200), pickUp);
+      });
+    }).catchError((_) {});
+  }
+}

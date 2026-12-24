@@ -1,0 +1,577 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
+
+import 'data.dart';
+import 'music.dart';
+import 'music_find.dart';
+import 'music_pages.dart';
+import 'music_player.dart';
+import 'music_web.dart';
+import 'screens.dart' show confirm;
+import 'ui.dart';
+
+const dim = TextStyle(color: C.muted, fontSize: 13);
+String many(int n, [String what = 'song']) => '$n $what${n == 1 ? '' : 's'}';
+
+/// A square cover for songs, albums and playlists.
+class Art extends StatelessWidget {
+  final String src;
+  final double size, radius;
+  final IconData icon;
+  const Art(this.src, {super.key, this.size = 50, this.radius = 9, this.icon = Icons.music_note});
+  @override
+  Widget build(BuildContext context) => Cover(src.isEmpty ? '' : Song('', '', '', art: src).cover(size > 160 ? 600 : 300), width: size, height: size, radius: radius, blank: icon);
+}
+
+/// A playlist's cover: its own, or the covers of its first songs.
+class ListArt extends StatelessWidget {
+  final Playlist list;
+  final double size, radius;
+  const ListArt(this.list, {super.key, this.size = 60, this.radius = 11});
+  @override
+  Widget build(BuildContext context) {
+    if (list.art.isNotEmpty) return Art(list.art, size: size, radius: radius, icon: Icons.queue_music);
+    final a = <String>{for (final s in Mu.of(list).take(30)) if (s.art.isNotEmpty) s.art}.take(4).toList();
+    if (a.length < 4) return Art(a.firstOrNull ?? '', size: size, radius: radius, icon: Icons.queue_music);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Column(children: [
+          for (var r = 0; r < 2; r++) Row(children: [for (var c = 0; c < 2; c++) Art(a[r * 2 + c], size: size / 2, radius: 0)]),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Icon, words and colour for each thing a song can be.
+(IconData, String, Color) stageLook(Stage s, double p) {
+  final n = p > 0.005 && p < 1 ? ' ${(p * 100).round()}%' : '';
+  return switch (s) {
+    Stage.saved => (Icons.check_circle, 'On phone', C.accent),
+    Stage.ready => (Icons.bolt, 'Ready', C.blue),
+    Stage.saving => (Icons.arrow_downward, 'Saving$n', C.purple),
+    Stage.getting => (Icons.cloud_download_outlined, 'Getting it$n', C.amber),
+    Stage.queued => (Icons.schedule, 'In line', C.amber),
+    Stage.looking => (Icons.search, 'Finding', C.blue),
+    Stage.slow => (Icons.schedule, 'Takes a few minutes', C.amber),
+    Stage.missing => (Icons.error_outline, 'Not found', C.red),
+    Stage.none => (Icons.circle, '', C.muted),
+  };
+}
+
+/// The badge on a song: what it says is always in words too, with a ring that fills while something is going on.
+class StageBadge extends StatelessWidget {
+  final Song song;
+  const StageBadge(this.song, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final (s, p) = Mu.step(song);
+    if (s == Stage.none) return const SizedBox.shrink();
+    final (icon, word, color) = stageLook(s, p);
+    final turning = s == Stage.looking || s == Stage.getting || s == Stage.saving;
+    return Container(
+      height: 21,
+      padding: const EdgeInsets.fromLTRB(5, 0, 8, 0),
+      decoration: BoxDecoration(color: color.withValues(alpha: 0.17), borderRadius: BorderRadius.circular(11)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (turning)
+          SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2.2, color: color, backgroundColor: color.withValues(alpha: 0.25), value: s == Stage.looking || p <= 0.005 ? null : p))
+        else
+          Icon(icon, size: 14, color: color),
+        const SizedBox(width: 4),
+        Text(word, style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.1)),
+      ]),
+    );
+  }
+}
+
+/// How a whole playlist is doing: one bar in three colours, and the same in words.
+class ListProgress extends StatelessWidget {
+  final List<Song> songs;
+  final bool keep;
+  const ListProgress(this.songs, {super.key, this.keep = false});
+  @override
+  Widget build(BuildContext context) {
+    if (songs.isEmpty) return const SizedBox.shrink();
+    var saved = 0, ready = 0, busy = 0, missing = 0, looking = 0;
+    var part = 0.0;
+    for (final x in songs) {
+      final (s, p) = Mu.step(x);
+      switch (s) {
+        case Stage.saved:
+          saved++;
+        case Stage.ready:
+          ready++;
+        case Stage.saving:
+          ready++;
+          part += p;
+        case Stage.getting || Stage.queued:
+          busy++;
+        case Stage.looking:
+          looking++;
+        case Stage.missing:
+          missing++;
+        case Stage.slow || Stage.none:
+      }
+    }
+    final n = songs.length;
+    if (saved + ready + busy + missing + looking == 0) return const SizedBox.shrink();
+    final done = saved == n;
+    final words = [
+      if (done) 'All $n songs are on this phone' else if (keep) '$saved of $n on this phone' else if (saved > 0) '$saved on phone',
+      if (!done && ready > 0) '$ready ready',
+      if (busy > 0) '$busy being fetched',
+      if (missing > 0) '$missing not found',
+      if (looking > 0) 'checking the rest',
+    ].join('  \u00b7  ');
+    Widget piece(double v, Color c) => v <= 0 ? const SizedBox.shrink() : Expanded(flex: (v * 100).ceil(), child: ColoredBox(color: c));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: SizedBox(
+          height: 7,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            piece(saved + part, C.accent),
+            piece(ready - part, C.blue),
+            piece(busy.toDouble(), C.amber),
+            piece((n - saved - ready - busy).toDouble(), const Color(0xFF263040)),
+          ]),
+        ),
+      ),
+      const SizedBox(height: 7),
+      Row(children: [
+        if (done) const Padding(padding: EdgeInsets.only(right: 6), child: Icon(Icons.check_circle, size: 16, color: C.accent)),
+        if (looking > 0 || (keep && !done && Keeper.left > 0)) const Padding(padding: EdgeInsets.only(right: 7), child: SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))),
+        Expanded(child: Text(words, style: TextStyle(color: done ? C.accent : C.muted, fontSize: 13, fontWeight: FontWeight.w600))),
+      ]),
+    ]);
+  }
+}
+
+/// The round save button: an arrow, a ring that fills, then a green check.
+class SaveButton extends StatelessWidget {
+  final bool on;
+  final double? progress; // null when nothing is being saved
+  final VoidCallback onTap;
+  final String what;
+  const SaveButton({super.key, required this.on, required this.onTap, required this.what, this.progress});
+  @override
+  Widget build(BuildContext context) {
+    final p = progress;
+    final done = on && p == null;
+    return IconButton(
+      tooltip: on ? 'Stop keeping $what on this phone' : 'Save $what to this phone',
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      icon: SizedBox(
+        width: 32,
+        height: 32,
+        child: Stack(alignment: Alignment.center, children: [
+          DecoratedBox(decoration: BoxDecoration(color: done ? C.accent : C.card, shape: BoxShape.circle), child: const SizedBox.expand()),
+          if (on && p != null) SizedBox.expand(child: CircularProgressIndicator(strokeWidth: 2.6, color: C.purple, backgroundColor: C.card, value: p <= 0 ? null : p)),
+          Icon(done ? Icons.check : Icons.arrow_downward, size: 18, color: done ? Colors.black : (on ? C.purple : C.text)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The save button for one of your playlists.
+Widget keepButton(BuildContext context, Playlist p) {
+  final l = Mu.of(p);
+  final saved = l.where((s) => Mu.files.containsKey(s.id)).length;
+  final open = l.any((s) => !Mu.files.containsKey(s.id) && Mu.step(s).$1 != Stage.missing);
+  return SaveButton(on: p.keep, progress: p.keep && open && l.isNotEmpty ? saved / l.length : null, what: p.name, onTap: () => toggleKeep(context, p));
+}
+
+void toggleKeep(BuildContext context, Playlist p) {
+  final on = !p.keep;
+  Mu.keepList(p, on);
+  say(context, on ? 'Saving "${p.name}" to this phone. Songs you add later are saved too.' : '"${p.name}" is no longer kept on this phone', undo: on ? null : () => Mu.keepList(p, true));
+}
+
+void say(BuildContext context, String msg, {VoidCallback? undo, String act = 'Undo'}) {
+  final m = ScaffoldMessenger.maybeOf(context);
+  m
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(
+      content: Text(msg),
+      behavior: SnackBarBehavior.floating,
+      duration: Duration(milliseconds: undo == null ? 2600 : 5000),
+      action: undo == null ? null : SnackBarAction(label: act, textColor: C.accent, onPressed: undo),
+    ));
+}
+
+// ---------- one song in a list ----------
+
+class SongRow extends StatelessWidget {
+  final Song song;
+  final VoidCallback onTap;
+  final Playlist? inList;
+  final bool showArt;
+  final int? number;
+
+  /// While several are being picked: whether this one is.
+  final bool? picked;
+  final VoidCallback? onPick;
+  const SongRow(this.song, {super.key, required this.onTap, this.inList, this.showArt = true, this.number, this.picked, this.onPick});
+
+  @override
+  Widget build(BuildContext context) {
+    final (st, p) = Mu.step(song);
+    final playing = Tunes.now.value?.id == song.id;
+    final mine = Mu.holding(song).isNotEmpty;
+    final cant = st == Stage.missing || (Mu.offline && st != Stage.saved);
+    final busy = st == Stage.getting || st == Stage.saving;
+    final row = InkWell(
+      onTap: picked != null ? onPick : onTap,
+      onLongPress: picked != null
+          ? null
+          : () {
+              HapticFeedback.mediumImpact();
+              songMenu(context, song, inList: inList, onSelect: onPick);
+            },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 7, 4, 7),
+        child: Row(children: [
+          if (picked != null) Padding(padding: const EdgeInsets.only(right: 12), child: Icon(picked! ? Icons.check_circle : Icons.circle_outlined, color: picked! ? C.accent : C.muted, size: 25)),
+          Expanded(
+            child: Opacity(
+              opacity: cant ? 0.5 : 1,
+              child: Row(children: [
+                if (showArt)
+                  Stack(alignment: Alignment.center, children: [
+                    Art(song.art, size: 52),
+                    if (playing) Container(width: 52, height: 52, decoration: BoxDecoration(color: const Color(0xA6000000), borderRadius: BorderRadius.circular(9)), child: const Icon(Icons.graphic_eq, color: C.accent)),
+                  ])
+                else
+                  SizedBox(width: 30, child: playing ? const Icon(Icons.graphic_eq, color: C.accent, size: 20) : Text('${number ?? ''}', textAlign: TextAlign.center, style: const TextStyle(color: C.muted, fontSize: 15))),
+                const SizedBox(width: 13),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: playing ? C.accent : C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 1),
+                    Text(song.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
+                    if (st != Stage.none) Padding(padding: const EdgeInsets.only(top: 4), child: StageBadge(song)),
+                  ]),
+                ),
+              ]),
+            ),
+          ),
+          if (picked == null) ...[
+            IconButton(
+              tooltip: mine ? 'In your playlists' : 'Add to a playlist',
+              icon: Icon(mine ? Icons.playlist_add_check : Icons.playlist_add, color: mine ? C.accent : C.text, size: 26),
+              onPressed: () => addSheet(context, [song]),
+            ),
+            SizedBox(
+              width: 38,
+              child: IconButton(padding: EdgeInsets.zero, tooltip: 'More', icon: const Icon(Icons.more_vert, color: C.muted, size: 21), onPressed: () => songMenu(context, song, inList: inList, onSelect: onPick)),
+            ),
+          ] else
+            const SizedBox(width: 12),
+        ]),
+      ),
+    );
+    final whole = Stack(children: [
+      row,
+      if (busy) Positioned(left: 20, right: 20, bottom: 0, child: LinearProgressIndicator(minHeight: 2.5, value: p <= 0.005 ? null : p, color: st == Stage.saving ? C.purple : C.amber, backgroundColor: C.card)),
+    ]);
+    if (picked != null) return whole;
+    Widget back(bool left) => Container(
+          color: left ? C.blue : C.accent,
+          alignment: left ? Alignment.centerLeft : Alignment.centerRight,
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(left ? Icons.playlist_play : Icons.playlist_add, color: Colors.black),
+            const SizedBox(width: 8),
+            Text(left ? 'Play next' : 'Add to playlist', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w700)),
+          ]),
+        );
+    return Dismissible(
+      key: ValueKey('row ${song.id} ${inList?.id}'),
+      dismissThresholds: const {DismissDirection.startToEnd: 0.3, DismissDirection.endToStart: 0.3},
+      background: back(true),
+      secondaryBackground: back(false),
+      confirmDismiss: (d) async {
+        HapticFeedback.mediumImpact();
+        if (d == DismissDirection.startToEnd) {
+          Tunes.playNext([song]);
+          say(context, '"${song.title}" plays next');
+        } else {
+          quickAdd(context, [song]);
+        }
+        return false;
+      },
+      child: whole,
+    );
+  }
+}
+
+// ---------- adding to playlists ----------
+
+void addTo(BuildContext context, Playlist p, List<Song> l) {
+  final before = List<String>.from(p.songs);
+  final n = Mu.add(p, l);
+  if (n == 0) {
+    say(context, l.length == 1 ? 'Already in "${p.name}"' : 'All of them are already in "${p.name}"');
+    return;
+  }
+  final dup = l.length - n;
+  say(context, '${n == 1 ? 'Added' : '${many(n)} added'} to "${p.name}"${dup > 0 ? ', $dup already there' : ''}${p.keep ? ' and saving to this phone' : ''}', undo: () {
+    p.songs = before;
+    Mu.save(['lists']);
+    Mu.onKeep();
+  });
+}
+
+/// Straight into the playlist used last, or asks when there isn't one.
+void quickAdd(BuildContext context, List<Song> l) {
+  final p = Mu.list(Mu.lastList);
+  p == null ? addSheet(context, l) : addTo(context, p, l);
+}
+
+Future<T?> sheet<T>(BuildContext context, List<Widget> Function(BuildContext) kids) => showModalBottomSheet<T>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      builder: (c) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.82),
+          child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom), child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 14), children: kids(c))),
+        ),
+      ),
+    );
+
+Widget _item(BuildContext c, IconData icon, String name, VoidCallback go, {String sub = '', Color color = C.text, Widget? lead}) => ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+      minLeadingWidth: 30,
+      leading: lead ?? Icon(icon, color: color == C.text ? C.muted : color, size: 25),
+      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w600)),
+      subtitle: sub.isEmpty ? null : Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
+      onTap: () {
+        Navigator.of(c).pop();
+        go();
+      },
+    );
+
+Future<void> addSheet(BuildContext context, List<Song> l) {
+  final last = Mu.lastList;
+  final lists = [...Mu.lists]..sort((a, b) => (b.id == last ? 1 : 0) - (a.id == last ? 1 : 0));
+  return sheet(context, (c) => [
+        sheetHead(l.length == 1 ? 'Add "${l.first.title}" to' : 'Add ${many(l.length)} to'),
+        _item(c, Icons.add_circle, 'New playlist', () => newList(context, l), color: C.accent, sub: 'Name it and start with ${l.length == 1 ? 'this song' : 'these songs'}'),
+        for (final p in lists)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+            leading: ListArt(p, size: 48, radius: 9),
+            title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontWeight: FontWeight.w600)),
+            subtitle: Text('${many(p.songs.length)}${p.keep ? '  \u00b7  kept on this phone' : ''}', style: dim),
+            trailing: l.every((s) => Mu.has(p, s)) ? const Icon(Icons.check_circle, color: C.accent) : null,
+            onTap: () {
+              Navigator.of(c).pop();
+              addTo(context, p, l);
+            },
+          ),
+      ]);
+}
+
+Future<String?> askName(BuildContext context, String title, {String text = '', String button = 'Create'}) {
+  final t = TextEditingController(text: text);
+  return showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: TextField(controller: t, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(hintText: 'Playlist name'), onSubmitted: (v) => Navigator.pop(c, v)),
+      actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), TextButton(onPressed: () => Navigator.pop(c, t.text), child: Text(button))],
+    ),
+  );
+}
+
+Future<void> newList(BuildContext context, List<Song> l, {String name = ''}) async {
+  final n = await askName(context, 'New playlist', text: name);
+  if (n == null || !context.mounted) return;
+  final p = Mu.create(n, l);
+  say(context, l.isEmpty ? '"${p.name}" created' : '"${p.name}" created with ${many(p.songs.length)}', act: 'Keep on phone', undo: () => Mu.keepList(p, true));
+}
+
+// ---------- long-press menus ----------
+
+void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onSelect}) {
+  final st = Mu.step(s).$1, kept = Mu.singles.contains(s.id), byList = !kept && Mu.wanted().contains(s.id);
+  sheet(context, (c) => [
+        sheetHead(''),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+          child: Row(children: [
+            Art(s.art, size: 58),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(s.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.w700)),
+                Text([s.artist, if (s.album.isNotEmpty) s.album].join('  \u00b7  '), maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
+                Padding(padding: const EdgeInsets.only(top: 5), child: StageBadge(s)),
+              ]),
+            ),
+          ]),
+        ),
+        const Divider(),
+        _item(c, Icons.playlist_play, 'Play next', () {
+          Tunes.playNext([s]);
+          say(context, '"${s.title}" plays next');
+        }),
+        _item(c, Icons.queue_music, 'Add to the end of Up next', () {
+          Tunes.playLast([s]);
+          say(context, 'Added to Up next');
+        }),
+        _item(c, Icons.playlist_add, 'Add to a playlist', () => addSheet(context, [s])),
+        if (inList != null)
+          _item(c, Icons.playlist_remove, 'Remove from this playlist', () {
+            final before = List<String>.from(inList.songs);
+            Mu.drop(inList, [s.id]);
+            say(context, 'Removed from "${inList.name}"', undo: () {
+              inList.songs = before;
+              Mu.save(['lists']);
+              Mu.onKeep();
+            });
+          }, color: C.red),
+        if (byList)
+          _item(c, Icons.check_circle, 'Kept on this phone', () => say(context, 'It\u2019s saved as part of a playlist'), sub: 'As part of a playlist')
+        else
+          _item(c, kept ? Icons.remove_circle_outline : Icons.arrow_circle_down, kept ? 'Remove from this phone' : 'Save to this phone', () {
+            Mu.keepSong(s, !kept);
+            say(context, kept ? 'Removed from this phone' : 'Saving "${s.title}" to this phone', undo: kept ? () => Mu.keepSong(s, true) : null);
+          }, sub: kept ? '' : 'Plays with no signal'),
+        if (s.artistId.isNotEmpty || s.artist.isNotEmpty) _item(c, Icons.person_outline, 'Go to ${leadArtist(s.artist)}', () => openArtist(context, s)),
+        if (s.albumId.isNotEmpty) _item(c, Icons.album_outlined, 'Go to the album', () => openMusic(context, AlbumPage(Album(s.albumId, s.album, s.artist, art: s.art, artistId: s.artistId)))),
+        if (st == Stage.missing)
+          _item(c, Icons.refresh, 'Look for it again', () {
+            Mu.looks.remove(s.id);
+            Finder.lookAll([s]);
+            Mu.poke();
+          })
+        else if (st == Stage.ready || st == Stage.saved)
+          _item(c, Icons.find_replace, 'Wrong song? Find another copy', () {
+            say(context, 'Looking for another copy');
+            Tunes.wrongCopy(s);
+          }),
+        if (onSelect != null) _item(c, Icons.checklist, 'Select several', onSelect),
+      ]);
+}
+
+void listMenu(BuildContext context, Playlist p, {VoidCallback? onSelect, VoidCallback? onGone}) {
+  final l = Mu.of(p), twice = Mu.doubles(p).length;
+  sheet(context, (c) => [
+        sheetHead(''),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+          child: Row(children: [
+            ListArt(p, size: 58),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(p.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 17, fontWeight: FontWeight.w700)),
+                Text(many(l.length), style: dim),
+              ]),
+            ),
+          ]),
+        ),
+        const Divider(),
+        if (l.isNotEmpty) ...[
+          _item(c, Icons.play_arrow, 'Play', () => Tunes.play(l, name: p.name, id: p.id, mix: false)),
+          _item(c, Icons.shuffle, 'Shuffle', () => Tunes.play(l, name: p.name, id: p.id, mix: true)),
+          _item(c, Icons.queue_music, 'Add to Up next', () {
+            Tunes.playLast(l);
+            say(context, '${many(l.length)} added to Up next');
+          }),
+        ],
+        _item(c, p.keep ? Icons.remove_circle_outline : Icons.arrow_circle_down, p.keep ? 'Stop keeping on this phone' : 'Save to this phone', () => toggleKeep(context, p), sub: p.keep ? 'It streams instead' : 'Plays with no signal, and new songs are saved too'),
+        _item(c, Icons.search, 'Add songs', () {
+          Mu.lastList = p.id;
+          musicTab.value = 2;
+          musicNav.currentState?.popUntil((r) => r.isFirst);
+        }),
+        if (onSelect != null && l.isNotEmpty) _item(c, Icons.checklist, 'Select songs', onSelect),
+        if (l.length > 1) _item(c, Icons.swap_vert, 'Change the order', () => openMusic(context, OrderPage(p))),
+        if (twice > 0)
+          _item(c, Icons.filter_1, 'Remove ${many(twice, 'duplicate')}', () {
+            final before = List<String>.from(p.songs), out = Mu.doubles(p).toSet();
+            p.songs = [for (var i = 0; i < before.length; i++) if (!out.contains(i)) before[i]];
+            Mu.save(['lists']);
+            say(context, '${many(twice, 'duplicate')} removed', undo: () {
+              p.songs = before;
+              Mu.save(['lists']);
+            });
+          }),
+        _item(c, Icons.merge, 'Combine with other playlists', () => openMusic(context, CombinePage(first: p.id))),
+        if (l.isNotEmpty) _item(c, Icons.playlist_add, 'Add all to another playlist', () => addSheet(context, l)),
+        _item(c, Icons.edit_outlined, 'Rename', () async {
+          final n = await askName(context, 'Rename playlist', text: p.name, button: 'Save');
+          if (n != null) Mu.rename(p, n);
+        }),
+        _item(c, Icons.delete_outline, 'Delete playlist', () async {
+          if (p.songs.length > 5 && !await confirm(context, 'Delete "${p.name}"?', 'The playlist goes, and so do its songs on this phone unless another playlist keeps them.')) return;
+          final at = Mu.lists.indexWhere((x) => x.id == p.id);
+          Mu.delete(p);
+          onGone?.call();
+          final back = musicContext ?? context;
+          if (!back.mounted) return;
+          say(back, '"${p.name}" deleted', undo: () {
+            Mu.lists.insert(at.clamp(0, Mu.lists.length).toInt(), p);
+            Mu.save(['lists']);
+            Mu.onKeep();
+          });
+        }, color: C.red),
+      ]);
+}
+
+/// Options for a playlist that isn't yours yet.
+void webMenu(BuildContext context, WebList w) => sheet(context, (c) => [
+      sheetHead(w.name),
+      _item(c, Icons.play_arrow, 'Play', () => withList(context, w, (n, l) => Tunes.play(l, name: n, mix: false))),
+      _item(c, Icons.shuffle, 'Shuffle', () => withList(context, w, (n, l) => Tunes.play(l, name: n, mix: true))),
+      _item(c, Icons.library_add_outlined, 'Add to your library', () => saveWeb(context, w, false), sub: 'Your own copy, to change as you like'),
+      _item(c, Icons.arrow_circle_down, 'Save to this phone', () => saveWeb(context, w, true), sub: 'Adds it to your library and keeps it offline'),
+      _item(c, Icons.playlist_add, 'Add all to a playlist', () => withList(context, w, (n, l) => addSheet(context, l))),
+    ]);
+
+Future<void> withList(BuildContext context, WebList w, void Function(String name, List<Song> l) f) async {
+  say(context, 'Opening "${w.name}"\u2026');
+  try {
+    final (name, _, _, l, _) = await MusicWeb.open(w.link);
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    f(name.isEmpty ? w.name : name, l);
+  } catch (e) {
+    if (context.mounted) say(context, "Couldn't open it: ${'$e'.replaceFirst('Exception: ', '')}");
+  }
+}
+
+Playlist? ownCopy(String link) => link.isEmpty ? null : Mu.lists.where((p) => p.link == link).firstOrNull;
+
+Future<void> saveWeb(BuildContext context, WebList w, bool keep) async {
+  final had = ownCopy(w.link);
+  if (had != null) {
+    if (keep != had.keep) {
+      toggleKeep(context, had);
+    } else {
+      say(context, 'Already in your library');
+    }
+    return;
+  }
+  await withList(context, w, (name, l) {
+    final p = Mu.create(w.name, l, by: w.by, art: w.art, link: w.link, keep: keep);
+    say(context, keep ? 'Saving "${p.name}" to this phone' : '"${p.name}" is in your library', act: keep ? 'Undo' : 'Keep on phone', undo: () => keep ? Mu.delete(p) : Mu.keepList(p, true));
+  });
+}
+
+/// The round save button for a playlist that isn't yours: saving it makes it yours.
+Widget webKeep(BuildContext context, WebList w) {
+  final own = ownCopy(w.link);
+  return own != null ? keepButton(context, own) : SaveButton(on: false, what: w.name, onTap: () => saveWeb(context, w, true));
+}

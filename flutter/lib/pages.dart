@@ -102,7 +102,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.8.0';
+const appVersion = '0.9.0';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -867,7 +867,7 @@ class BackupSettings extends StatelessWidget {
         _head('Restore', 'Pick a backup file to bring everything back, for example after reinstalling the app or on a new phone.'),
         PillButton('Restore from a backup', onTap: () => _restore(context)),
         const SizedBox(height: 16),
-        const Text('Book files themselves are not in the backup, and neither is your TorBox key. Re-add books from Library afterwards.',
+        const Text('Book files themselves are not in the backup, and neither is your TorBox key. Re-add books from Library afterwards. Your music playlists are in it, and songs you kept on the phone are saved again.',
             style: TextStyle(color: C.muted, fontSize: 13)),
       ], icon: Icons.save_alt, color: C.teal);
 }

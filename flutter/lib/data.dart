@@ -290,10 +290,14 @@ class Store {
   }
 
   // ---------- backup ----------
-  static const _noBackup = {'api_key', 'whole_series'};
+  static const _noBackup = {'api_key', 'whole_series', 'mu_files', 'mu_copies', 'mu_waits', 'mu_adds', 'mu_queue'};
+
+  /// Called before a backup is made, so nothing that's about to be written is missed; and after one is put back.
+  static void Function() beforeBackup = () {}, afterRestore = () {};
 
   /// Everything the app remembers except the TorBox key, as one JSON text.
   static String backup() {
+    beforeBackup();
     final out = <String, dynamic>{'_badwolf_backup': 1, '_made': DateTime.now().toIso8601String()};
     for (final k in p.getKeys()) {
       if (_noBackup.contains(k)) continue;
@@ -326,6 +330,7 @@ class Store {
       }
       n++;
     }
+    afterRestore();
     return n;
   }
 
@@ -719,7 +724,10 @@ class Addon {
   final String url, id, name, description, version;
   final List<AddonCatalog> catalogs;
   final bool search, sources, on;
-  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on, {this.sources = false});
+
+  /// Finds songs too (the addon on your PC, from version 2).
+  final bool music;
+  const Addon(this.url, this.id, this.name, this.description, this.version, this.catalogs, this.search, this.on, {this.sources = false, this.music = false});
   String get base => url.substring(0, url.lastIndexOf('/') + 1);
 }
 
@@ -745,7 +753,7 @@ class Addons {
     final id = j['id'].toString();
     return Addon(url, id, (j['name'] ?? id).toString(), (j['description'] ?? '').toString(), (j['version'] ?? '').toString(), cats,
         j['search'] == true, on,
-        sources: j['sources'] == true);
+        sources: j['sources'] == true, music: j['music'] == true);
   }
 
   static List<Addon> all() {
@@ -788,6 +796,29 @@ class Addons {
       ..add({'url': url, 'manifest': j, 'on': true});
     _save(l);
     return a;
+  }
+
+  /// Reads each addon's manifest again, so one that was updated on the PC is known for what it can do now.
+  static Future<bool> renew() async {
+    var changed = false;
+    await Future.wait([
+      for (final a in enabled())
+        () async {
+          try {
+            final r = await Net.client.get(Uri.parse(a.url), headers: Net.ua).timeout(const Duration(seconds: 6));
+            if (r.statusCode != 200) return;
+            final j = (jsonDecode(r.body) as Map).cast<String, dynamic>();
+            if (j['id'] != a.id || ('${j['version'] ?? ''}' == a.version && (j['music'] == true) == a.music)) return;
+            final l = _saved();
+            for (final o in l) {
+              if (o['url'] == a.url) o['manifest'] = j;
+            }
+            _save(l);
+            changed = true;
+          } catch (_) {}
+        }(),
+    ]);
+    return changed;
   }
 
   static void setOn(String id, bool on) {
@@ -2373,11 +2404,17 @@ class TorBox {
     return (plans[d['plan']] ?? '', DateTime.tryParse('${d['premium_expires_at'] ?? ''}')?.toLocal());
   }
 
-  static Future<int?> _send(http.MultipartRequest req) async {
+  /// Everything finished in your TorBox, whatever it was added for. Refreshed at most every minute.
+  static Future<List<Map<String, dynamic>>> everything(String key) => _mylist(key);
+
+  /// [quiet]: the list of downloads needn't be read again for this.
+  static Future<int?> send(http.MultipartRequest req) => _send(req, quiet: true);
+
+  static Future<int?> _send(http.MultipartRequest req, {bool quiet = false}) async {
     final r = await http.Response.fromStream(await req.send());
     final j = jsonDecode(r.body) as Map<String, dynamic>;
     if (j['success'] != true) throw Exception((j['detail'] ?? 'TorBox refused the link').toString());
-    _raw = null;
+    if (!quiet) _raw = null;
     final d = j['data'];
     final id = d is Map ? (d['torrent_id'] ?? d['usenetdownload_id'] ?? d['id']) : null;
     return id is num ? id.toInt() : int.tryParse('${id ?? ''}');

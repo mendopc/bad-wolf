@@ -57,7 +57,7 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
       - name: Tests (book matching, PDF chapters, and every page drawn at phone size)
         working-directory: flutter
-        run: flutter test test/logic_test.dart test/pages_test.dart test/upgrade_test.dart
+        run: flutter test test/logic_test.dart test/pages_test.dart test/upgrade_test.dart test/music_test.dart
       - name: Build APK
         working-directory: flutter
         run: |

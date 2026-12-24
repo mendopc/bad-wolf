@@ -22,6 +22,9 @@ class Audio {
   static final error = ValueNotifier<String?>(null);
   static List<Chapter> chapters = [];
   static Timer? _saver;
+
+  /// Told that a book is about to play, so music can step aside.
+  static void Function() takeOver = () {};
   static bool _wasPlaying = false;
   static DateTime? _pausedAt;
   static Timer? sleepTimer;
@@ -36,7 +39,7 @@ class Audio {
     };
     player.playerStateStream.listen((s) {
       // Pick up a little before where you stopped, the longer you were away.
-      if (s.playing && !_wasPlaying && _pausedAt != null) {
+      if (s.playing && !_wasPlaying && _pausedAt != null && current.value != null) {
         final away = DateTime.now().difference(_pausedAt!);
         final back = away < const Duration(seconds: 30) ? 0 : away < const Duration(minutes: 5) ? 3 : away < const Duration(hours: 1) ? 6 : 10;
         if (back > 0) {
@@ -63,6 +66,7 @@ class Audio {
       }
     });
     player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
+      if (current.value == null) return; // music looks after itself
       error.value = _why(e);
       Problems.add('Playback', '${current.value?.title ?? ''}: $e');
     });
@@ -95,6 +99,8 @@ class Audio {
 
   static Future<void> play(Book b, List<Chapter> chs, int index, int positionMs) async {
     save();
+    takeOver();
+    Store.p.setString('mu_last_kind', 'book');
     error.value = null;
     _pausedAt = null;
     b = Store.named(b);

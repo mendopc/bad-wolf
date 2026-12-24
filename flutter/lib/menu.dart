@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'bookshelf.dart';
 import 'comfort.dart';
 import 'data.dart';
+import 'music.dart';
 import 'pages.dart';
 import 'reader.dart';
 import 'screens.dart';
@@ -38,8 +39,9 @@ class _SideMenuState extends State<SideMenu> {
 
   void _tab(int t, {int? library}) {
     if (library != null) libraryKind.value = library;
-    shellTab.value = t;
     Scaffold.of(context).closeDrawer();
+    shellTab.value = t;
+    inMusic.value = false;
   }
 
   Widget _head(String t) => Padding(
@@ -104,6 +106,12 @@ class _SideMenuState extends State<SideMenu> {
         ),
       );
 
+  String _musicSub() {
+    Mu.load();
+    final n = Mu.lists.length;
+    return n == 0 ? 'Songs and playlists' : '$n ${n == 1 ? 'playlist' : 'playlists'}  \u00b7  ${Mu.files.length} on this phone';
+  }
+
   Widget _dot(Color c) => Container(width: 9, height: 9, decoration: BoxDecoration(color: c, shape: BoxShape.circle));
 
   @override
@@ -145,8 +153,13 @@ class _SideMenuState extends State<SideMenu> {
               ),
               _head('COLLECTIONS'),
               _card([
-              _row(Icons.menu_book_outlined, 'Books', () => _tab(2, library: 1), on: tab == 2 && kind == 1),
-              _row(Icons.headphones_outlined, 'Audiobooks', () => _tab(2, library: 2), on: tab == 2 && kind == 2),
+              if (inMusic.value) _row(Icons.home_outlined, 'Home', () => _tab(0)),
+              _row(Icons.menu_book_outlined, 'Books', () => _tab(2, library: 1), on: !inMusic.value && tab == 2 && kind == 1),
+              _row(Icons.headphones_outlined, 'Audiobooks', () => _tab(2, library: 2), on: !inMusic.value && tab == 2 && kind == 2),
+              _row(Icons.music_note, 'Music', () {
+                Scaffold.of(context).closeDrawer();
+                inMusic.value = true;
+              }, on: inMusic.value, sub: _musicSub()),
               _row(Icons.shelves, 'Books read', () => _open(const BooksReadPage()), sub: Stats.finished == 0 ? 'Your bookshelf' : '${Stats.finished} on your shelf${Stats.goal > 0 ? '  \u00b7  ${Stats.finishedThisYear} of ${Stats.goal} this year' : ''}'),
               _row(Icons.download_outlined, 'Downloads', () => _open(const DownloadsPage())),
               ]),

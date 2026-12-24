@@ -10,6 +10,9 @@ import 'data.dart';
 import 'find.dart';
 import 'library.dart';
 import 'menu.dart';
+import 'music.dart';
+import 'music_pages.dart';
+import 'music_player.dart';
 import 'pages.dart';
 import 'player.dart';
 import 'screens.dart';
@@ -66,6 +69,8 @@ Future<void> main() async {
     rewindInterval: Duration(seconds: Store.skipSeconds),
   );
   await Audio.init();
+  Tunes.init();
+  AppLifecycleListener(onInactive: Mu.flush, onPause: Mu.flush);
   SeriesGet.restore();
   CoverFiles.trim();
   runApp(const BadWolfApp());
@@ -114,6 +119,7 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     shellTab.addListener(_moved);
+    inMusic.addListener(_moved);
     Audio.finishedBook.addListener(_finished);
     _count();
   }
@@ -121,6 +127,7 @@ class _ShellState extends State<Shell> {
   @override
   void dispose() {
     shellTab.removeListener(_moved);
+    inMusic.removeListener(_moved);
     Audio.finishedBook.removeListener(_finished);
     super.dispose();
   }
@@ -155,6 +162,7 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final tab = shellTab.value;
+    if (inMusic.value) return const MusicShell();
     return Scaffold(
       drawer: const SideMenu(),
       drawerEdgeDragWidth: 28,
@@ -204,6 +212,7 @@ class _ShellState extends State<Shell> {
         padding: EdgeInsets.fromLTRB(12, 0, 12, MediaQuery.paddingOf(context).bottom > 0 ? MediaQuery.paddingOf(context).bottom - 8 : 12),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           const SeriesGetBar(),
+          const MusicMini(),
           const MiniPlayer(),
           ClipRRect(
             borderRadius: BorderRadius.circular(26),

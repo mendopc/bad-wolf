@@ -46,6 +46,13 @@ jobs:
       - name: App icon
         working-directory: flutter
         run: dart run flutter_launcher_icons
+      # The "Resume" action for Apple's Shortcuts (starts by itself in the car). It joins a file Xcode already builds.
+      - name: Shortcuts action
+        working-directory: flutter
+        run: |
+          D=ios/Runner/AppDelegate.swift
+          (echo 'import AppIntents'; cat $D ../.github/resume.swift) > /tmp/D.swift && mv /tmp/D.swift $D
+          head -12 $D
       - name: iPhone settings
         working-directory: flutter
         run: |

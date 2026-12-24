@@ -1756,7 +1756,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
         builder: (context, _) {
           final s = Tunes.now.value;
           if (s == null) return Scaffold(appBar: AppBar(), body: const EmptyNote(Icons.music_note, 'Nothing playing', 'Pick a song to start.'));
-          final own = Mu.holding(s), (st, _) = Mu.step(s), kept = Mu.singles.contains(s.id) || Mu.wanted().contains(s.id);
+          final (st, _) = Mu.step(s);
+          final own = Mu.holding(s), kept = Mu.singles.contains(s.id) || Mu.wanted().contains(s.id);
           const soft = Color(0xFFD5DBE5);
           Widget small(IconData i, String tip, VoidCallback f, {bool on = false}) => IconButton(tooltip: tip, iconSize: 25, padding: const EdgeInsets.all(12), icon: Icon(i, color: on ? C.accent : C.text), onPressed: f);
           return Scaffold(

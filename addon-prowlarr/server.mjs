@@ -1212,7 +1212,7 @@ const musicRunning = new Map(); // query -> { rels, waiting: Set(callback), done
 const MUSIC_TTL = 4 * 3600e3;
 
 // Runs one search (or joins one that is already running) and calls onBatch with what each indexer finds.
-function musicSearch(q, onBatch) {
+function musicSearch(q, onBatch, alive = () => true, fast = false) {
   const k = q.toLowerCase();
   const had = musicKept.get(k);
   if (had && Date.now() - had.at < MUSIC_TTL) {
@@ -1225,13 +1225,17 @@ function musicSearch(q, onBatch) {
     let failed = false;
     const got = (rels) => {
       run.rels.push(...rels);
-      for (const f of run.waiting) f(rels);
+      for (const w of run.waiting) w.onBatch(rels);
     };
     const late = [];
-    run.done = musicTurn(() => searchAll(q, 'music', Date.now() + 9000, got, false, { late, lateBy: Date.now() + 14000 }))
+    run.done = musicTurn(() => {
+      // Everyone who asked has gone by now (the app was closed, say): not worth an indexer's time.
+      if (![...run.waiting].some((w) => w.alive())) { failed = true; musicRunning.delete(k); return []; }
+      return searchAll(q, 'music', Date.now() + 9000, got, false, { late, lateBy: Date.now() + 14000 });
+    }, fast)
       .catch((e) => { failed = true; console.error(new Date().toISOString(), 'music', JSON.stringify(q), e.message); })
       .finally(() => {
-        musicRunning.delete(k);
+        if (musicRunning.get(k) === run) musicRunning.delete(k);
         const keep = () => { if (!failed) musicKept.set(k, { at: Date.now(), rels: run.rels }); };
         keep();
         Promise.all(late).then(keep, () => {});
@@ -1239,15 +1243,16 @@ function musicSearch(q, onBatch) {
       });
     musicRunning.set(k, run);
   } else if (run.rels.length) onBatch([...run.rels]);
-  run.waiting.add(onBatch);
+  run.waiting.add({ onBatch, alive });
   return run.done;
 }
 
 // At most three searches at once, however many songs a playlist asks about: indexers stop answering when they're flooded.
 let musicBusy = 0;
 const musicLine = [];
-async function musicTurn(job) {
-  if (musicBusy >= 3) await new Promise((ok) => musicLine.push(ok));
+async function musicTurn(job, first = false) {
+  // A song somebody just tapped goes before the ones that are only being looked up.
+  if (musicBusy >= 3) await new Promise((ok) => (first ? musicLine.unshift(ok) : musicLine.push(ok)));
   else musicBusy++;
   try {
     return await job();
@@ -1282,7 +1287,7 @@ async function streamMusic(artist, title, album, base, fast, write, alive) {
     for (const x of later) out([x]);
   };
   const who = plainName(artist).split(/\s*(?:,|&| x | feat\.? | ft\.? | with )\s*/i)[0].trim() || artist;
-  const ask = (q) => musicSearch(uncensor(q).replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}$]+/gu, ' ').trim(), onBatch);
+  const ask = (q) => musicSearch(uncensor(q).replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}$]+/gu, ' ').trim(), onBatch, alive, fast);
   const t = plainName(title), al = plainName(album);
   const self = al.toLowerCase() === who.toLowerCase();
   const single = !al || al.toLowerCase() === t.toLowerCase();
@@ -1319,7 +1324,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.0.0',
+  version: '2.0.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -1359,11 +1364,15 @@ const server = http.createServer(async (req, res) => {
       res.flushHeaders();
       const g = (k) => (u.searchParams.get(k) ?? '').slice(0, 300);
       const alive = () => !res.destroyed && !res.writableEnded;
+      // A sign of life while this song waits in line: the app takes a long silence for "nothing there".
+      const beat = setInterval(() => { if (alive()) res.write('{"sources":[]}\n'); }, 8000);
       try {
         if (g('artist') && g('title')) await streamMusic(g('artist'), g('title'), g('album'), base, g('fast') === '1', (s) => res.write(JSON.stringify({ sources: s }) + '\n'), alive);
         if (alive()) res.write(JSON.stringify({ sources: [], done: true }) + '\n');
       } catch (e) {
         console.error(new Date().toISOString(), 'music', e.message);
+      } finally {
+        clearInterval(beat);
       }
       return res.end();
     }

@@ -41,6 +41,9 @@ class Wait {
 
 class NoSignal implements Exception {}
 
+/// The PC stopped answering halfway: that says nothing about whether the song is out there.
+class CutShort implements Exception {}
+
 class Finder {
   static String get key => Store.apiKey;
 
@@ -172,7 +175,7 @@ class Finder {
     }
     // The PC didn't answer a moment ago: no use in every song waiting for it again.
     if (!fast && Mu.now - _silent < 20000) throw NoSignal();
-    var heard = false;
+    var heard = false, whole = true;
     for (final a in l) {
       try {
         final u = Uri.parse('${a.base}music.json').replace(queryParameters: {'artist': leadArtist(s.artist), 'title': s.title, 'album': s.album, if (fast) 'fast': '1'});
@@ -182,17 +185,22 @@ class Finder {
           continue;
         }
         heard = true;
+        var end = false;
         _trouble('');
         await for (final line in r.stream.transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter()).timeout(const Duration(seconds: 40), onTimeout: (e) => e.close())) {
           if (line.trim().isEmpty) continue;
           try {
             final j = jsonDecode(line);
             if (j is! Map) continue;
-            if (j['done'] == true) break;
+            if (j['done'] == true) {
+              end = true;
+              break;
+            }
             final c = [for (final x in (j['sources'] as List? ?? const [])) if (x is Map) Cand.fromJson(x)];
             if (c.isNotEmpty) yield c;
           } catch (_) {}
         }
+        if (!end) whole = false;
       } on TimeoutException {
         continue;
       } on SocketException {
@@ -206,6 +214,7 @@ class Finder {
       _trouble("Can't reach your PC, so new songs can't be looked up. Songs you already have still play.");
       throw NoSignal();
     }
+    if (!whole) throw CutShort();
   }
 
   // ---- looking (nothing is added to TorBox) ----
@@ -223,12 +232,17 @@ class Finder {
       if (c != null) return (c, null);
     }
     final all = <Cand>[];
-    await for (final batch in _ask(s, fast)) {
-      all.addAll(batch);
-      _remember(s, batch);
-      await _check(batch);
-      final c = _instant(s, batch, not);
-      if (c != null) return (c, null);
+    var cut = false;
+    try {
+      await for (final batch in _ask(s, fast)) {
+        all.addAll(batch);
+        _remember(s, batch);
+        await _check(batch);
+        final c = _instant(s, batch, not);
+        if (c != null) return (c, null);
+      }
+    } on CutShort {
+      cut = true;
     }
     // Nothing ready. A single or its album beats a big collection, and nobody sharing it means waiting for nothing.
     bool alive(Cand c) => c.kind == 'nzb' || c.seeders > 0;
@@ -236,6 +250,7 @@ class Finder {
       for (final c in all)
         if (!not.contains(c.key) && alive(c) && !(c.fit == 'disco' && c.size > 12e9)) c,
     ]..sort((a, b) => b.score.compareTo(a.score));
+    if (cut && l.isEmpty) throw CutShort();
     return (null, l.firstOrNull);
   }
 
@@ -644,12 +659,13 @@ class Keeper {
     Copy? c;
     try {
       c = await Finder.get(s);
-    } on NoSignal {
+    } catch (_) {
+      // The PC was off or busy: once more in a while.
       _later ??= Timer(const Duration(seconds: 90), () {
         _later = null;
         sync();
       });
-    } catch (_) {}
+    }
     if (c == null) return; // it's on its way (onReady calls again), or there is no copy
     Mu.setLive(s.id, Stage.saving, 0);
     try {

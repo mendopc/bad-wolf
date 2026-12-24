@@ -43,7 +43,9 @@ class Tunes {
   static List<int> _loaded = []; // which places in the order the player holds
   static final _skipped = <int>{}; // stepped over because they weren't ready
   static int _run = 0; // goes up with every new line, so late answers for an old one are dropped
-  static bool _filling = false, _again = false;
+  static int _lay = 0; // goes up whenever what comes next changes
+  static int _filling = -1; // the one being filled now
+  static bool _again = false;
   static Timer? _saver;
   static int _startMs = 0;
   static final starting = ValueNotifier<bool>(false); // looking for the song you tapped
@@ -191,6 +193,7 @@ class Tunes {
   /// Starts the song at [_at]; when it can't be had, the first one after it that can.
   static Future<void> _begin({bool picked = false, bool go = true, int ms = 0}) async {
     final run = _run;
+    _lay++;
     if (Audio.current.value != null) {
       Audio.save();
       Audio.current.value = null;
@@ -289,7 +292,7 @@ class Tunes {
 
   /// Hands the player the next songs that are ready, two ahead, and gets the ones after them going.
   static Future<void> _fill() async {
-    if (_filling) {
+    if (_filling == _lay) {
       _again = true;
       return;
     }
@@ -300,18 +303,24 @@ class Tunes {
       return;
     }
     if (_src == null || _loaded.isEmpty) return;
-    _filling = true;
-    final run = _run;
+    final lay = _lay;
+    _filling = lay;
     try {
-      while (_loaded.length - 1 - (player.currentIndex ?? 0) < 2 && repeat != 2) {
+      for (var tries = _order.length + 4; tries > 0 && repeat != 2 && _loaded.length - 1 - (player.currentIndex ?? 0) < 2; tries--) {
         final i = _after(_loaded.last);
         if (i == null) break;
         final s = _songs[_order[i]];
-        final src = await _source(s);
-        if (run != _run) return;
+        // One song at a time, in order: asking for a whole playlist at once only makes every answer late.
+        AudioSource? src;
+        final st = Mu.step(s).$1;
+        if (st != Stage.missing && !Finder.waits.containsKey(s.id)) {
+          try {
+            src = await _source(s, wait: true).timeout(const Duration(seconds: 30));
+          } catch (_) {}
+        }
+        if (lay != _lay) return;
         if (src == null) {
           _skipped.add(i);
-          if (!Mu.offline && !Finder.waits.containsKey(s.id) && Mu.step(s).$1 != Stage.missing) unawaited(Finder.get(s).then((_) {}, onError: (_) {}));
           continue;
         }
         final wasDone = player.processingState == ProcessingState.completed;
@@ -326,8 +335,8 @@ class Tunes {
     } catch (e) {
       Problems.add('Music', 'Up next: $e');
     } finally {
-      _filling = false;
-      if (_again) {
+      if (_filling == lay) _filling = -1;
+      if (lay == _lay && _again) {
         _again = false;
         unawaited(_fill());
       }
@@ -370,10 +379,8 @@ class Tunes {
     line.value++;
     _save();
     final cur = player.currentIndex ?? 0;
+    _lay++;
     if (_src == null || !on.value) return;
-    for (var i = 0; i < 40 && _filling; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
     if (_loaded.length > cur + 1) {
       try {
         await _src!.removeRange(cur + 1, _loaded.length);
@@ -519,6 +526,7 @@ class Tunes {
     _src = null;
     _loaded = [];
     _run++;
+    _lay++;
     player.setLoopMode(LoopMode.off);
     AudioSession.instance.then((s) => s.configure(const AudioSessionConfiguration.speech()));
   }

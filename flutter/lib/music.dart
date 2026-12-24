@@ -305,6 +305,12 @@ class Mu {
     looks
       ..clear()
       ..addAll(_read('mu_looks', (j) => {for (final e in (j as Map).entries) '${e.key}': ('${(e.value as List)[0]}', ((e.value as List)[1] as num).toInt())}, {}));
+    // 0.9.0 called songs "not found" when the PC was only busy: those are looked up again.
+    if ((Store.p.getInt('mu_looks_v') ?? 0) < 1) {
+      looks.removeWhere((_, v) => v.$1 == 'x');
+      Store.p.setInt('mu_looks_v', 1);
+      _write('looks', () => _saveNow('looks'));
+    }
     plays
       ..clear()
       ..addAll(_read('mu_plays', (j) => {for (final e in (j as Map).entries) '${e.key}': (((e.value as List)[0] as num).toInt(), ((e.value as List)[1] as num).toInt())}, {}));

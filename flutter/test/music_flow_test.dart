@@ -34,6 +34,7 @@ void main() {
       if (u.path.endsWith('music.json')) {
         final t = u.queryParameters['title']!;
         asked.add(t);
+        if (t == 'Cut Short') return res('{"sources":[]}\n');
         if (t == 'Nowhere') return res('{"sources":[],"done":true}\n');
         final hash = t == 'Slow One' ? w : a;
         return res('${jsonEncode({
@@ -98,6 +99,11 @@ void main() {
       final none = s('Nowhere', 'Nobody');
       expect(await Finder.get(none), isNull);
       expect(Mu.step(none).$1, Stage.missing);
+
+      // The PC stopped halfway: that isn't the same as "not found".
+      final cut = s('Cut Short', 'Busy Band');
+      await expectLater(Finder.get(cut), throwsA(isA<CutShort>()));
+      expect(Mu.step(cut).$1, Stage.none);
 
       // One that TorBox has to fetch first: it says so, then becomes ready and is saved by itself.
       Keeper.start();

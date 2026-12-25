@@ -257,7 +257,7 @@ void main() {
     await shot('reading', const ReadingSettings());
     Widget chrome() => Scaffold(
           backgroundColor: const Color(0xFFF4ECD8),
-          body: Stack(children: [
+          body: Stack(fit: StackFit.expand, children: [
             const Padding(padding: EdgeInsets.fromLTRB(22, 100, 22, 0), child: Text('The tide had gone out further than anyone in the village could remember, and the children ran to see what it had left behind.', style: TextStyle(color: Color(0xFF3B2F2F), fontSize: 20, height: 1.6))),
             Positioned.fill(
               child: ReaderChrome(book: const Ebook(2, 'The Tide Between Us', 'Mara Quill', '', 'local:b1.html'), visible: true, chapter: 'Chapter 12: Low Water', place: '215 of 709', note: 'Print page 118 of 390', position: 0.3, onSeek: (_) {}, marked: false, onMark: () {}, onBookmarks: () {}, onLook: () {}, onChapters: () {}, onListen: () {}),

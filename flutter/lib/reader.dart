@@ -415,7 +415,7 @@ class _BrightnessRowState extends State<BrightnessRow> {
         'Brightness',
         Row(children: [
           Expanded(child: Slider(value: (b < 0 ? 0.5 : b).clamp(0.01, 1.0).toDouble(), min: 0.01, onChanged: _set)),
-          TextButton(onPressed: () => _set(-1), child: Text(b < 0 ? 'Auto \u2713' : 'Auto', style: TextStyle(color: b < 0 ? C.accent : C.text))),
+          TextButton(onPressed: () => _set(-1), child: Text('Auto', style: TextStyle(color: b < 0 ? C.accent : C.text))),
         ]),
       ),
       if (b >= 0.75) Text('Brightness is locked at ${(b * 100).round()}%. Auto follows your phone and uses less battery.', style: const TextStyle(color: Color(0xFFE8A33D), fontSize: 12.5)),

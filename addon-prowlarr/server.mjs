@@ -1451,13 +1451,19 @@ async function otherPlaces(artist, title, album, hurry = false) {
   let l = placesKept.get(k);
   if (!l) {
     try {
-      const found = await askApple('entity=song&limit=50&term=' + encodeURIComponent(artist + ' ' + plainName(title)), hurry).catch(() => askDeezer('artist:"' + artist.replace(/"/g, '') + '" track:"' + plainName(title).replace(/"/g, '') + '"'));
+      const dz = () => askDeezer('artist:"' + artist.replace(/"/g, '') + '" track:"' + plainName(title).replace(/"/g, '') + '"');
+      const pick = (found) => {
+        for (const x of found) {
+          if (!titleWays(x.trackName ?? '').some((w) => w.join('') === t.replace(/ /g, '')) || inOrder(musicWords(x.artistName), who) < 0 || !x.collectionName) continue;
+          const by = x.collectionArtistName, name = plainName(x.collectionName), w = musicWords(name).join(' ');
+          if (w && !l.some((y) => y.w === w)) l.push({ album: name, w, artist: by && inOrder(musicWords(by), who) < 0 ? '' : artist });
+        }
+      };
       l = [];
-      for (const x of found) {
-        if (musicWords(plainName(x.trackName)).join(' ') !== t || inOrder(musicWords(x.artistName), who) < 0 || !x.collectionName) continue;
-        const by = x.collectionArtistName, name = plainName(x.collectionName), w = musicWords(name).join(' ');
-        if (w && !l.some((y) => y.w === w)) l.push({ album: name, w, artist: by && inOrder(musicWords(by), who) < 0 ? '' : artist });
-      }
+      let n = 0, apple = true;
+      try { const f = await askApple('entity=song&limit=50&term=' + encodeURIComponent(artist + ' ' + plainName(title)), hurry); n = f.length; pick(f); } catch (_) { apple = false; }
+      if (!l.length) try { const f = await dz(); n += f.length; pick(f); } catch (e) { if (!apple) throw e; }
+      if (!l.length) console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), 'is on no album that Apple or Deezer knows, of', n);
       placesKept.set(k, l);
       while (placesKept.size > 2000) placesKept.delete(placesKept.keys().next().value);
     } catch (_) { return []; }
@@ -1656,8 +1662,8 @@ async function lookInside(artist, title, album, rels, base) {
   for (let i = 0; i < src.length && out.length < 4; i += 4) {
     await Promise.all(src.slice(i, i + 4).map(async ({ x, r }) => {
       if (!insideKept.has(x.infoHash)) {
-        const live = await sharedBy(x.infoHash);
-        if (live?.seeds === 0) { line.dead.set(x.infoHash, Date.now()); return; }
+        const live = await sharedBy(x.infoHash, x.kind === 'magnet' ? x.url : '');
+        if (live?.seeds === 0) { why.dead = (why.dead ?? 0) + 1; line.dead.set(x.infoHash, Date.now()); return; }
         if (!live) { why.silent++; return; }
         if (!live.files.length) why.nofiles++;
         insideKept.set(x.infoHash, live.files);
@@ -1666,7 +1672,7 @@ async function lookInside(artist, title, album, rels, base) {
     }));
   }
   while (insideKept.size > 1500) insideKept.delete(insideKept.keys().next().value);
-  if (l.length) console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), out.length ? 'is inside ' + JSON.stringify(out.map((x) => x.title.slice(0, 80))) : 'is not inside', l.length, 'albums,', src.length, 'readable', JSON.stringify(why), JSON.stringify(src.slice(0, 6).map(({ x }) => [x.title.slice(0, 50), (insideKept.get(x.infoHash) ?? []).length])));
+  if (l.length) console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), out.length ? 'is inside ' + JSON.stringify(out.map((x) => x.title.slice(0, 80))) : 'is not inside', l.length, 'albums,', src.length, 'readable', JSON.stringify(why), askedWhy.slice(0, 120), JSON.stringify(src.slice(0, 6).map(({ x }) => [x.title.slice(0, 50), (insideKept.get(x.infoHash) ?? []).length])));
   return out;
 }
 
@@ -1939,7 +1945,15 @@ const copyKey = (c) => c.infoHash || (c.kind + '|' + c.title + '|' + c.size).toL
 const leadOf = (s) => musicWords(s.artist.split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0]).join(' ');
 
 // How many people share a copy and how big it is, asked of TorBox before it's added. Null when it can't tell.
-async function sharedBy(hash) {
+async function sharedBy(hash, magnet = '') {
+  const read = (d) => (typeof d?.seeds === 'number' ? { seeds: d.seeds, size: d.size > 0 ? d.size : 0, files: Array.isArray(d.files) ? d.files : [] } : null);
+  // With the whole link TorBox knows where to ask, not just what for.
+  if (magnet) {
+    const form = new FormData();
+    form.set('magnet', magnet);
+    form.set('timeout', '15');
+    try { const x = read(await torbox('/torrents/torrentinfo', { method: 'POST', body: form })); if (x) return x; } catch (e) { if (e instanceof Full) throw e; askedWhy = e.message; }
+  }
   try {
     const d = await torbox('/torrents/torrentinfo?timeout=10&hash=' + hash);
     return typeof d?.seeds === 'number' ? { seeds: d.seeds, size: d.size > 0 ? d.size : 0, files: Array.isArray(d.files) ? d.files : [] } : null;
@@ -1955,6 +1969,7 @@ const secsOf = (c, live) => takes(about(c, live), !!live);
 // The copy that would be in first, of the ones that are really being shared. { c, secs, seeds, size }, or null.
 // One TorBox can't tell about only wins when nothing better is certain.
 // Its files are known and none of them can be the song: a zip, a video, another album.
+let askedWhy = '';
 const wontHave = (s, live, c) => live?.files?.length > 0 && !hasSong(s, live.files, c.title) && !live.files.some((f) => isSong(f) && sayNothing(f.name ?? f.short_name ?? ''));
 async function firstIn(s, l, max) {
   // Copies nobody turned out to share: from here on only ones with more people behind them, as long as there are any.
@@ -2535,7 +2550,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.6.1',
+  version: '2.6.2',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

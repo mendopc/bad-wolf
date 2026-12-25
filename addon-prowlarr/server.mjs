@@ -1621,7 +1621,7 @@ async function streamMusic(artist, title, album, base, fast, write, alive, wide 
   // Still nothing small: maybe it's on another album of theirs. TorBox knows what's in a download before it's fetched.
   let inside = 0;
   if ((small < 1 || wide) && alive() && torboxKey()) {
-    for (const x of await lookInside(who, title, album, [...seen.values()].filter((rel) => !sent.has(keyOf(rel)) || wide), base).catch((e) => { console.error(new Date().toISOString(), 'music: could not look inside:', e.message); return []; })) {
+    for (const x of await lookInside(who, title, album, [...seen.values()].filter((rel) => !sent.has(keyOf(rel)) || wide), base, fast).catch((e) => { console.error(new Date().toISOString(), 'music: could not look inside:', e.message); return []; })) {
       inside++;
       good++;
       small++;
@@ -1647,7 +1647,8 @@ function byThem(rel, artist) {
 
 // Albums by the artist that don't say the song is on them: their list of files does.
 const insideKept = new Map(); // hash -> files
-async function lookInside(artist, title, album, rels, base) {
+async function lookInside(artist, title, album, rels, base, fast) {
+  const until = Date.now() + (fast ? 10000 : 90000); // somebody waiting for the song doesn't wait for this
   const s = { artist, title, album: album ?? '', ms: 0 }, out = [];
   const l = rels.filter((r) => !r.usenet && r.seeders > 0 && r.size > 5e6 && r.size < 1.5e9 && musicFit(r, artist, title, album) === '' && byThem(r, artist))
     .sort((a, b) => (b.seeders > 2) - (a.seeders > 2) || a.size - b.size).slice(0, 16);
@@ -1659,7 +1660,7 @@ async function lookInside(artist, title, album, rels, base) {
     for (const g of Array.isArray(got) ? got : Object.values(got ?? {})) if (g?.files?.length) insideKept.set(String(g.hash ?? '').toLowerCase(), g.files);
   }
   const why = { silent: 0, nofiles: 0 };
-  for (let i = 0; i < src.length && out.length < 4; i += 4) {
+  for (let i = 0; i < src.length && out.length < 4 && Date.now() < until; i += 4) {
     await Promise.all(src.slice(i, i + 4).map(async ({ x, r }) => {
       if (!insideKept.has(x.infoHash)) {
         const live = await sharedBy(x.infoHash, x.kind === 'magnet' ? x.url : '');
@@ -2550,7 +2551,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.6.2',
+  version: '2.6.3',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

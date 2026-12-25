@@ -70,13 +70,17 @@ The NZB file is only downloaded from the indexer when you tap a Usenet copy (on 
 
 ## Away from home
 
-The link above only works on your home Wi-Fi. To use it anywhere, install [Tailscale](https://tailscale.com) on the PC and the phone, then run this on the PC:
+The link above only works on your home Wi-Fi. Install [Tailscale](https://tailscale.com) on the PC, then pick one:
+
+**Only the PC has Tailscale (Funnel).** Run this on the PC, and approve Funnel on the page it links to:
 
 ```
-tailscale serve --bg 7171
+tailscale funnel --bg 7171
 ```
 
-Install the addon with the `https://your-pc.your-tailnet.ts.net/YOUR_ADDON_TOKEN/manifest.json` link that Tailscale shows. It's HTTPS and only devices on your tailnet can reach it.
+Install the addon on each phone with `https://your-pc.your-tailnet.ts.net/YOUR_ADDON_TOKEN/manifest.json`. The address is on the public internet, so the token is the only lock: don't share the link. An address that tries 10 wrong links is blocked for an hour. `tailscale funnel reset` turns it off.
+
+**Every phone has Tailscale too (private).** Run `tailscale serve --bg 7171` instead and use the same kind of link. Only devices on your tailnet can reach it.
 
 Don't forward port 7171 on your router. The token is the only lock on it.
 

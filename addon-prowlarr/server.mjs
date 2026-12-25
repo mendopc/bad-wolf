@@ -1660,11 +1660,16 @@ function byThem(rel, artist) {
 const insideKept = new Map(); // hash -> files
 const lookedIn = new Map(); // song -> { at, out, full }: the same albums aren't gone through again and again
 const quietUntil = new Map(); // hash -> until when TorBox isn't asked about it again: it couldn't tell
+// The list is kept for whoever asks next, and they may have reached this computer another way: at home, away, or the line itself.
+const reachedBy = (l, base) => l.map((x) => {
+  const at = x.url?.indexOf('/' + ADDON_TOKEN + '/') ?? -1;
+  return at < 0 ? x : { ...x, url: base + x.url.slice(at + ADDON_TOKEN.length + 2) };
+});
 async function lookInside(artist, title, album, rels, base, fast) {
   const k = musicWords(artist).join(' ') + '|' + musicWords(plainName(title)).join(' '), had = lookedIn.get(k);
   if (had && (had.full || fast) && Date.now() - had.at < 3 * 3600e3) {
     const out = await had.out;
-    if (out.every((x) => !isDead(x.infoHash))) return out;
+    if (out.every((x) => !isDead(x.infoHash))) return reachedBy(out, base);
   }
   const out = lookInsideNow(artist, title, album, rels, base, fast);
   lookedIn.set(k, { at: Date.now(), out, full: !fast });
@@ -2581,7 +2586,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.7.0',
+  version: '2.8.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,
@@ -2603,14 +2608,49 @@ function tokenOk(given) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+// ---- Requests from the internet, through Tailscale Funnel ----
+// Tailscale runs on this computer, passes them on from 127.0.0.1 and says who really asked. Only believed from there.
+const fromHere = (req) => /^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '');
+const outsider = (req) => (fromHere(req) && req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',').pop().trim() : null);
+
+const TRIES = 10, TRIES_MS = 10 * 60e3, SHUT_MS = 60 * 60e3;
+const guesses = new Map(); // address -> { n, at, shut }
+
+function shutOut(who) {
+  const g = guesses.get(who);
+  return !!g && g.shut > Date.now();
+}
+
+function wrongGuess(who) {
+  const now = Date.now();
+  if (guesses.size > 5000) for (const [k, g] of guesses) if (g.shut < now && now - g.at > TRIES_MS) guesses.delete(k);
+  if (guesses.size > 20000) guesses.clear();
+  let g = guesses.get(who);
+  if (!g || now - g.at > TRIES_MS) guesses.set(who, g = { n: 0, at: now, shut: 0 });
+  if (++g.n < TRIES) return;
+  g.shut = now + SHUT_MS;
+  console.log(new Date().toISOString(), 'blocked an address for an hour after ' + g.n + ' wrong links');
+}
+
 const server = http.createServer(async (req, res) => {
-  const u = new URL(req.url, 'http://x');
-  const parts = u.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-  if (parts.length === 1 && parts[0] === 'health') return send(res, 200, { ok: true });
-  if (!parts.length || !tokenOk(parts[0])) return send(res, 404, { error: 'not found' });
+  let u, parts;
+  try {
+    u = new URL(req.url, 'http://x');
+    parts = u.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return send(res, 400, { error: 'bad address' });
+  }
+  const who = outsider(req);
+  if (who && shutOut(who)) return send(res, 429, { error: 'too many tries' });
+  if (!who && parts.length === 1 && parts[0] === 'health') return send(res, 200, { ok: true });
+  if (!parts.length || !tokenOk(parts[0])) {
+    if (who) wrongGuess(who);
+    return send(res, 404, { error: 'not found' });
+  }
 
   // Links the app builds are relative to the manifest, so keep the same host the phone used.
-  const base = 'http://' + (req.headers.host ?? 'localhost:' + PORT) + '/' + parts[0] + '/';
+  const secure = fromHere(req) && req.headers['x-forwarded-proto'] === 'https';
+  const base = (secure ? 'https://' : 'http://') + (req.headers.host ?? 'localhost:' + PORT) + '/' + parts[0] + '/';
   const [, a, b, c] = parts;
   try {
     if (a === 'music-line.json' && ['GET', 'POST'].includes(req.method)) {

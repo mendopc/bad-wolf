@@ -1302,7 +1302,7 @@ class FreshPage extends StatelessWidget {
           SliverList.builder(
             itemCount: l.length,
             itemBuilder: (_, i) {
-              final s = l[i], (st, _) = Mu.step(s);
+              final s = l[i], st = Mu.step(s).$1;
               return ListTile(
                 contentPadding: const EdgeInsets.only(left: 20, right: 6),
                 leading: Art(s.art, size: 52),

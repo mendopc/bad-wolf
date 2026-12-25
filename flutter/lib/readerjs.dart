@@ -174,7 +174,7 @@ const readerJs = r'''
       + '#bw *{max-width:100%!important;color:inherit!important;background:transparent!important;border-color:currentColor!important;}'
       + '#bw img{height:auto!important;max-height:70vh!important;}'
       + (warm > 0 ? '#bw img,#bw svg,#bw video{filter:sepia(' + (warm * 0.9).toFixed(2) + ') brightness(' + (1 - warm * 0.2).toFixed(2) + ')!important;}' : '')
-      + '#bw p{text-align:justify;}'
+      + '#bw p{text-align:' + (/^OpenDyslexic/.test(c.fam || '') ? 'left' : 'justify') + ';}'
       + '#bw .pagenum,#bw .pageno,#bw [class*=pagenum],#bw [role=doc-pagebreak]{display:inline!important;font-size:0!important;line-height:0!important;}'
       + '#bw *{position:static!important;}';
   }

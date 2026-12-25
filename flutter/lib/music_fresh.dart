@@ -320,7 +320,12 @@ class Fresh {
     Future<void> top(String k) async {
       try {
         final id = ids[k];
-        final l = id != null ? [for (final x in await _deezer('/artist/$id/top', {'limit': '8'})) _track(x)] : [for (final s in await MusicWeb.songs(name[k]!, limit: 12)) if (_name(s.artist) == k) s].take(6);
+        final l = <Song?>[
+          if (id != null)
+            for (final x in await _deezer('/artist/$id/top', {'limit': '8'})) _track(x)
+          else
+            ...[for (final s in await MusicWeb.songs(name[k]!, limit: 12)) if (_name(s.artist) == k) s].take(6),
+        ];
         for (final (i, s) in l.indexed) {
           song(s, likes[k]! * (1 - i * 0.08));
         }

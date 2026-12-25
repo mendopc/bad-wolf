@@ -376,7 +376,7 @@ class MusicWeb {
     if (m == null) throw Exception("That Spotify link isn't a playlist");
     final (name, songs) = readSpotify(await _page('https://open.spotify.com/embed/${m.group(1)}/${m.group(2)}'));
     if (songs.isEmpty) throw Exception("Spotify didn't show any songs for that playlist. It may be private.");
-    return (name.isEmpty ? 'Spotify playlist' : name, '', '', songs, songs.length >= 100 ? 'Spotify only shows the first 100 songs of a playlist.' : '');
+    return (name.isEmpty ? 'Spotify playlist' : name, '', '', songs, songs.length >= 100 ? 'Spotify only shows the first 100 songs. To get them all, export the playlist to a file and use Import from a file.' : '');
   }
 
   static (String, List<Song>) readSpotify(String html) {
@@ -428,6 +428,80 @@ class MusicWeb {
     }
     if (songs.isEmpty) throw Exception("YouTube didn't show any songs for that playlist. It may be private.");
     return (name.isEmpty ? 'YouTube playlist' : name, '', '', songs, short ? 'YouTube only gave the first ${songs.length} songs of this playlist.' : '');
+  }
+
+  /// A playlist exported to a file: a table with a header row (what Spotify exporters make), an .m3u, or plain lines with
+  /// "Artist - Song".
+  static List<Song> readListFile(String text) {
+    final t = text.replaceFirst('\ufeff', ''), out = <Song>[];
+    if (t.contains('#EXTINF')) {
+      for (final m in RegExp(r'#EXTINF:\s*(-?\d+)[^,\n]*,([^\r\n]+)').allMatches(t)) {
+        final d = m.group(2)!.split(RegExp(r'\s+[-\u2013]\s+')), secs = int.parse(m.group(1)!);
+        out.add(Song.of(d.length > 1 ? d.skip(1).join(' - ') : d.first, d.length > 1 ? d.first : '', ms: secs > 0 ? secs * 1000 : 0));
+      }
+      return out;
+    }
+    final head = t.split('\n').first, cut = ['\t', ';', ','].firstWhere((c) => head.contains(c), orElse: () => '');
+    if (cut.isNotEmpty) {
+      final rows = _table(t, cut), names = [for (final x in rows.first) x.trim().toLowerCase()];
+      int at(List<RegExp> l) {
+        for (final r in l) {
+          final i = names.indexWhere(r.hasMatch);
+          if (i >= 0) return i;
+        }
+        return -1;
+      }
+
+      final ti = at([RegExp(r'^(track|song) ?(name|title)$'), RegExp(r'^(title|name|track|song)$')]), ar = at([RegExp(r'^(track )?artist'), RegExp(r'^(?!album).*artist')]);
+      final al = at([RegExp(r'^album( name| title)?$')]), du = at([RegExp(r'duration|^length$|^time$')]);
+      if (ti >= 0 && ar >= 0) {
+        for (final r in rows.skip(1)) {
+          String cell(int i) => i >= 0 && i < r.length ? r[i].trim() : '';
+          if (cell(ti).isEmpty) continue;
+          final d = cell(du), n = double.tryParse(d);
+          final ms = d.contains(':') ? d.split(':').fold(0, (int a, x) => a * 60 + (int.tryParse(x) ?? 0)) * 1000 : (n == null ? 0 : (names[du].contains('ms') || n > 10000 ? n : n * 1000).round());
+          out.add(Song.of(cell(ti), cell(ar).replaceAll(RegExp(r'\s*;\s*|\\?,\s*'), ', '), album: cell(al), ms: ms));
+        }
+        return out;
+      }
+    }
+    for (final x in t.split('\n')) {
+      final d = RegExp(r'^\s*(?:\d+[.)]\s+)?(.+?)\s+[-\u2013\u2014]\s+(.+?)\s*$').firstMatch(x);
+      if (d != null) out.add(Song.of(d.group(2)!, d.group(1)!));
+    }
+    return out;
+  }
+
+  static List<List<String>> _table(String t, String cut) {
+    final rows = <List<String>>[], cell = StringBuffer();
+    var row = <String>[], quoted = false;
+    for (var i = 0; i < t.length; i++) {
+      final c = t[i];
+      if (quoted) {
+        if (c != '"') {
+          cell.write(c);
+        } else if (i + 1 < t.length && t[i + 1] == '"') {
+          cell.write('"');
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else if (c == '"' && cell.isEmpty) {
+        quoted = true;
+      } else if (c == cut || c == '\n') {
+        row.add(cell.toString());
+        cell.clear();
+        if (c == '\n') {
+          rows.add(row);
+          row = [];
+        }
+      } else if (c != '\r') {
+        cell.write(c);
+      }
+    }
+    row.add(cell.toString());
+    if (row.any((x) => x.isNotEmpty)) rows.add(row);
+    return rows;
   }
 
   static String moreToken(String s) => RegExp(r'"continuationCommand":\s*\{\s*"token":\s*"([^"]+)"').firstMatch(s)?.group(1) ?? '';

@@ -403,6 +403,8 @@ class Finder {
     return null;
   }
 
+  static String _whyNot(List<Cand> seen) => seen.isEmpty ? 'n' : 'd';
+
   static final _slow = <String, Set<String>>{}; // song -> copies that took too long while there were others
   static final _hard = <String>{}; // songs that only something huge has: after the ones that go quickly
 
@@ -453,8 +455,8 @@ class Finder {
             h.found++;
             continue;
           }
-          final (now, later) = await _pick(s, wide: true);
-          Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'));
+          final seen = <Cand>[], (now, later) = await _pick(s, wide: true, into: seen);
+          Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'), _whyNot(seen));
           if (now == null && later.isEmpty) continue;
           h.found++;
           if (now == null) {
@@ -493,8 +495,8 @@ class Finder {
           Mu.save(['copies']);
           continue;
         }
-        final (now, later) = await _pick(s);
-        Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'));
+        final seen = <Cand>[], (now, later) = await _pick(s, into: seen);
+        Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'), _whyNot(seen));
       } on NoSignal {
         _lookLine.clear();
       } catch (_) {
@@ -515,6 +517,12 @@ class Finder {
   static Future<Copy?> get(Song s, {bool fast = false, bool tapped = false, int rank = 3}) {
     final c = Mu.copies[s.id];
     if (c != null) return Future.value(c);
+    // The same song is there already, from another album or an import: that one.
+    final twin = Mu.copies[Mu.had(s) ?? ''];
+    if (twin != null && !(_bad[s.id]?.contains(twin.hash) ?? false) && !(_bad[s.id]?.contains('${twin.kind}:${twin.dl}') ?? false)) {
+      Mu.learn(s);
+      return Future.value(_have(s, twin));
+    }
     return _busy[s.id] ??= _get(s, fast, tapped, rank).whenComplete(() {
       _busy.remove(s.id);
     });
@@ -616,7 +624,7 @@ class Finder {
             wide = true;
             continue;
           }
-          Mu.look(s.id, 'x');
+          Mu.look(s.id, 'x', _whyNot(soFar));
           return null;
         }
         Mu.look(s.id, 'u');
@@ -649,7 +657,7 @@ class Finder {
             wide = true;
             continue;
           }
-          Mu.look(s.id, 'x');
+          Mu.look(s.id, 'x', _whyNot(soFar));
           return null;
         }
         // You're waiting for this one: get a second copy going, from Usenet if the first is a torrent and the other way
@@ -663,7 +671,7 @@ class Finder {
         }
         return null;
       }
-      Mu.look(s.id, 'x');
+      Mu.look(s.id, 'x', 'w');
       return null;
     } finally {
       timer?.cancel();
@@ -1350,7 +1358,7 @@ class Finder {
           _pc.remove(id);
           done.add(id);
           Mu.clearLive(id);
-          Mu.look(id, 'x');
+          Mu.look(id, 'x', x.length > 6 ? '${x[6]}' : '');
         default:
           Mu.setLive(id, Stage.queued);
       }
@@ -1642,7 +1650,7 @@ class Keeper {
     var n = 0;
     for (final id in Mu.files.keys.toList()) {
       final s = Mu.songs[id], p = Mu.files[id];
-      if (s == null || p == null || ok.contains(id)) continue;
+      if (s == null || p == null || ok.contains(id) || Mu.own.contains(id)) continue;
       if (Mu.offline) break;
       await Future<void>.delayed(const Duration(milliseconds: 150));
       final facts = await SongCheck.file(File(Store.path(p)));
@@ -1731,6 +1739,16 @@ class Keeper {
   }
 
   static Future<void> _one(Song s) async {
+    // On the phone already as part of something else: no need to fetch it again.
+    final twin = Mu.path(s);
+    if (twin != null && File(twin).existsSync()) {
+      try {
+        final rel = '$_dir/${s.id}_${twin.split('/').last}';
+        await File(twin).copy(Store.path(rel));
+        _done(s, rel);
+        return;
+      } catch (_) {}
+    }
     // Saved ahead already: it only has to move.
     final near = aheadFile(s);
     if (near != null) {
@@ -1774,6 +1792,52 @@ class Keeper {
     } finally {
       if (Mu.live[s.id]?.$1 == Stage.saving) Mu.clearLive(s.id);
     }
+  }
+
+  /// A file of your own for a song. Returns what the file says it is when that's plainly another song, and then only takes
+  /// it when you're [sure].
+  static Future<String?> takeOwn(Song s, String name, Stream<List<int>> bytes, {bool sure = false}) async {
+    final ext = RegExp(r'\.(mp3|m4a|flac|aac|wav)$', caseSensitive: false).firstMatch(name)?.group(1)?.toLowerCase();
+    if (ext == null) throw Exception('That isn\u2019t a music file. MP3, M4A, FLAC, AAC and WAV work.');
+    await Directory(Store.path(_dir)).create(recursive: true);
+    final rel = '$_dir/own_${s.id}_${Mu.now}.$ext', f = File(Store.path(rel));
+    try {
+      final out = f.openWrite();
+      await out.addStream(bytes);
+      await out.close();
+    } catch (_) {
+      if (f.existsSync()) f.deleteSync();
+      rethrow;
+    }
+    if (!sure) {
+      final facts = await SongCheck.file(f);
+      if (facts != null && SongCheck.judge(s, facts, name) == Verdict.wrong) {
+        f.deleteSync();
+        return '$facts';
+      }
+    }
+    final old = Mu.files[s.id];
+    if (Finder.coming(s)) Finder.takeOut(s);
+    Mu.learn(s);
+    Mu.own.add(s.id);
+    Mu.looks.remove(s.id);
+    Mu.whys.remove(s.id);
+    _line.remove(s.id);
+    _done(s, rel);
+    if (old != null) {
+      try {
+        File(Store.path(old)).deleteSync();
+      } catch (_) {}
+    }
+    Mu.save(['keep', 'looks']);
+    return null;
+  }
+
+  /// Takes your own file for a song off the phone again.
+  static void dropOwn(Song s) {
+    if (!Mu.own.remove(s.id)) return;
+    Mu.save(['keep']);
+    sync();
   }
 
   static void _done(Song s, String rel) {

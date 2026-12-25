@@ -50,7 +50,7 @@ class BookRow extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(children: [
-                coverWithCheck(item, width: 58, height: 86, radius: 9),
+                coverWithCheck(item, width: 58, height: 86, radius: 9, mark: true),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -362,7 +362,7 @@ class _SearchScreenState extends State<SearchScreen> {
         none();
         if (mine.isNotEmpty) {
           rows.add(() => sectionTitle('In your library'));
-          rows.add(() => coverRow(context, mine.take(12).toList(), note: readLabel));
+          rows.add(() => coverRow(context, mine.take(12).toList(), note: readLabel, mark: false));
         }
       } else {
         rows.add(() => TopMatch(top, key: ValueKey('top${top.key}'), mode: mode, open: open == top.key, onToggle: () => toggle(top)));
@@ -380,7 +380,7 @@ class _SearchScreenState extends State<SearchScreen> {
         final others = mine.where((i) => titleKey(i.title) != titleKey(top.title)).toList();
         if (others.isNotEmpty) {
           rows.add(() => sectionTitle('In your library'));
-          rows.add(() => coverRow(context, others.take(12).toList(), note: readLabel));
+          rows.add(() => coverRow(context, others.take(12).toList(), note: readLabel, mark: false));
         }
         if (authors.isNotEmpty) {
           rows.add(() => sectionTitle(authors.length == 1 ? 'Author' : 'Authors', action: authors.length > 2 ? 'See all' : null, onAction: () => setState(() => tab = 3)));
@@ -605,7 +605,7 @@ class SeriesCard extends StatelessWidget {
                           ),
                         ),
                       if (w != null)
-                        const Positioned(bottom: 5, right: 5, child: DecoratedBox(decoration: BoxDecoration(color: C.accent, shape: BoxShape.circle), child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.check, size: 13, color: Colors.black)))),
+                        Positioned(top: 5, right: 5, child: DecoratedBox(decoration: BoxDecoration(color: w.finished ? C.amber : C.accent, shape: BoxShape.circle), child: Padding(padding: const EdgeInsets.all(3), child: Icon(w.finished ? finishedIcon : Icons.check, size: 13, color: Colors.black, semanticLabel: w.finished ? 'Finished' : 'In your library')))),
                     ]),
                     const SizedBox(height: 6),
                     Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 12, height: 1.2, fontWeight: FontWeight.w600)),

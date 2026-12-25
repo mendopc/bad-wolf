@@ -333,7 +333,7 @@ class Tunes {
   }
 
   static bool playable(Song s) => _playable(s);
-  static bool _playable(Song s) => Mu.files.containsKey(s.id) || Keeper.aheadFile(s) != null || (!Mu.offline && Mu.step(s).$1 == Stage.ready);
+  static bool _playable(Song s) => Mu.path(s) != null || Keeper.aheadFile(s) != null || (!Mu.offline && Mu.step(s).$1 == Stage.ready);
 
   static int _began = 0;
   static void _count() {
@@ -350,7 +350,7 @@ class Tunes {
       uri = Uri.file(f);
     } else {
       if (f != null) {
-        Mu.files.remove(s.id);
+        Mu.files.remove(Mu.had(s) ?? s.id);
         Mu.save(['files']);
       }
       final near = Keeper.aheadFile(s);
@@ -358,7 +358,7 @@ class Tunes {
     }
     if (uri == null) {
       if (Mu.offline) return null;
-      final c = Mu.copies[s.id] ?? (wait ? await Finder.get(s, fast: true, tapped: tapped, rank: 1) : null);
+      final c = Mu.copies[s.id] ?? Mu.copies[Mu.had(s) ?? ''] ?? (wait ? await Finder.get(s, fast: true, tapped: tapped, rank: 1) : null);
       if (c == null) return null;
       uri = Uri.parse(Finder.url(c));
     }
@@ -495,7 +495,9 @@ class Tunes {
   static final _phoned = <String>{}; // tried from the phone after the stream wouldn't open
 
   static void _dropFile(Song s) {
-    final f = Mu.files.remove(s.id);
+    final h = Mu.had(s) ?? s.id;
+    Mu.own.remove(h);
+    final f = Mu.files.remove(h);
     if (f != null) {
       try {
         File(Store.path(f)).deleteSync();
@@ -833,7 +835,7 @@ class Tunes {
     Timer(const Duration(seconds: 12), () {
       _odd.remove(s.id);
       if (!on.value || now.value?.id != s.id || starting.value || (player.duration?.inMilliseconds ?? 0) >= 1000) return;
-      final kind = (Mu.files[s.id] ?? Mu.copies[s.id]?.name ?? '').split('.').last.toUpperCase();
+      final kind = (Mu.path(s) ?? Mu.copies[Mu.had(s) ?? s.id]?.name ?? '').split('.').last.toUpperCase();
       final stands = player.playing && player.processingState == ProcessingState.ready && player.position.inMilliseconds < 500;
       Problems.add('Music', '${s.artist} - ${s.title}: this $kind doesn\u2019t say how long it is, ${stands ? 'and doesn\u2019t play' : 'but it plays'}');
       if (stands) _failed();

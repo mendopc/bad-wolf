@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, HapticFeedback;
 import 'package:just_audio/just_audio.dart' show PlayerState, ProcessingState;
@@ -767,6 +769,16 @@ class _WebRow extends StatelessWidget {
       );
 }
 
+/// "8 of 12 yours", from the songs of yours that name this album.
+String haveOf(Album a) {
+  final name = mWords(plainName(a.name)).join(' '), who = mWords(leadArtist(a.artist)).join(' ');
+  final n = {
+    for (final s in Mu.all())
+      if ((s.albumId.isNotEmpty && s.albumId == a.id) || (s.album.isNotEmpty && mWords(plainName(s.album)).join(' ') == name && mWords(leadArtist(s.artist)).join(' ') == who)) s.key,
+  }.length;
+  return n == 0 ? '' : (a.count > 0 ? '${math.min(n, a.count)} of ${a.count} yours' : '$n yours');
+}
+
 class _AlbumRow extends StatelessWidget {
   final Album a;
   const _AlbumRow(this.a);
@@ -781,7 +793,7 @@ class _AlbumRow extends StatelessWidget {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(a.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
-                Text([a.artist, if (a.year.isNotEmpty) a.year].join('  \u00b7  '), maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
+                Text([a.artist, if (a.year.isNotEmpty) a.year, if (haveOf(a) case final h when h.isNotEmpty) h].join('  \u00b7  '), maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
               ]),
             ),
             const Icon(Icons.chevron_right, color: C.muted),
@@ -1378,7 +1390,7 @@ class _AlbumPageState extends State<AlbumPage> {
             child: Column(children: [
               Text(a.name, textAlign: TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: -0.6, height: 1.15)),
               TextButton(onPressed: () => openArtist(context, Song('', '', a.artist, artistId: a.artistId, art: a.art)), child: Text(a.artist, style: const TextStyle(fontSize: 16))),
-              Text([if (a.year.isNotEmpty) a.year, if (l.isNotEmpty) many(l.length)].join('  \u00b7  '), style: dim),
+              Text([if (a.year.isNotEmpty) a.year, if (l.isNotEmpty) many(l.length), if (Mu.yours(l) case final n when n > 0) n == l.length ? 'All in your library' : '$n of ${l.length} in your library'].join('  \u00b7  '), textAlign: TextAlign.center, style: dim),
             ]),
           )),
           if (l.isNotEmpty) ...[
@@ -1504,7 +1516,7 @@ class _ArtistPageState extends State<ArtistPage> {
                       Art(_albums[i].art, size: 150, radius: 14, icon: Icons.album),
                       const SizedBox(height: 8),
                       Text(_albums[i].name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600, height: 1.2)),
-                      Text(_albums[i].year, style: const TextStyle(color: C.muted, fontSize: 12.5, height: 1.25)),
+                      Text([_albums[i].year, if (haveOf(_albums[i]) case final h when h.isNotEmpty) h].join('  \u00b7  '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5, height: 1.25)),
                     ]),
                   ),
                 ),
@@ -1650,6 +1662,7 @@ void plusSheet(BuildContext context) => sheet(context, (c) {
           musicTab.value = 1;
         }),
         it(Icons.link, 'Paste a playlist link', 'From Apple Music, Spotify or YouTube', () => importSheet(context)),
+        it(Icons.upload_file, 'Import from a file', 'A playlist you exported, of any length', () => importFile(context)),
         it(Icons.playlist_add, 'New playlist', 'Start with an empty one', () => newList(context, const [])),
         it(Icons.downloading, 'Downloads', 'What\u2019s on its way', () => openMusic(context, const MusicDownloads())),
         if (Mu.lists.length > 1) it(Icons.merge, 'Combine playlists', 'Without the duplicates', () => openMusic(context, const CombinePage())),
@@ -1679,6 +1692,22 @@ Future<void> importSheet(BuildContext context) async {
   importLink(context, v.trim());
 }
 
+/// A playlist exported to a file (.csv, .txt or .m3u).
+Future<void> importFile(BuildContext context) async {
+  try {
+    final f = await openFile(acceptedTypeGroups: const [
+      XTypeGroup(label: 'Playlist', extensions: ['csv', 'tsv', 'txt', 'm3u', 'm3u8'], mimeTypes: ['text/*', 'audio/x-mpegurl', 'application/vnd.ms-excel'], uniformTypeIdentifiers: ['public.text', 'public.m3u-playlist', 'public.data']),
+    ]);
+    if (f == null) return;
+    final l = MusicWeb.readListFile(utf8.decode(await f.readAsBytes(), allowMalformed: true));
+    if (!context.mounted) return;
+    if (l.isEmpty) return say(context, 'No songs in that file. It needs a name and an artist for each song.');
+    openMusic(context, ImportPage('', name: f.name.replaceAll(RegExp(r'\.[^.]+$'), '').replaceAll('_', ' '), songs: l));
+  } catch (e) {
+    if (context.mounted) say(context, 'That file could not be read');
+  }
+}
+
 void importLink(BuildContext context, String link) {
   final l = RegExp(r'https?://\S+|spotify:\S+').firstMatch(link)?.group(0) ?? link;
   openMusic(context, RegExp(r'music\.apple\.com/.*/playlist/').hasMatch(l) ? ListPage.web(WebList('', l.split('?').first)) : ImportPage(l));
@@ -1687,7 +1716,11 @@ void importLink(BuildContext context, String link) {
 /// Shows what a link holds and matches every song with Apple's catalog, before it becomes a playlist.
 class ImportPage extends StatefulWidget {
   final String link;
-  const ImportPage(this.link, {super.key});
+
+  /// What a file held, when it isn't a link.
+  final String name;
+  final List<Song>? songs;
+  const ImportPage(this.link, {super.key, this.name = '', this.songs});
   @override
   State<ImportPage> createState() => _ImportPageState();
 }
@@ -1716,7 +1749,7 @@ class _ImportPageState extends State<ImportPage> {
       _bad = '';
     });
     try {
-      final (n, by, art, l, note) = await MusicWeb.open(widget.link);
+      final (n, by, art, l, note) = widget.songs != null ? (widget.name, '', '', widget.songs!, '') : await MusicWeb.open(widget.link);
       if (!mounted) return;
       setState(() {
         _name = n;
@@ -2329,8 +2362,22 @@ class SmartPage extends StatelessWidget {
                   Expanded(child: PillButton('Shuffle', icon: Icons.shuffle, onTap: () => Tunes.play(l, name: name, mix: true))),
                 ]),
               )),
-            _box(ReadyAll(l, name: name)),
-            SliverList.builder(itemCount: l.length, itemBuilder: (_, k) => SongRow(l[k], onTap: () => i == 3 ? songMenu(context, l[k]) : Tunes.play(l, first: l[k], name: name, mix: false))),
+            if (i == 3) ...[
+              _box(MissingLine('all', l)),
+              for (final (k, t, sub) in const [
+                ('d', 'Nobody is sharing it', 'There are copies, but nobody to get them from right now. It can come back.'),
+                ('w', 'Only wrong copies', 'What there is turned out to be another song or version.'),
+                ('n', 'On none of your sites', 'Try another version, or use your own file.'),
+                ('', 'Not found', 'Tap a song for what you can do.'),
+              ])
+                if ([for (final s in l) if ((Mu.whys[s.id] ?? '') == k) s] case final part when part.isNotEmpty) ...[
+                  _box(_head('$t  \u00b7  ${part.length}', sub: sub)),
+                  SliverList.builder(itemCount: part.length, itemBuilder: (_, x) => SongRow(part[x], onTap: () => songMenu(context, part[x]))),
+                ],
+            ] else ...[
+              _box(ReadyAll(l, name: name)),
+              SliverList.builder(itemCount: l.length, itemBuilder: (_, k) => SongRow(l[k], onTap: () => Tunes.play(l, first: l[k], name: name, mix: false))),
+            ],
           ],
         ]);
       });

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'data.dart';
 import 'find.dart';
+import 'library.dart';
 import 'packs.dart';
 import 'pages.dart';
 import 'player.dart';
@@ -83,24 +84,45 @@ bool onDevice(Item i) {
   return _localIndex.contains(_bookKey(e.title, e.author)) || (e.author.isEmpty && _localIndex.contains(_bookKey(e.title, '')));
 }
 
-/// A cover with small marks: a green check when you've finished it, and a download mark when it's saved on this phone.
-Widget coverWithCheck(Item i, {double width = 110, double height = 160, double radius = 12}) {
+/// The finish flag: you finished this book. The green check means it's in your library.
+const finishedIcon = Icons.sports_score;
+
+/// A cover with small marks: a flag when you've finished it, a green check when it's in your library ([mark]: only where
+/// books that aren't yours show up too), and a download mark when it's saved on this phone.
+Widget coverWithCheck(Item i, {double width = 110, double height = 160, double radius = 12, bool mark = false}) {
   final e = i.ebook, b = i.audio;
   final cover = Cover(i.cover, width: width, height: height, radius: radius, audio: b != null);
-  final saved = onDevice(i), done = Stats.isFinished(e != null ? 'e${e.id}' : 'a${b!.id}');
-  if (!saved && !done) return cover;
+  final w = mark ? mineOf(i) : null;
+  final saved = onDevice(i) || (w?.onPhone ?? false), done = Stats.isFinished(e != null ? 'e${e.id}' : 'a${b!.id}') || (w?.finished ?? false);
+  if (!saved && !done && w == null) return cover;
   final size = width < 80 ? 17.0 : 21.0;
+  final both = w != null && w.both ? 'Ebook and audiobook in your library' : (w?.e != null ? 'Ebook in your library' : 'Audiobook in your library');
   return Stack(children: [
     cover,
-    if (done)
+    if (done || w != null)
       Positioned(
         top: 5,
         right: 5,
         child: Container(
           width: size,
           height: size,
-          decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
-          child: Icon(Icons.check, size: size * 0.7, color: Colors.black),
+          decoration: BoxDecoration(color: done ? C.amber : C.accent, shape: BoxShape.circle),
+          child: Icon(done ? finishedIcon : Icons.check, size: size * 0.7, color: Colors.black, semanticLabel: done ? 'Finished' : both),
+        ),
+      ),
+    // Which way you have it, when it's not only the one shown here.
+    if (w?.b != null)
+      Positioned(
+        bottom: 5,
+        left: 5,
+        child: Container(
+          height: size,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(color: const Color(0xD90A0D12), borderRadius: BorderRadius.circular(7)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (w!.e != null) ...[Icon(Icons.menu_book, size: size * 0.62, color: C.accent), const SizedBox(width: 3)],
+            Icon(Icons.headphones, size: size * 0.62, color: C.accent),
+          ]),
         ),
       ),
     if (saved)
@@ -133,17 +155,23 @@ double? alongOf(Item i) {
   return p == null || n == 0 ? null : p.chapter / n;
 }
 
-Widget coverCard(BuildContext context, Item i, {String? note}) {
+/// Opens your own copy when you have one, with your place in it, else the book's page.
+void openCover(BuildContext context, Item i) {
+  final w = mineOf(i);
+  w == null ? openItem(context, i) : openWork(context, w);
+}
+
+Widget coverCard(BuildContext context, Item i, {String? note, bool mark = true}) {
   final along = note == null ? null : alongOf(i);
   return Padding(
     padding: const EdgeInsets.symmetric(horizontal: 6),
     child: Pressable(
-      onTap: () => openItem(context, i),
-      onLongPress: () => bookMenu(context, i),
+      onTap: () => mark ? openCover(context, i) : openItem(context, i),
+      onLongPress: () => bookMenu(context, mark ? mineOf(i)?.item ?? i : i),
       child: SizedBox(
         width: 112,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          coverWithCheck(i, width: 112, height: 166),
+          coverWithCheck(i, width: 112, height: 166, mark: mark),
           const SizedBox(height: 8),
           Text(i.title, maxLines: along == null ? 2 : 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.25, fontWeight: FontWeight.w600)),
           if (along != null) Padding(padding: const EdgeInsets.only(top: 6, bottom: 4), child: bar(along, C.accent, height: 3.5)),
@@ -159,10 +187,10 @@ Widget coverCard(BuildContext context, Item i, {String? note}) {
 Widget gridCover(BuildContext context, Item i, double w) {
   final along = alongOf(i);
   return Pressable(
-    onTap: () => openItem(context, i),
-    onLongPress: () => bookMenu(context, i),
+    onTap: () => openCover(context, i),
+    onLongPress: () => bookMenu(context, mineOf(i)?.item ?? i),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      coverWithCheck(i, width: w, height: w * 1.5),
+      coverWithCheck(i, width: w, height: w * 1.5, mark: true),
       const SizedBox(height: 7),
       if (along != null) Padding(padding: const EdgeInsets.only(bottom: 5), child: bar(along, C.accent, height: 3.5)),
       Text(i.title, maxLines: along != null ? 1 : 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13, height: 1.25, fontWeight: FontWeight.w600)),
@@ -194,13 +222,13 @@ Widget placeholderRow() => Shimmer(child: SizedBox(
       ),
     ));
 
-Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? note}) => SizedBox(
+Widget coverRow(BuildContext context, List<Item> items, {String Function(Item)? note, bool mark = true}) => SizedBox(
       height: _rowHeight,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         itemCount: items.length,
-        itemBuilder: (context, k) => coverCard(context, items[k], note: note?.call(items[k])),
+        itemBuilder: (context, k) => coverCard(context, items[k], note: note?.call(items[k]), mark: mark),
       ),
     );
 
@@ -772,7 +800,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (hidden.contains(r.key) || hide.contains(r.title)) continue;
       if (r.key == 'c:') {
         // The first six are in the deck at the top.
-        if (going.length > 6) children.addAll([sectionTitle('Also in progress'), coverRow(context, going.skip(6).take(15).toList(), note: readLabel)]);
+        if (going.length > 6) children.addAll([sectionTitle('Also in progress'), coverRow(context, going.skip(6).take(15).toList(), note: readLabel, mark: false)]);
       } else if (r.key == 'k:') {
         children.add(_collections());
       } else if (r.key == 's:') {
@@ -781,7 +809,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Pressable(onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatsScreen())), child: homeStats())));
       } else if (r.key == 'r:') {
         final list = Store.ebooks()..sort((a, b) => Store.added(b.id).compareTo(Store.added(a.id)));
-        if (list.isNotEmpty) children.addAll([sectionTitle(r.title, action: 'Library', onAction: () => goTab(context, 2, library: 0)), coverRow(context, list.take(15).map(Item.e).toList())]);
+        if (list.isNotEmpty) children.addAll([sectionTitle(r.title, action: 'Library', onAction: () => goTab(context, 2, library: 0)), coverRow(context, list.take(15).map(Item.e).toList(), mark: false)]);
       } else if (r.key == 'd:') {
         children.add(_downloading());
       } else {
@@ -930,7 +958,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final fresh = s.data;
         final items = (fresh != null && fresh.isNotEmpty) ? fresh : cached;
         if (items != null && items.isNotEmpty) {
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [sectionTitle(r.title), coverRow(context, items)]);
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [sectionTitle(r.title), coverRow(context, items, mark: r.key != 't:')]);
         }
         final done = s.connectionState == ConnectionState.done;
         if (done) deadRows.add(r.title);

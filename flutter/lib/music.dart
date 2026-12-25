@@ -300,6 +300,7 @@ class Mu {
   static final changed = ValueNotifier<int>(0);
   static bool _poked = false;
   static void poke() {
+    _byKey = null;
     if (_poked) return;
     _poked = true;
     Timer(const Duration(milliseconds: 80), () {
@@ -307,6 +308,42 @@ class Mu {
       changed.value++;
     });
   }
+
+  // ---------- the same song under another number ----------
+
+  static Map<String, List<Song>>? _byKey;
+  static final _keys = Expando<String>();
+  static String _keyOf(Song s) => _keys[s] ??= s.key;
+
+  /// The entry that already has this recording's file: this one, or the same song from another album or an import. The
+  /// phone goes before TorBox. A live or acoustic version is another song.
+  static String? had(Song s) {
+    if (files.containsKey(s.id)) return s.id;
+    final by = _byKey ??= () {
+      final m = <String, List<Song>>{};
+      for (final id in {...files.keys, ...copies.keys}) {
+        final x = songs[id];
+        if (x != null) (m[_keyOf(x)] ??= []).add(x);
+      }
+      return m;
+    }();
+    final l = [for (final x in by[_keyOf(s)] ?? const <Song>[]) if (x.id != s.id && x.same(s)) x];
+    for (final x in l) {
+      if (files.containsKey(x.id)) return x.id;
+    }
+    if (copies.containsKey(s.id)) return s.id;
+    for (final x in l) {
+      if (copies.containsKey(x.id)) return x.id;
+    }
+    return null;
+  }
+
+  /// How many of these are yours: in a playlist, kept, or playable already.
+  static int yours(Iterable<Song> l) => l.where((s) => had(s) != null || holding(s).isNotEmpty).length;
+
+  static final own = <String>{}; // songs whose file you put in yourself
+  static final whys = <String, String>{}; // not found, and why: n on no site, d nobody shares it, w what's there is something else
+  static String why(Song s) => switch (whys[s.id]) { 'n' => 'On no site', 'd' => 'Nobody shares it', 'w' => 'Only wrong copies', _ => 'Not found' };
 
   static final songs = <String, Song>{};
   static List<Playlist> lists = [];
@@ -456,6 +493,12 @@ class Mu {
     liked
       ..clear()
       ..addAll(Store.p.getStringList('mu_liked') ?? const []);
+    own
+      ..clear()
+      ..addAll(Store.p.getStringList('mu_own') ?? const []);
+    whys
+      ..clear()
+      ..addAll(_read('mu_whys', (j) => {for (final e in (j as Map).entries) '${e.key}': '${e.value}'}, {}));
     looks
       ..clear()
       ..addAll(_read('mu_looks', (j) => {for (final e in (j as Map).entries) '${e.key}': ('${(e.value as List)[0]}', ((e.value as List)[1] as num).toInt())}, {}));
@@ -513,7 +556,7 @@ class Mu {
     switch (k) {
       case 'songs':
         // Only songs something still points at.
-        final used = {for (final p in lists) ...p.songs, ...singles, ...liked, ...plays.keys, ...queueIds()};
+        final used = {for (final p in lists) ...p.songs, ...singles, ...own, ...liked, ...plays.keys, ...queueIds()};
         Store.p.setString('mu_songs', jsonEncode([for (final s in songs.values) if (used.contains(s.id)) s.toJson()]));
       case 'lists':
         Store.p.setString('mu_lists', jsonEncode([for (final p in lists) p.toJson()]));
@@ -524,8 +567,10 @@ class Mu {
       case 'keep':
         Store.p.setStringList('mu_singles', singles.toList());
         Store.p.setStringList('mu_liked', liked.toList());
+        Store.p.setStringList('mu_own', own.toList());
       case 'looks':
         final l = looks.entries.toList()..sort((a, b) => b.value.$2.compareTo(a.value.$2));
+        Store.p.setString('mu_whys', jsonEncode({for (final e in whys.entries) if (e.value.isNotEmpty && looks[e.key]?.$1 == 'x') e.key: e.value}));
         Store.p.setString('mu_looks', jsonEncode({for (final e in l.take(3000)) e.key: [e.value.$1, e.value.$2]}));
       case 'added':
         final used = {for (final p in lists) ...p.songs, ...singles, ...liked};
@@ -683,7 +728,7 @@ class Mu {
   /// Called when what has to be on the phone may have changed.
   static void Function() onKeep = () {};
 
-  static Set<String> wanted() => {for (final p in lists) if (p.keep) ...p.songs, ...singles, ...favs()};
+  static Set<String> wanted() => {for (final p in lists) if (p.keep) ...p.songs, ...singles, ...own, ...favs()};
 
   static void keepList(Playlist p, bool on) {
     p.keep = on;
@@ -699,15 +744,16 @@ class Mu {
   }
 
   static String? path(Song s) {
-    final f = files[s.id];
+    final f = files[had(s) ?? s.id];
     return f == null ? null : Store.path(f);
   }
 
   static (Stage, double) step(Song s) {
-    if (files.containsKey(s.id)) return (Stage.saved, 1);
+    final h = had(s);
+    if (h != null && files.containsKey(h)) return (Stage.saved, 1);
     final l = live[s.id];
     if (l != null) return l;
-    if (copies.containsKey(s.id)) return (Stage.ready, 1);
+    if (h != null) return (Stage.ready, 1);
     final k = looks[s.id];
     if (k != null) {
       final days = (now - k.$2) / 86400000;
@@ -729,8 +775,9 @@ class Mu {
     if (live.remove(id) != null) poke();
   }
 
-  static void look(String id, String what) {
+  static void look(String id, String what, [String why = '']) {
     looks[id] = (what, now);
+    what == 'x' ? whys[id] = why : whys.remove(id);
     save(['looks']);
   }
 

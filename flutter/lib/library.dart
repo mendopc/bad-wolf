@@ -104,6 +104,47 @@ List<Work> shelfWorks(int kind) {
   ];
 }
 
+// ---------- is this one yours? ----------
+
+int _ownAt = -1, _ownN = -1;
+Map<String, List<Work>> _ownBy = {};
+Map<String, Work> _ownById = {};
+
+String _bareTitle(String t) => t.replaceFirst(RegExp(r'\s*[:(\[]\s*[^:]*\b(book club|pick|bestseller|bestselling|movie tie-in|tv tie-in|tie-in|edition)\b.*$', caseSensitive: false), '').trim();
+
+/// The book of yours that a cover anywhere in the app stands for: the very same entry, or the same title by the same writer.
+/// When a writer is missing only a title of two words or more is enough: better to miss one than to mark one you don't have.
+Work? mineOf(Item i) {
+  final n = Store.ebooks().length * 10007 + Store.library().length;
+  if (_ownAt != appChanged.value || _ownN != n) {
+    _ownAt = appChanged.value;
+    _ownN = n;
+    _ownBy = {};
+    _ownById = {};
+    for (final w in shelfWorks(0)) {
+      if (w.e != null) _ownById['e${w.e!.id}'] = w;
+      if (w.b != null) _ownById['a${w.b!.id}'] = w;
+      for (final k in {titleKey(w.title), titleKey(_bareTitle(w.title)), if (w.both) titleKey(w.b!.title)}) {
+        (_ownBy[k] ??= []).add(w);
+      }
+    }
+  }
+  final same = _ownById[i.audio != null ? 'a${i.audio!.id}' : 'e${i.ebook!.id}'];
+  if (same != null) return same;
+  final who = i.author == 'In your TorBox' ? '' : i.author, kind = adaptationOf(i.title, who, '');
+  for (final k in {titleKey(i.title), titleKey(_bareTitle(i.title))}) {
+    if (k.isEmpty) continue;
+    for (final w in _ownBy[k] ?? const <Work>[]) {
+      if (adaptationOf(w.title, w.author, '') != kind) continue;
+      if (who.trim().isEmpty || w.author.trim().isEmpty ? k.contains(' ') : sameWriter(w.author, who)) return w;
+    }
+  }
+  return null;
+}
+
+/// Opens a book of yours; one you have both ways asks whether to read or listen.
+void openWork(BuildContext context, Work w) => w.both ? _choose(context, w) : openItem(context, w.item);
+
 // ---------- series ----------
 
 /// The books of a series as the catalogs list them, remembered on the phone.
@@ -580,8 +621,8 @@ class WorkCover extends StatelessWidget {
               child: Container(
                 width: small ? 17 : 21,
                 height: small ? 17 : 21,
-                decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
-                child: Icon(Icons.check, size: small ? 12 : 15, color: Colors.black),
+                decoration: const BoxDecoration(color: C.amber, shape: BoxShape.circle),
+                child: Icon(finishedIcon, size: small ? 12 : 15, color: Colors.black),
               ),
             ),
           if (w.b != null) Positioned(left: 6, bottom: bottom, child: mark([if (w.both) Icons.menu_book, Icons.headphones], color: C.accent)),

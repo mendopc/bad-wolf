@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
@@ -74,7 +75,8 @@ class StageBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final (s, p) = Mu.step(song);
     if (s == Stage.none) return const SizedBox.shrink();
-    final (icon, word, color) = stageLook(s, p);
+    var (icon, word, color) = stageLook(s, p);
+    if (s == Stage.missing) word = Mu.why(song);
     final turning = s == Stage.looking || s == Stage.getting || s == Stage.saving;
     return Container(
       height: 21,
@@ -525,6 +527,25 @@ class FreshLine extends StatelessWidget {
   }
 }
 
+/// Puts a music file of yours in a song's place.
+Future<void> ownFile(BuildContext context, Song s) async {
+  try {
+    final f = await openFile(acceptedTypeGroups: const [
+      XTypeGroup(label: 'Music', extensions: ['mp3', 'm4a', 'flac', 'aac', 'wav'], mimeTypes: ['audio/*'], uniformTypeIdentifiers: ['public.audio']),
+    ]);
+    if (f == null) return;
+    final other = await Keeper.takeOwn(s, f.name, f.openRead());
+    if (!context.mounted) return;
+    if (other != null) {
+      if (!await confirm(context, 'Is this the right song?', 'You picked "${s.title}" by ${s.artist}, but this file says it\u2019s $other.', yes: 'Use it anyway')) return;
+      await Keeper.takeOwn(s, f.name, f.openRead(), sure: true);
+    }
+    if (context.mounted) say(context, '"${s.title}" is on this phone now');
+  } catch (e) {
+    if (context.mounted) say(context, '$e'.replaceFirst('Exception: ', ''));
+  }
+}
+
 /// Songs that weren't found: look again, and how that's going.
 class MissingLine extends StatelessWidget {
   final String id;
@@ -554,6 +575,7 @@ class MissingLine extends StatelessWidget {
             busy ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2)) : Icon(gone.isEmpty ? Icons.check_circle : Icons.search_off, size: 18, color: gone.isEmpty ? C.accent : C.muted),
             const SizedBox(width: 10),
             Flexible(child: Text(words, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.3))),
+            if (!busy && gone.isNotEmpty && id != 'all') TextButton(onPressed: () => openMusic(context, const SmartPage(3)), child: const Text('See why')),
           ]),
           if (!busy && gone.isNotEmpty) PillButton('Retry missing songs', icon: Icons.refresh, height: 40, onTap: () => unawaited(Finder.hunt(id, gone))),
         ]),
@@ -680,6 +702,13 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
           Finder.toTop(s);
           say(context, '"${s.title}" is next in line');
         }),
+        if (Mu.own.contains(s.id))
+          _item(c, Icons.delete_outline, 'Remove your own file', () {
+            Keeper.dropOwn(s);
+            say(context, 'Your file for "${s.title}" is removed');
+          })
+        else if (st != Stage.saved)
+          _item(c, Icons.upload_file, 'Use your own file', () => ownFile(context, s), sub: 'A song you have or bought: MP3, M4A or FLAC'),
         if (st == Stage.missing || st == Stage.slow) _item(c, Icons.swap_horiz, 'Use another version', () => versionSheet(context, s), sub: 'Live, acoustic, or from another album'),
         if (s.id.startsWith('k') && Names.choices(s.artist) != null) _item(c, Icons.help_outline, 'Check the band name', () => nameSheet(context, s), sub: 'YouTube says "${s.artist}"'),
         if (st == Stage.missing) _item(c, Icons.refresh, 'Look for it again', () => unawaited(Finder.hunt(s.id, [s])))

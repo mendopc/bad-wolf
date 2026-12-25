@@ -1526,6 +1526,33 @@ async function streamMusic(artist, title, album, base, fast, write, alive, wide 
   console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), 'copies', sent.size, 'good', good, 'small', small);
 }
 
+// ---------- why wasn't it found? ----------
+//
+// Put [{ "artist", "title", "album", "ask": [] }] in check-songs.json: every site is asked, and song-check.json then says what
+// they have and what each release was taken for ('' is "not this song"). Names only, no links.
+const CHECK_FILE = new URL('./check-songs.json', import.meta.url), CHECKED_FILE = new URL('./song-check.json', import.meta.url);
+async function checkSongs() {
+  let l;
+  try { l = JSON.parse(fs.readFileSync(CHECK_FILE, 'utf8')); fs.unlinkSync(CHECK_FILE); } catch (_) { return; }
+  const out = [];
+  const one = async (s) => {
+    const who = plainName(s.artist).split(/\s*(?:,|&| x | feat\.? | ft\.? | with )\s*/i)[0].trim() || s.artist;
+    const asked = {}, seen = new Map();
+    for (const q of [who + ' ' + plainName(s.title), who + ' ' + (s.album ? plainName(s.album) : 'discography'), who, ...(s.ask ?? [])]) {
+      const rels = [];
+      await musicSearch(uncensor(q).replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}$]+/gu, ' ').trim(), (r) => rels.push(...r)).catch(() => {});
+      asked[q] = rels.length;
+      for (const r of rels) seen.set(keyOf(r), r);
+    }
+    const rows = [...seen.values()].map((r) => [String(r.title ?? '').slice(0, 110), musicFit(r, who, s.title, s.album ?? ''), r.usenet ? 'usenet' : (r.seeders ?? 0) + ' sharing', Math.round((r.size ?? 0) / 1e6) + ' MB', String(r.indexer ?? '').slice(0, 24)]);
+    out.push({ song: s.artist + ' - ' + s.title, album: s.album, asked, taken: rows.filter((r) => r[1]), not: rows.filter((r) => !r[1]).slice(0, 60) });
+    fs.writeFileSync(CHECKED_FILE, JSON.stringify({ done: out.length, of: l.length, songs: out }));
+  };
+  const next = [...l];
+  await Promise.all([0, 1, 2].map(async () => { for (let s; (s = next.shift()); ) await one(s).catch((e) => console.error('check:', e.message)); }));
+}
+setInterval(() => checkSongs().catch(() => {}), 15000);
+
 // ---------- fetching music while the phone sleeps ----------
 //
 // The phone hands over songs TorBox doesn't have ready (POST music-line.json) and this PC works through them: find a copy,
@@ -2354,7 +2381,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.5.0',
+  version: '2.5.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

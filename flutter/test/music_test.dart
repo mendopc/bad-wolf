@@ -410,9 +410,13 @@ void main() {
     mf.Finder.waits[x.id] = [mf.Wait('torrents', 1, Mu.now, ['k'])];
     await phone(t, Scaffold(body: Builder(builder: (c) => TextButton(onPressed: () => songMenu(c, x), child: const Text('open')))));
     await t.tap(find.text('open'));
-    await t.pump(const Duration(milliseconds: 600));
+    for (var i = 0; i < 6; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
     expect(find.text('Take out of the line'), findsOneWidget);
     expect(find.textContaining('Remove from "Gym"', skipOffstage: false), findsOneWidget);
+    await t.ensureVisible(find.text('Take out of the line'));
+    await t.pump(const Duration(milliseconds: 300));
     await t.tap(find.text('Take out of the line'));
     await t.pump(const Duration(milliseconds: 600));
     expect(mf.Finder.coming(x), isFalse);

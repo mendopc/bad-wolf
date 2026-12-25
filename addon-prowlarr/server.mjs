@@ -1282,7 +1282,7 @@ function musicFormat(name) {
 // What finishes first wins, however many people share it: 100 MB from two people is in long before 5 GB from two hundred.
 // Megabytes a second by how many share it ('u' is Usenet). These are guesses to begin with; real downloads correct them.
 const SPEED = { t1: 0.7, t2: 1.5, t3: 3, t4: 5, t5: 7, u: 8 };
-const learned = { speeds: {}, sites: {}, rest: {}, odds: {} };
+const learned = { speeds: {}, sites: {}, rest: {}, odds: {}, went: {} };
 // How often such a copy comes in at all: [did, didn't] to begin with. One person sharing it mostly turns out to be nobody.
 const ODDS = { t1: [1, 3], t2: [3, 2], t3: [4, 1], t4: [5, 0.5], t5: [5, 0.5], u: [5, 1] };
 function oddsOf(k) {
@@ -1526,7 +1526,9 @@ function torboxKey() {
 const line = { songs: new Map(), adds: [], paused: false, fullUntil: 0, dead: new Map() }; // dead: copy -> when nobody turned out to share it
 const DEAD_MS = 7 * 86400e3;
 const START_MS = Number(env('START_MS', '90000'));
-const isDead = (k) => Date.now() - (line.dead.get(k) ?? 0) < DEAD_MS;
+// One that really came in for a part has people behind it, also when nobody happens to be there right now.
+const wentOnce = (k) => !!k && (Date.now() - (learned.went[k] ?? 0) < DEAD_MS || [...line.songs.values()].some((s) => (s.slow ?? []).includes(k)));
+const isDead = (k) => Date.now() - (line.dead.get(k) ?? 0) < DEAD_MS && !wentOnce(k);
 try {
   const j = JSON.parse(fs.readFileSync(LINE_FILE, 'utf8'));
   for (const s of j.songs) line.songs.set(s.id, s);
@@ -1545,6 +1547,7 @@ try {
   for (const [k, m] of Object.entries(j.rest ?? {})) musicMiss.set(k, m);
   learned.rest = j.rest ?? {};
   Object.assign(learned.odds, j.odds);
+  learned.went = Object.fromEntries(Object.entries(j.went ?? {}).filter(([, t]) => Date.now() - t < DEAD_MS).slice(-400));
   line.dead = new Map((j.dead ?? []).filter(([, t]) => Date.now() - t < DEAD_MS));
 } catch (_) {}
 let lineSave = null;
@@ -1752,6 +1755,7 @@ async function firstIn(l, max) {
     const got = await Promise.all(l.slice(i, i + 6).map(async (c) => {
       if (c.kind === 'nzb') return { c, sure: true };
       const live = c.infoHash?.length === 40 ? await sharedBy(c.infoHash) : null;
+      if (live?.seeds === 0 && wentOnce(copyKey(c))) return { c, live: { seeds: 1, size: live.size }, sure: true };
       if (live?.seeds === 0) { line.dead.set(copyKey(c), Date.now()); return null; }
       return live?.size > max ? null : { c, live, sure: !!live };
     }));
@@ -2133,7 +2137,7 @@ async function lookLine() {
       for (const d of [...s.dls]) {
         const x = box.get(d.kind + ':' + d.id);
         const p = x ? (x.progress > 1 ? x.progress / 100 : x.progress ?? 0) : 0;
-        if (p > d.last + 0.002) { d.last = p; d.moved = Date.now(); }
+        if (p > d.last + 0.002) { d.last = p; d.moved = Date.now(); if (p > 0.02 && d.kind === 'torrents') learned.went[d.key] = Date.now(); }
         // Usenet starts at 0% for a while: as long as TorBox is really pulling it in, it's fine.
         const busy = x && !isDone(x) && x.download_speed > 200000 && Date.now() - d.at < 20 * 60000;
         if (busy) d.moved = Math.max(d.moved, Date.now() - 45000);
@@ -2151,7 +2155,7 @@ async function lookLine() {
         // TorBox may call it 100% done and failed at the same time.
         const failed = x && !(x.download_present === true && (x.files ?? []).length) && /fail|abort|error|cannot be completed/i.test(x.download_state ?? '') && Date.now() - d.at > 20000;
         // Nobody shares it, whatever the site said.
-        const nobody = x && d.kind === 'torrents' && !isDone(x) && p < 0.99 && !(x.seeds > 0) && (!(x.peers > 0) || /^stalled/i.test(x.download_state ?? '')) && Date.now() - d.moved > NOBODY_MS;
+        const nobody = x && d.kind === 'torrents' && !isDone(x) && p < 0.99 && !(x.seeds > 0) && !(p > 0.02 && Date.now() - d.moved < 480000) && (!(x.peers > 0) || /^stalled/i.test(x.download_state ?? '')) && Date.now() - d.moved > (learned.went[d.key] ? 4 : 1) * NOBODY_MS;
         if (nobody) line.dead.set(d.key, Date.now());
         // With other small copies around there's no waiting for a slow one. (A big one from before this rule always has them.)
         const more = d.more ?? (d.fit === 'disco' ? 1 : 0), age = Date.now() - d.at, left = p > 0 ? age / p * (1 - p) : 0;
@@ -2272,7 +2276,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.6',
+  version: '2.4.7',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

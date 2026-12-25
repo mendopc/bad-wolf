@@ -1257,6 +1257,7 @@ function musicFit(rel, artist, title, album) {
     if (other && !new RegExp('\\b' + other[1] + '\\b', 'i').test(title)) return '';
     return 'song';
   }
+  if (/^\W*(va|various( artists)?)\b/i.test(n) && at > 0) return '';
   if (/\b(discograph\w*|discografia|collection|complete|anthology|all albums|studio albums|essentials?|greatest hits|best of|albums)\b/i.test(n)) {
     // "The Paradox Twin - Discography" isn't by The Paradox: the name has to stop where the band's does.
     const parts = nameParts(raw.replace(/\./g, /\s/.test(raw.trim()) ? '.' : '_')), w = parts.map((x) => x[0]);
@@ -1923,6 +1924,8 @@ async function factsOf(kind, dl, f) {
     // A big cover picture sits before the sound: the length is behind it.
     if (facts && !facts.ms && facts.soundAt > 60000) facts.ms = mp3Ms(await part(facts.soundAt, 8192), (f.size ?? 0) - facts.soundAt);
   } catch (e) { factsWhy = e.message; return null; } // not kept: it may work next time
+  // "Track 14" is no name.
+  if (facts && /^\W*((audio)?track|titel|piste|pista|audio|unknown|untitled|no title)?[\s_#.-]*\d*\W*$/i.test(facts.title)) facts.title = '';
   factsKept.set(k, facts);
   while (factsKept.size > 4000) factsKept.delete(factsKept.keys().next().value);
   return facts;
@@ -1949,7 +1952,7 @@ function judge(s, f, name) {
 
 const isSong = (f) => { const n = f.name ?? f.short_name ?? ''; return /\.(mp3|m4a|flac|aac|wav)$/i.test(n) && !/(^|\/)(sample|\._)/i.test(n); };
 // "01.mp3", "track 7.mp3" or a row of random letters: a name that says nothing.
-const sayNothing = (n) => { const b = n.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''); return !/[a-z]{3}/i.test(b.replace(/track|audio|disc|side/gi, '')) || /^[a-z0-9]{16,}$/i.test(b); };
+const sayNothing = (n) => { const b = n.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''); return !/\p{L}{3}/iu.test(b.replace(/track|audio|disc|side/gi, '')) || /^[a-z0-9]{16,}$/i.test(b); };
 
 // The song's number on its album, from Apple.
 const numbers = new Map();
@@ -1999,16 +2002,21 @@ async function identify(s, x) {
   return byNumber;
 }
 
-// One song: an instant copy if there is one, else the best one to fetch.
-async function startSong(s) {
-  // In TorBox already, maybe with an album fetched for another song.
+// In TorBox already, maybe with an album fetched for another song.
+async function inBox(s) {
   const who = musicWords(plainName(s.artist).split(/\s*(?:,|;| x )\s*/i)[0]);
   for (const d of box.values()) {
     if (isDone(d) && !s.bad.includes(String(d.hash ?? '').toLowerCase()) && !s.bad.includes(d.kind + ':' + d.id) && inOrder(musicWords((d.name ?? '').replace(/[_.]/g, ' ')), who) >= 0 && (hasSong(s, d.files ?? [], d.name ?? '') || (d.files ?? []).some((f) => isSong(f) && sayNothing(f.name ?? '')))) {
       const f = await identify(s, d);
-      if (f) return finish(s, d.kind, d.id, undefined, f);
+      if (f) { const l = s.dls; finish(s, d.kind, d.id, undefined, f); for (const y of l) if (y.id !== d.id) await dropDownload(y); return true; }
     }
   }
+  return false;
+}
+
+// One song: an instant copy if there is one, else the best one to fetch.
+async function startSong(s) {
+  if (await inBox(s)) return;
   const all = new Map();
   const self = 'http://127.0.0.1:' + PORT + '/' + ADDON_TOKEN + '/';
   const lead = s.artist.split(/\s*(?:,|;| x | feat\.? | ft\.? )\s*/i)[0];
@@ -2101,7 +2109,7 @@ async function startSong(s) {
 }
 const REFUSED_MS = Number(env('REFUSED_MS', '1800000'));
 
-let looking = false, workedAt = Date.now();
+let shelfAt = 0, looking = false, workedAt = Date.now();
 // How far everything is: what's in, what's stuck.
 async function lookLine() {
   const get = [...line.songs.values()].filter((s) => s.state === 'get');
@@ -2113,6 +2121,8 @@ async function lookLine() {
     await readBox();
     if (gap > LINE_MS + 60000) for (const s of get) for (const d of s.dls) if (d.at < workedAt) { d.moved = Math.min(Date.now(), d.moved + gap); d.at = Math.min(Date.now(), d.at + gap); }
     workedAt = Date.now();
+    // Now and then: did something else bring it in meanwhile?
+    if (Date.now() - shelfAt > 5 * 60000) { shelfAt = Date.now(); for (const s of get) await inBox(s); }
     for (const s of get) {
       for (const d of [...s.dls]) {
         const x = box.get(d.kind + ':' + d.id);
@@ -2255,7 +2265,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.4',
+  version: '2.4.5',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

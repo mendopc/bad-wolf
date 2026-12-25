@@ -96,6 +96,9 @@ class Fresh {
 
   static final _slots = <String, Map<String, String>>{}; // playlist -> new song -> the song of yours it stands behind
 
+  static final _was = <String, String>{}; // playlist and song -> where it stood, for Undo
+  static final _kept = <String>{}; // became yours just now: no other new one pops up right next to it
+
   static int everyOf(String list) => _mixes[list]?.every ?? 3;
   static void setEvery(Playlist p, int n) {
     (_mixes[p.id] ??= _Mix()).every = n;
@@ -113,11 +116,11 @@ class Fresh {
     final behind = {for (final e in at.entries) e.value: e.key}, free = [for (final id in l.keys) if (!at.containsKey(id)) id];
     final out = <(Song, bool)>[];
     var since = 0;
-    for (final s in mine) {
+    for (final (i, s) in mine.indexed) {
       out.add((s, false));
-      since++;
+      since = _kept.contains('${p.id} ${s.id}') ? 0 : since + 1;
       var x = behind[s.id];
-      if (x == null && since >= n && free.isNotEmpty) at[x = free.removeAt(0)] = s.id;
+      if (x == null && since >= n && free.isNotEmpty && !(i + 1 < mine.length && _kept.contains('${p.id} ${mine[i + 1].id}'))) at[x = free.removeAt(0)] = s.id;
       if (x == null) continue;
       out.add((l[x]!, true));
       since = 0;
@@ -134,6 +137,7 @@ class Fresh {
       p.songs.insert(i + 1, p.songs.removeLast());
       Mu.save(['lists']);
     }
+    _kept.add('${p.id} ${s.id}');
     Tunes.kept(s);
     if (Mu.live[s.id] == null) Mu.poke();
     final m = _mixes[p.id];
@@ -152,6 +156,12 @@ class Fresh {
       ..remove(s.key)
       ..remove(_who(s));
     if (!m.pool.any((x) => x.id == s.id)) m.pool.insert(0, s);
+    final spot = _was.remove('$list ${s.id}');
+    if (spot != null) {
+      (_slots[list] ??= {})
+        ..removeWhere((_, after) => after == spot)
+        ..[s.id] = spot;
+    }
     _save();
   }
 
@@ -202,6 +212,7 @@ class Fresh {
     final m = _mixes[list];
     if (m == null) return;
     m.no.add(s.key);
+    if (_slots[list]?.remove(s.id) case final spot?) _was['$list ${s.id}'] = spot;
     m.pool.removeWhere((x) => x.id == s.id || x.key == s.key);
     Tunes.away(list, s);
     _save();
@@ -289,10 +300,11 @@ class Fresh {
       final l = pool(p.id);
       bool coming(Song s) => const {Stage.queued, Stage.getting}.contains(Mu.step(s).$1);
       final short = _ahead - ready(p.id).length - l.where(coming).length;
-      final slow = [for (final s in l) if (Mu.step(s).$1 == Stage.slow) s].take(math.max(0, short)).toList();
-      if (slow.isNotEmpty && !await Finder.toPc(slow, rank: 2)) {
+      final slow = [for (final s in l) if (Mu.step(s).$1 == Stage.slow) s].take(short.clamp(0, 3)).toList();
+      // Behind the songs of your own: they may take their time.
+      if (slow.isNotEmpty && !await Finder.toPc(slow)) {
         for (final s in slow.take(2)) {
-          unawaited(Finder.get(s, rank: 2).then((_) {}, onError: (_) {}));
+          unawaited(Finder.get(s).then((_) {}, onError: (_) {}));
         }
       }
       _save();

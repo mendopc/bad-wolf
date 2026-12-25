@@ -571,7 +571,7 @@ void toggleFresh(BuildContext context, Playlist p) {
     return;
   }
   Fresh.turn(p, on);
-  say(context, on ? 'New songs show up in gold between yours. Tap + to keep one.' : 'Only your own songs play now');
+  say(context, on ? 'New songs show up in gold. Tap + to keep one.' : 'Only your own songs play now');
 }
 
 /// Under the buttons of a playlist while "Enhance" is on: how it's doing, and the way to the songs.

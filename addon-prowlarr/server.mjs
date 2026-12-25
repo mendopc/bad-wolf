@@ -589,6 +589,53 @@ function mainAuthor(author) {
   return parts.length > 1 && /\s/.test(parts[0]) ? parts[0] : a;
 }
 
+// Writers known under more than one name. A copy of a book may carry either name, or both.
+const PEN_NAMES = [
+  ['Stephen King', 'Richard Bachman'], ['J.K. Rowling', 'Robert Galbraith'], ['Nora Roberts', 'J.D. Robb'], ['Agatha Christie', 'Mary Westmacott'],
+  ['Dean Koontz', 'Leigh Nichols', 'Brian Coffey', 'Owen West', 'K.R. Dwyer', 'David Axton'], ['Michael Crichton', 'John Lange', 'Jeffery Hudson'],
+  ['Anne Rice', 'A.N. Roquelaure', 'Anne Rampling'], ['Ruth Rendell', 'Barbara Vine'], ['Evan Hunter', 'Ed McBain'], ['Donald E. Westlake', 'Donald Westlake', 'Richard Stark'],
+  ['Iain Banks', 'Iain M. Banks'], ['Robin Hobb', 'Megan Lindholm'], ['Seanan McGuire', 'Mira Grant'], ['James S.A. Corey', 'Daniel Abraham', 'Ty Franck'],
+  ['T. Kingfisher', 'Ursula Vernon'], ['Jayne Ann Krentz', 'Amanda Quick', 'Jayne Castle'], ['Sherrilyn Kenyon', 'Kinley MacGregor'], ["Louis L'Amour", 'Tex Burns'],
+  ['Isaac Asimov', 'Paul French'], ['Joyce Carol Oates', 'Rosamond Smith', 'Lauren Kelly'], ['John Banville', 'Benjamin Black'], ['Patricia Highsmith', 'Claire Morgan'],
+  ['Victoria Holt', 'Jean Plaidy', 'Philippa Carr'], ['Sophie Kinsella', 'Madeleine Wickham'], ['Meg Cabot', 'Patricia Cabot', 'Jenny Carroll'],
+  ['Elizabeth Peters', 'Barbara Michaels'], ['Dr. Seuss', 'Theo LeSieg'], ['Lemony Snicket', 'Daniel Handler'], ['Kim Harrison', 'Dawn Cook'],
+];
+// The books that came out under the other name, where that's a short list. The rest are looked for only when little turns up.
+const PEN_BOOKS = { 'richard bachman': ['rage', 'the long walk', 'roadwork', 'the running man', 'thinner', 'the regulators', 'blaze'] };
+const nameKey = (n) => String(n ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z]/g, '');
+
+// The writer's other names, or [].
+function otherNames(author) {
+  const k = nameKey(mainAuthor(author));
+  const l = k && PEN_NAMES.find((x) => x.some((n) => nameKey(n) === k));
+  return l ? l.filter((n) => nameKey(n) !== k) : [];
+}
+
+// A release name as if it carried the name the book is looked up by: "Richard Bachman - Thinner" is "Stephen King - Thinner".
+// The app compares names the same way, so it gets this one too.
+const penRe = new Map();
+function nameRe(n) {
+  if (!penRe.has(n)) {
+    const p = n.replace(/['’]/g, '').split(/[\s.]+/).filter(Boolean), last = p.pop();
+    const first = p.join('[\\s._]*');
+    penRe.set(n, new RegExp('(?<![a-z])(?:' + first + '[\\s._]+' + last + '|' + last + '\\s*,\\s*' + first + '\\.?)(?![a-z])', 'gi'));
+  }
+  return penRe.get(n);
+}
+function underOneName(author, name) {
+  const real = mainAuthor(author);
+  let out = String(name ?? '');
+  for (const n of otherNames(author)) {
+    out = out.replace(nameRe(n), (m, at, all) => {
+      const rest = all.slice(0, at) + ' ' + all.slice(at + m.length);
+      return nameRe(real).test(rest) ? ((nameRe(real).lastIndex = 0), '\u0001') : real;
+    });
+  }
+  if (!out.includes('\u0001')) return out;
+  // Both names were there: the other one goes, with what tied it to the first ("Stephen King, Richard Bachman", "King (as ...)").
+  return out.replace(/\s*(?:[([]\s*)?(?:[,&;/]|\b(?:and|as|writing as|aka)\b)?\s*(?:(?:writing )?as )?\u0001\s*[)\]]?/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 function titleMatches(title, releaseName) {
   const t = words(shortTitle(title));
   if (!t.length) return false;
@@ -607,6 +654,7 @@ function titleMatches(title, releaseName) {
 function sameBook(title, author, releaseName, series = '') {
   const want = words(shortTitle(title));
   if (!want.length) return false;
+  releaseName = underOneName(author, releaseName);
   // "Henry IV, Part 1": there the part is the book's own name.
   const partRe = /\b(part|pt)s?[\s._]*\d{1,2}([\s._]*(-|&|of)[\s._]*\d{1,2})?\b/gi;
   const ownPart = title.search(partRe) >= 0;
@@ -656,7 +704,7 @@ const PACK_WORDS = new Set(['trilogy', 'series', 'saga', 'collection', 'complete
 // Is a release from an indexer that doesn't sort its books the right kind? Its name decides; without a clue the author
 // has to be named and the size has to fit, because films and albums share titles with books.
 function rightKind(rel, type, author) {
-  const n = String(rel.title ?? '').replace(/[_.]+/g, ' ');
+  const n = underOneName(author, rel.title).replace(/[_.]+/g, ' ');
   if (/\b(2160p|1080p|720p|480p|x26[45]|h ?26[45]|hevc|blu-?ray|bdrip|brrip|dvdrip|web-?dl|webrip|hdtv|s\d{2}(e\d{2})?|soundtrack|ost)\b/i.test(n)) return false;
   const audio = /\b(m4b|mp3|m4a|aac|flac|ogg|opus|audio ?books?|unabridged|narrated|read by|graphic ?audio|dramati[sz](ed|ation))\b/i.test(n);
   const text = /\b(epub|pdf|mobi|azw3?|kfx|cbz|cbr|djvu|e-?books?)\b/i.test(n);
@@ -911,7 +959,7 @@ async function sourcesFor(type, id, title, author, base) {
   let found = await searchAll((short + ' ' + ln).trim(), type, deadline);
   if (!found.length && ln && deadline - Date.now() > 6000) found = await searchAll(short, type, deadline);
   const ok = rank(found.filter((r) => sameBook(title, author, r.title)), type).slice(0, MAX_SOURCES);
-  const out = await Promise.all(ok.map((x) => toSource(x.rel, type, base)));
+  const out = await Promise.all(ok.map((x) => toSource({ ...x.rel, title: underOneName(author, x.rel.title) }, type, base)));
   return out.filter(Boolean);
 }
 
@@ -979,7 +1027,7 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
     ok = ok.filter((x) => !sentKeys.has(keyOf(x.rel)) && sentKeys.add(keyOf(x.rel))).slice(0, MAX_SOURCES);
     if (!ok.length) return;
     count += ok.length;
-    writes.push(Promise.all(ok.map((x) => toSource(x.rel, type, base).catch(() => null))).then((l) => {
+    writes.push(Promise.all(ok.map((x) => toSource({ ...x.rel, title: underOneName(author, x.rel.title) }, type, base).catch(() => null))).then((l) => {
       const s = l.filter(Boolean);
       if (s.length) write(s);
     }));
@@ -1045,7 +1093,19 @@ async function streamSources(type, id, title, author, base, write, writeStatus =
   };
   const olSeries = seriesOf(short, mainAuthor(author)).then((s) => startPacks(s)).catch(quiet);
 
+  // The writer's other names. A book known to have come out under one is asked for by it right away.
+  const others = otherNames(author);
+  const penBook = (n) => PEN_BOOKS[n.toLowerCase()]?.includes(short.toLowerCase());
+  const byPen = (l) => Promise.all(l.slice(0, 3).map((n) => {
+    console.error(new Date().toISOString(), 'stream', JSON.stringify(title), type, 'also asking by', JSON.stringify(n));
+    return searchAll(short + ' ' + lastName(n), type, Date.now() + SEARCH_TIMEOUT_MS, onBatch, false, extraOpts).catch(quiet);
+  }));
+  const known = others.filter((n) => penBook(n) || penBook(mainAuthor(author)));
+  const penRun = byPen(known);
+
   await searchAll(q, type, deadline, onBatch, false, mainOpts).catch(quiet);
+  await penRun;
+  if (count < 3 && alive()) await byPen(others.filter((n) => !known.includes(n) && !PEN_BOOKS[n.toLowerCase()] && lastName(n) !== ln));
   // Nothing matched: ask again in any category (some indexers file books under "Other"), then the title alone.
   if (!count && deadline - Date.now() > 4000) await searchAll(q, type, deadline, onBatch, true, extraOpts).catch(quiet);
   if (!count && ln && deadline - Date.now() > 6000) await searchAll(short, type, deadline, onBatch, false, extraOpts).catch(quiet);
@@ -1156,6 +1216,7 @@ function seriesFromNames(title, author, rels) {
 // says it's more than one book ("T1-2-3", "1-3", "Books 1-6", "Collection", "Box Set", "Series").
 // Other book titles in its name are fine ("Renegades: Wilder, Nova, Rebel").
 function samePack(series, author, releaseName) {
+  releaseName = underOneName(author, releaseName);
   const got = new Set(words(releaseName));
   const want = words(series);
   if (!want.length || !want.every((w) => got.has(w) || got.has(w + 's') || (w.endsWith('s') && got.has(w.slice(0, -1))))) return false;
@@ -2586,7 +2647,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.8.0',
+  version: '2.8.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

@@ -13,13 +13,14 @@ import 'music.dart';
 import 'music_bits.dart';
 import 'music_find.dart';
 import 'music_fresh.dart';
+import 'music_names.dart';
 import 'music_player.dart';
 import 'music_web.dart';
 import 'player.dart';
 import 'screens.dart' show confirm;
 import 'ui.dart';
 
-/// 0 Listen, 1 Library, 2 Search.
+/// 0 Home, 1 Search, 2 Library: the same places as in the books part.
 final musicTab = ValueNotifier<int>(0);
 final musicNav = GlobalKey<NavigatorState>();
 final _shellKey = GlobalKey<ScaffoldState>();
@@ -63,7 +64,7 @@ class MusicShell extends StatefulWidget {
 }
 
 class _MusicShellState extends State<MusicShell> {
-  static const _tabs = [('Listen', Icons.headphones_outlined, Icons.headphones), ('Library', Icons.library_music_outlined, Icons.library_music), ('Search', Icons.search, Icons.search)];
+  static const _tabs = [('Home', Icons.home_outlined, Icons.home), ('Search', Icons.search, Icons.search), ('Library', Icons.library_music_outlined, Icons.library_music)];
 
   @override
   void initState() {
@@ -77,6 +78,7 @@ class _MusicShellState extends State<MusicShell> {
     }).catchError((_) {});
     Keeper.sync();
     unawaited(MusicWeb.fillCovers());
+    Names.start();
     Mu.news.addListener(_tell);
     if (Mu.news.value.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => _tell());
   }
@@ -190,8 +192,8 @@ class _TabsState extends State<_Tabs> {
           _seen.add(t);
           return IndexedStack(index: t, sizing: StackFit.expand, children: [
             _seen.contains(0) ? const ListenPage() : const SizedBox.shrink(),
-            _seen.contains(1) ? const MusicLibrary() : const SizedBox.shrink(),
-            _seen.contains(2) ? const MusicSearch() : const SizedBox.shrink(),
+            _seen.contains(1) ? const MusicSearch() : const SizedBox.shrink(),
+            _seen.contains(2) ? const MusicLibrary() : const SizedBox.shrink(),
           ]);
         },
       );
@@ -272,12 +274,13 @@ class _PageState extends State<_Page> {
 Widget _box(Widget w) => SliverToBoxAdapter(child: w);
 
 Widget _title(BuildContext context, String t) => _box(Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 8, 6),
+      padding: const EdgeInsets.fromLTRB(16, 2, 8, 6),
       child: Row(children: [
-        Expanded(child: Text(t, style: const TextStyle(color: C.text, fontSize: 34, fontWeight: FontWeight.w800, letterSpacing: -1.1))),
+        IconBox(Icons.menu, tip: 'Menu', onTap: () => _shellKey.currentState?.openDrawer()),
+        const SizedBox(width: 14),
+        Expanded(child: Text(t, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 29, fontWeight: FontWeight.w800, letterSpacing: -0.9))),
         IconButton(tooltip: 'Add music', icon: const Icon(Icons.add, size: 27), onPressed: () => plusSheet(context)),
         IconButton(tooltip: 'Music settings', icon: const Icon(Icons.tune, size: 24), onPressed: () => openMusic(context, const MusicSettings())),
-        IconButton(tooltip: 'Menu', icon: const Icon(Icons.menu, size: 25), onPressed: () => _shellKey.currentState?.openDrawer()),
       ]),
     ));
 
@@ -394,7 +397,7 @@ class _ListenPageState extends State<ListenPage> {
         final now = Tunes.now.value, lists = [...Mu.lists]..sort((a, b) => (Mu.recent.contains(b.id) ? -Mu.recent.indexOf(b.id) : -99) - (Mu.recent.contains(a.id) ? -Mu.recent.indexOf(a.id) : -99));
         final fresh = _top.where((s) => Mu.holding(s).isEmpty).take(12).toList(), mixes = Mu.mixes(), who = _artists();
         return _Page(art: now?.art ?? '', onRefresh: _load, slivers: [
-          _title(context, 'Listen'),
+          _title(context, 'Home'),
           _box(const _Notice()),
           if (now != null) _box(const _Resume()),
           if (now == null && Mu.lists.isEmpty)
@@ -409,7 +412,7 @@ class _ListenPageState extends State<ListenPage> {
                   const Text('Search for a song or a playlist, or bring one in from Apple Music, Spotify or YouTube.', style: TextStyle(color: C.muted, fontSize: 14, height: 1.4)),
                   const SizedBox(height: 14),
                   Row(children: [
-                    Expanded(child: PillButton('Search', primary: true, icon: Icons.search, height: 46, onTap: () => musicTab.value = 2)),
+                    Expanded(child: PillButton('Search', primary: true, icon: Icons.search, height: 46, onTap: () => musicTab.value = 1)),
                     const SizedBox(width: 10),
                     Expanded(child: PillButton('Paste a link', icon: Icons.link, height: 46, onTap: () => importSheet(context))),
                   ]),
@@ -640,7 +643,7 @@ class _MusicLibraryState extends State<MusicLibrary> {
                 if (Mu.lists.length > 1) ...[const SizedBox(width: 10), Expanded(child: PillButton('Combine', height: 46, onTap: () => openMusic(context, const CombinePage())))],
               ]),
             )),
-            if (Mu.lists.isEmpty) _box(EmptyNote(Icons.queue_music, 'No playlists yet', 'Search for one, bring one in with a link, or start your own.', action: PillButton('Find playlists', primary: true, icon: Icons.search, onTap: () => musicTab.value = 2))),
+            if (Mu.lists.isEmpty) _box(EmptyNote(Icons.queue_music, 'No playlists yet', 'Search for one, bring one in with a link, or start your own.', action: PillButton('Find playlists', primary: true, icon: Icons.search, onTap: () => musicTab.value = 1))),
             SliverList.builder(itemCount: Mu.lists.length, itemBuilder: (_, i) => ListRow(Mu.lists[i])),
             if (mine.isNotEmpty) ...[
               _box(_head('Smart playlists', sub: 'These fill themselves')),
@@ -1152,7 +1155,7 @@ class _ListPageState extends State<ListPage> {
                             ? _Tile(Icons.add, 'Add songs', C.text, () {
                                 Mu.lastList = p.id;
                                 musicNav.currentState?.popUntil((r) => r.isFirst);
-                                musicTab.value = 2;
+                                musicTab.value = 1;
                               })
                             : _Tile(Icons.library_add_outlined, 'Add to Library', C.text, () => saveWeb(context, widget.web!, false))),
                     const SizedBox(width: 9),
@@ -1165,6 +1168,8 @@ class _ListPageState extends State<ListPage> {
                 )),
                 if (p != null) _box(FreshLine(p)),
                 _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l, keep: p?.keep ?? false))),
+                if (p != null) _box(NamesLine(l)),
+                if (p != null) _box(MissingLine(p.id, l)),
                 if (p?.keep != true) _box(ReadyAll(l, name: name)),
               ],
               if (_tools) ...[
@@ -1188,7 +1193,7 @@ class _ListPageState extends State<ListPage> {
                 _box(EmptyNote(Icons.music_note, 'Nothing in here yet', 'Search for songs and tap the add button next to them.', action: PillButton('Find songs', primary: true, icon: Icons.search, onTap: () {
                   Mu.lastList = p.id;
                   musicNav.currentState?.popUntil((r) => r.isFirst);
-                  musicTab.value = 2;
+                  musicTab.value = 1;
                 }))),
               SliverList.builder(
                 itemCount: v.length,
@@ -1642,7 +1647,7 @@ void plusSheet(BuildContext context) => sheet(context, (c) {
         sheetHead('Add music'),
         it(Icons.search, 'Find songs and playlists', 'Search, then add or save', () {
           musicNav.currentState?.popUntil((r) => r.isFirst);
-          musicTab.value = 2;
+          musicTab.value = 1;
         }),
         it(Icons.link, 'Paste a playlist link', 'From Apple Music, Spotify or YouTube', () => importSheet(context)),
         it(Icons.playlist_add, 'New playlist', 'Start with an empty one', () => newList(context, const [])),
@@ -1721,7 +1726,10 @@ class _ImportPageState extends State<ImportPage> {
         _note = note;
       });
       for (var i = 0; i < l.length && !_gone; i++) {
-        final s = l[i].id.startsWith('a') ? l[i] : await MusicWeb.polish(l[i]);
+        final x = await Names.right(l[i], l);
+        if (!mounted) return;
+        if (x.id != l[i].id) setState(() => _raw = [..._raw]..[i] = x);
+        final s = x.id.startsWith('a') ? x : await MusicWeb.polish(x);
         if (!mounted) return;
         setState(() => _done[i] = s);
       }
@@ -2492,15 +2500,9 @@ class _MusicSettingsState extends State<MusicSettings> {
                   style: TextStyle(color: C.muted, fontSize: 13.5, height: 1.45)),
             )),
           _box(Padding(padding: const EdgeInsets.fromLTRB(20, 14, 20, 0), child: PillButton('Open the car screen', icon: Icons.directions_car, onTap: () => Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const CarPage()))))),
-          if (gone.isNotEmpty) ...[
-            _box(_head('Not found', sub: 'Looked for again every few days', act: 'Look now', onAct: () {
-              for (final s in gone) {
-                Mu.looks.remove(s.id);
-              }
-              Mu.poke();
-              Finder.lookAll(gone);
-              Keeper.again();
-            })),
+          if (gone.isNotEmpty || Finder.hunts['all']?.over == false) ...[
+            _box(_head('Not found', sub: 'Looked for again every few days')),
+            _box(MissingLine('all', gone)),
             SliverList.builder(itemCount: gone.length, itemBuilder: (_, i) => SongRow(gone[i], onTap: () => songMenu(context, gone[i]))),
           ],
         ]);

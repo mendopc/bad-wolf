@@ -228,9 +228,9 @@ void main() {
     Mu.looks['a99'] = ('c', Mu.now);
     inMusic.value = true;
     await shot('mlisten', const Shell());
-    musicTab.value = 1;
-    await shot('mlibrary', const Shell());
     musicTab.value = 2;
+    await shot('mlibrary', const Shell());
+    musicTab.value = 1;
     await shot('msearch', const Shell());
     musicTab.value = 0;
     await shot('mlist', const Shell(), then: () async {
@@ -255,6 +255,27 @@ void main() {
     await shot('mfresh', Scaffold(body: FreshPage(drive)));
     await shot('fonts', Scaffold(body: SingleChildScrollView(padding: const EdgeInsets.all(20), child: FontList(2, (_) {}))));
     await shot('reading', const ReadingSettings());
+    Widget chrome() => Scaffold(
+          backgroundColor: const Color(0xFFF4ECD8),
+          body: Stack(children: [
+            const Padding(padding: EdgeInsets.fromLTRB(22, 100, 22, 0), child: Text('The tide had gone out further than anyone in the village could remember, and the children ran to see what it had left behind.', style: TextStyle(color: Color(0xFF3B2F2F), fontSize: 20, height: 1.6))),
+            Positioned.fill(
+              child: ReaderChrome(book: const Ebook(2, 'The Tide Between Us', 'Mara Quill', '', 'local:b1.html'), visible: true, chapter: 'Chapter 12: Low Water', place: '215 of 709', note: 'Print page 118 of 390', position: 0.3, onSeek: (_) {}, marked: false, onMark: () {}, onBookmarks: () {}, onLook: () {}, onChapters: () {}, onListen: () {}),
+            ),
+          ]),
+        );
+    await shot('readmenu', chrome());
+    await shot('readlook', chrome(), then: () async {
+      showLook(t.element(find.byType(ReaderChrome)), (again) => [
+            const ThemeDots(),
+            LookRow('Font', PillButton('Merriweather', icon: Icons.font_download_outlined, height: 46, onTap: () {})),
+            LookRow('Text size', Row(children: [IconBox(Icons.remove, tip: 'Smaller text', onTap: () {}), const Expanded(child: Text('19', textAlign: TextAlign.center)), IconBox(Icons.add, tip: 'Bigger text', onTap: () {})])),
+            LookRow('Spacing', Segments(const ['Tight', 'Normal', 'Loose'], 1, (_) {})),
+            LookRow('Margins', Segments(const ['Narrow', 'Normal', 'Wide'], 1, (_) {})),
+            LookRow('Pages', Segments(const ['Screen', 'Print', 'Match'], 1, (_) {})),
+            const BrightnessRow(),
+          ]);
+    });
     await shot('mcar', const CarPage());
     await shot('mcombine', Scaffold(body: CombinePage(first: drive.id)), then: () async => t.tap(find.text('Gym')));
     await shot('mdownloads', const Scaffold(body: MusicDownloads()));
@@ -266,7 +287,7 @@ void main() {
     }
     await shot('mstats', const Scaffold(body: MusicStats()));
     await shot('msmart', const Scaffold(body: SmartPage(2)));
-    musicTab.value = 1;
+    musicTab.value = 2;
     await shot('mlibrary2', const Shell(), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -400)));
     musicTab.value = 0;
     await shot('msettings2', const Scaffold(body: MusicSettings()), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -520)));

@@ -59,6 +59,9 @@ Future<void> prefs({bool full = false}) async {
   }
 }
 
+void Function(String) _say = (_) {}; // what the page tells the reader
+final _ran = <String>[]; // what the reader tells the page
+
 /// A web page that never loads: enough to draw the reader around it.
 class FakeWeb extends WebViewPlatform {
   @override
@@ -78,7 +81,7 @@ class _FakeController extends PlatformWebViewController {
   @override
   Future<void> setBackgroundColor(Color c) async {}
   @override
-  Future<void> addJavaScriptChannel(JavaScriptChannelParams p) async {}
+  Future<void> addJavaScriptChannel(JavaScriptChannelParams p) async => _say = (m) => p.onMessageReceived(JavaScriptMessage(message: m));
   @override
   Future<void> setPlatformNavigationDelegate(PlatformNavigationDelegate h) async {}
   @override
@@ -86,7 +89,7 @@ class _FakeController extends PlatformWebViewController {
   @override
   Future<void> loadRequest(LoadRequestParams p) async {}
   @override
-  Future<void> runJavaScript(String s) async {}
+  Future<void> runJavaScript(String s) async => _ran.add(s);
   @override
   Future<void> enableZoom(bool e) async {}
   @override
@@ -648,6 +651,54 @@ void main() {
     Store.p.remove('bk_locked');
     Store.lockOpened();
     expect(Store.bookInt(8, 'font', 0), 3);
+    await done(t);
+  });
+
+  testWidgets('the reading menu: jump and go back, the battery button, and Look', (t) async {
+    await prefs();
+    Store.theme = 1;
+    Store.brightness = 0.6;
+    WebViewPlatform.instance = FakeWeb();
+    await phone(t, const EpubReader(Ebook(5, 'A Book With Quite a Long Title for a Phone', 'Frank Herbert', '', 'https://example.com/x')));
+    _say('p:4:300::');
+    _say('t:mid');
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('5 of 300'), findsOneWidget);
+    await t.tap(find.text('Go back'), warnIfMissed: false);
+    await t.drag(find.byType(Slider).first, const Offset(60, 0));
+    await t.pump(const Duration(milliseconds: 200));
+    expect(_ran.last, isNot(contains('bwGo(4)')));
+    _say('p:200:300::');
+    await t.pump(const Duration(milliseconds: 100));
+    await t.tap(find.text('Go back'));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(_ran.last, contains('bwGo(4)'));
+    await t.tap(find.byTooltip('Battery saver'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect((Store.batterySaver, Comfort.theme), (true, 5));
+    expect(Store.brightness, lessThan(0.2));
+    expect(sleepMinutes, lessThan(3));
+    await t.tap(find.byTooltip('Battery saver is on'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect((Store.batterySaver, Comfort.theme, Store.brightness), (false, 1, 0.6));
+    await t.tap(find.text('Look'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Margins'), findsOneWidget);
+    await t.tap(find.text('Loose'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(Store.bookInt(5, 'spacing', 0), 2);
+    expect(t.takeException(), isNull);
+    await done(t);
+    // Lying down, and with the battery saver on by itself.
+    await phone(t, const EpubReader(Ebook(5, 'Dune', 'Frank Herbert', '', 'https://example.com/x')), size: const Size(667, 375));
+    _say('p:4:300::');
+    _say('t:mid');
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.text('Look'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(t.takeException(), isNull);
     await done(t);
   });
 

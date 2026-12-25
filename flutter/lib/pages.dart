@@ -102,7 +102,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.9.7';
+const appVersion = '0.9.8';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -178,19 +178,6 @@ Widget _page(String title, List<Widget> children, {IconData? icon, Color color =
       ...out,
     ]),
   ));
-}
-
-/// Turns the battery saver on or off; it brings the Black theme with it and gives your own back afterwards.
-void setBatterySaver(bool v) {
-  if (v) {
-    Store.p.setInt('bs_prev_theme', Store.theme);
-    Store.theme = 3;
-  } else {
-    final prev = Store.p.getInt('bs_prev_theme');
-    if (prev != null) Store.theme = prev;
-    Store.p.remove('bs_prev_theme');
-  }
-  Store.batterySaver = v;
 }
 
 // ---------- Reading ----------
@@ -344,7 +331,7 @@ class _DisplaySettingsState extends State<DisplaySettings> {
       const NightControls(),
       _head('Battery', Power.auto ? 'Saving right now${Power.level >= 0 ? ', at ${Power.level}%' : ''}' : 'The screen uses the most while you read, so dimming and sleep save the most.'),
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        _line('Battery saver', 'Instant page turns, the screen sleeps after 2 minutes at most, the Black theme and fewer effects.', Store.batterySaver, (v) => _set(() => setBatterySaver(v))),
+        _line('Battery saver', 'Dim red text on black, a darker screen that sleeps after 2 minutes at most, instant page turns and fewer effects.', Store.batterySaver, (v) => _set(() => setBatterySaver(v))),
         _line('Turn it on by itself', 'When the battery is low, or your phone is in Low Power Mode. Off again once you charge.', Store.autoSaver, (v) {
           setState(() => Store.autoSaver = v);
           Power.check();
@@ -519,6 +506,20 @@ class _StatsScreenState extends State<StatsScreen> {
         ]),
       );
 
+  Widget _go(IconData icon, String name, String sub, Color color, Widget page) => Material(
+        color: C.panel,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: C.stroke)),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          leading: iconTile(icon, color, size: 40),
+          title: Text(name, style: const TextStyle(color: C.text, fontSize: 16, fontWeight: FontWeight.w700)),
+          subtitle: Text(sub, style: const TextStyle(color: C.muted, fontSize: 13)),
+          trailing: const Icon(Icons.chevron_right, color: C.muted),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => page)).then((_) => mounted ? setState(() {}) : null),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final week = Stats.lastDays(7).fold<int>(0, (n, d) => n + d.$2);
@@ -540,11 +541,9 @@ class _StatsScreenState extends State<StatsScreen> {
       const SizedBox(height: 8),
       statsSummary(),
       const SizedBox(height: 12),
-      Row(children: [
-        Expanded(child: PillButton('Books read', icon: Icons.shelves, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BooksReadPage())).then((_) => mounted ? setState(() {}) : null))),
-        const SizedBox(width: 10),
-        Expanded(child: PillButton('Your year', icon: Icons.auto_awesome, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const YearPage())))),
-      ]),
+      _go(Icons.shelves, 'Books read', Stats.finished == 0 ? 'Your bookshelf' : '${Stats.finished} on your shelf${Stats.goal > 0 ? '  \u00b7  ${Stats.finishedThisYear} of ${Stats.goal} this year' : ''}', C.blue, const BooksReadPage()),
+      const SizedBox(height: 10),
+      _go(Icons.auto_awesome, 'Year in review', 'Your ${DateTime.now().year} in books', C.purple, const YearPage()),
       const SizedBox(height: 12),
       GoalCard(onChanged: () => setState(() {})),
       const SizedBox(height: 12),

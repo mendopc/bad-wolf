@@ -381,6 +381,21 @@ class Mu {
     onKeep();
   }
 
+  /// Two entries that turned out to be one song: everything the first had goes to the second.
+  static void merge(Song old, Song s) {
+    final p = plays.remove(old.id), had = plays[s.id];
+    if (p != null) plays[s.id] = ((had?.$1 ?? 0) + p.$1, math.max(had?.$2 ?? 0, p.$2));
+    for (final m in stats.values) {
+      final x = m.remove(old.id), y = m[s.id];
+      if (x != null) m[s.id] = ((y?.$1 ?? 0) + x.$1, (y?.$2 ?? 0) + x.$2);
+    }
+    if (liked.remove(old.id)) liked.add(s.id);
+    if (added[old.id] case final at?) added.putIfAbsent(s.id, () => at);
+    swap(old, s);
+    save(['plays', 'stats', 'added']);
+    onDrop([old.id]);
+  }
+
   /// Room for the songs you play most, saved by themselves, in GB. 0: off.
   static int get fav => Store.p.getInt('mu_fav') ?? 1;
   static set fav(int v) {
@@ -588,6 +603,8 @@ class Mu {
   static String get lastList => Store.p.getString('mu_last') ?? '';
   static set lastList(String v) => Store.p.setString('mu_last', v);
 
+  static void Function() onAdded = () {};
+
   /// Adds songs, leaving out the ones it already has. Returns how many were new.
   static int add(Playlist p, List<Song> l) {
     var n = 0;
@@ -602,6 +619,7 @@ class Mu {
     lastList = p.id;
     save(['songs', 'lists', 'added']);
     onKeep();
+    if (n > 0) onAdded();
     return n;
   }
 

@@ -9,6 +9,7 @@ import 'package:bad_wolf/music_check.dart';
 import 'package:bad_wolf/music_find.dart' as mf;
 import 'package:bad_wolf/music_fresh.dart';
 import 'package:bad_wolf/music_gain.dart';
+import 'package:bad_wolf/music_names.dart';
 import 'package:bad_wolf/music_pages.dart';
 import 'package:bad_wolf/music_player.dart';
 import 'package:bad_wolf/music_web.dart';
@@ -215,6 +216,60 @@ void main() {
     expect(yt.last.artist, 'Mariah Carey');
   });
 
+  test('the band behind a YouTube channel', () async {
+    for (final (c, a) in const [('takingbacksunday', 'Taking Back Sunday'), ('ReelBigFishVIDEOS', 'Reel Big Fish'), ('THURSDAYNJHC', 'Thursday'), ('PostalServiceBand', 'The Postal Service'), ('EVE6', 'Eve 6'), ('metricmusic', 'Metric'), ('goodcharlotte', 'Good Charlotte')]) {
+      expect(Names.same(c, a), isTrue, reason: c);
+    }
+    expect(Names.same('fftlvideos', 'From First to Last'), isFalse);
+    expect(Names.same('fftlvideos', 'From First to Last', sure: true), isTrue);
+    expect(Names.same('takingbacksunday', 'Sunday Tribute Players'), isFalse);
+    expect(Names.same('Drake', 'Drake Bell'), isFalse);
+    expect(Names.odd('Paramore'), isFalse);
+
+    Names.forget();
+    final had = Net.client;
+    addTearDown(() => Net.client = had);
+    Net.client = MockClient((r) async => r.url.host != 'itunes.apple.com' || r.url.path != '/search'
+        ? http.Response('{"data":[]}', 200)
+        : http.Response(
+            jsonEncode({
+              'results': [
+                {'kind': 'song', 'trackId': 7, 'trackName': 'MakeDamnSure', 'artistName': 'Cover Kids', 'trackTimeMillis': 207000},
+                {'kind': 'song', 'trackId': 8, 'trackName': 'MakeDamnSure', 'artistName': 'Taking Back Sunday', 'trackTimeMillis': 208000},
+              ]
+            }),
+            200));
+    final p = Mu.create('A Is for Audio', [s('MakeDamnSure', 'takingbacksunday', ms: 207500), s('Another One', 'takingbacksunday'), s('Mystery', 'somechannelvideos')]);
+    final first = p.songs.first;
+    Mu.played(Mu.songs[first]!, 1000);
+    Mu.looks[first] = ('x', Mu.now);
+    await Names.fixAll();
+    expect(p.songs.length, 3);
+    expect(p.songs.first, first);
+    expect([for (final x in Mu.of(p)) x.artist], ['Taking Back Sunday', 'Taking Back Sunday', 'somechannelvideos']);
+    expect(Mu.looks[first]?.$1, isNot('x'));
+    expect(Mu.plays[first]?.$1, 1);
+    // Nobody fitted: it's asked, not guessed.
+    expect(Names.unsure(Mu.of(p)).single.title, 'Mystery');
+    // The same song under its right name was in there already: one stays, with the plays of both.
+    final q = Mu.create('Two', [s('Mystery', 'Real Band', id: 'a55'), s('Mystery', 'somechannelvideos')]);
+    Names.apply('somechannelvideos', 'Real Band');
+    expect(q.songs, ['a55']);
+    expect(p.songs.last, 'a55');
+  });
+
+  test('a YouTube playlist of more than 100 songs', () async {
+    Map v(int i) => {'playlistVideoRenderer': {'title': {'runs': [{'text': 'Band $i - Song $i'}]}, 'shortBylineText': {'runs': [{'text': 'x'}]}, 'lengthSeconds': '200'}};
+    Map next(String t) => {'continuationItemRenderer': {'continuationEndpoint': {'continuationCommand': {'token': t}}}};
+    final had = Net.client;
+    addTearDown(() => Net.client = had);
+    Net.client = MockClient((r) async => r.method == 'GET'
+        ? http.Response('<title>Long - YouTube</title><script>var ytInitialData = ${jsonEncode({'a': [for (var i = 0; i < 100; i++) v(i), next('T1')]})};</script>', 200)
+        : http.Response(jsonEncode({'b': [for (var i = 100; i < 145; i++) v(i)]}), 200));
+    final (_, _, _, l, note) = await MusicWeb.open('https://www.youtube.com/playlist?list=PLx');
+    expect((l.length, l.last.title, note), (145, 'Song 144', ''));
+  });
+
   test('covers keep their shape, and search still works when Apple wants a break', () {
     expect(s('x', 'y').cover(), '');
     String c(String u) => Song('', '', '', art: u).cover(600);
@@ -359,7 +414,8 @@ void main() {
     fill();
     inMusic.value = true;
     await phone(t, const Shell());
-    expect(find.text('Listen'), findsWidgets);
+    expect(find.text('Home'), findsWidgets);
+    expect(find.text('Listen'), findsNothing);
     for (final i in [1, 2, 0]) {
       musicTab.value = i;
       await t.pump(const Duration(milliseconds: 400));

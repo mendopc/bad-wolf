@@ -46,8 +46,8 @@ class Comfort {
   static double get warmth => night ? math.max(Store.warmth, Store.nightWarmth) : Store.warmth;
   static double get dim => night ? math.max(Store.extraDim, Store.nightDim) : Store.extraDim;
 
-  /// The page theme: yours, or Black while the battery saver has switched itself on (until you pick another).
-  static int get theme => Power.auto && !_picked ? 3 : Store.theme % readerThemes.length;
+  /// The page theme: yours, or Red while the battery saver has switched itself on (until you pick another).
+  static int get theme => Power.auto && !_picked ? 5 : Store.theme % readerThemes.length;
   static bool _picked = false;
   static void pick(int i) {
     Store.theme = i;
@@ -60,7 +60,7 @@ class Comfort {
   static String get page => _hexOf(_tinted(_rgb(readerThemes[theme].$2)));
   static String get ink {
     final bg = _rgb(readerThemes[theme].$2), fg = _rgb(readerThemes[theme].$3);
-    final k = Store.softText ? 0.3 : 0.0; // part of the way from the text to the page
+    final k = Store.softText || (Power.saving && theme == 5) ? 0.3 : 0.0; // part of the way from the text to the page
     return _hexOf(_tinted([for (var i = 0; i < 3; i++) fg[i] + (bg[i] - fg[i]) * k]));
   }
 
@@ -93,6 +93,7 @@ class Comfort {
 class Power {
   /// The battery saver has switched itself on: the battery is low, or the phone is in Low Power Mode.
   static bool auto = false;
+  static bool _declined = false; // you turned it off while the battery was low: it stays off until that's over
   static int level = -1; // unknown
   static bool get saving => Store.batterySaver || auto;
 
@@ -126,11 +127,53 @@ class Power {
         save = auto; // no answer: leave it as it is
       }
     }
+    if (!save) _declined = false;
+    if (_declined) save = false;
     if (save == auto) return;
     auto = save;
     Comfort._picked = false;
     Comfort.touch();
   }
+}
+
+/// The battery saver: dim red letters on a black page and a darker screen. Turned off, the colours and the brightness go back
+/// to what they were. A book's font, size, spacing and margins are never touched. [reading]: a book is open right now.
+void setBatterySaver(bool v, {bool reading = false}) {
+  const low = 0.18;
+  if (v) {
+    if (!Store.batterySaver) {
+      Store.p.setInt('bs_prev_theme', Store.theme);
+      Store.p.setDouble('bs_prev_bright', Store.brightness);
+    }
+    Store.theme = 5;
+    Store.batterySaver = true;
+    if (Store.brightness < 0 || Store.brightness > low) {
+      Store.brightness = low;
+      unawaited(_lower(low, reading));
+    }
+  } else {
+    if (Store.p.getInt('bs_prev_theme') case final t?) Store.theme = t;
+    if (Store.p.getDouble('bs_prev_bright') case final b?) Store.brightness = b;
+    Store.p.remove('bs_prev_theme');
+    Store.p.remove('bs_prev_bright');
+    Store.batterySaver = false;
+    if (Power.auto) {
+      Power.auto = false;
+      Power._declined = true;
+    }
+    if (reading) applyBrightness(Store.brightness);
+  }
+  Comfort.touch();
+}
+
+/// Never brighter than the screen was already.
+Future<void> _lower(double to, bool reading) async {
+  try {
+    final now = await ScreenBrightness().current;
+    if (!Store.batterySaver || Store.brightness != to) return; // changed in the meantime
+    if (now < to) Store.brightness = now;
+  } catch (_) {}
+  if (reading && Store.batterySaver) applyBrightness(Store.brightness);
 }
 
 // ---------- the screen while reading ----------
@@ -153,6 +196,9 @@ final idleDim = ValueNotifier<bool>(false);
 
 /// How long the screen stays on without a touch. The battery saver never lets it be more than two minutes.
 int get sleepMinutes => Power.saving ? math.min(2, Store.sleepMin) : Store.sleepMin;
+
+/// Seconds without a touch before the screen turns itself down. Always on with the battery saver.
+int get dimSeconds => !Power.saving ? Store.dimAfter : (Store.dimAfter > 0 ? math.min(75, Store.dimAfter) : 75);
 
 /// Keeps the screen on while a book is open, and lets it sleep again after a few minutes with no page turn.
 /// Call it again on every page turn or tap to restart that wait.
@@ -181,7 +227,7 @@ void stayAwake(bool on) {
       _awakeOn = false;
     }
   } catch (_) {}
-  if (on && Store.dimAfter > 0) _dimT = Timer(Duration(seconds: Store.dimAfter), _dim);
+  if (on && dimSeconds > 0) _dimT = Timer(Duration(seconds: dimSeconds), _dim);
 }
 
 Future<void> _dim() async {

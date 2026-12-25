@@ -47,6 +47,14 @@ class Wait {
 
 class NoSignal implements Exception {}
 
+/// Looking once more for a playlist's missing songs, because you asked.
+class Hunt {
+  final int of;
+  int done = 0, found = 0;
+  bool over = false, cut = false; // cut: the connection or the PC was gone
+  Hunt(this.of);
+}
+
 /// The PC stopped answering halfway: that says nothing about whether the song is out there.
 class CutShort implements Exception {}
 
@@ -416,6 +424,61 @@ class Finder {
 
   /// Forgets what hasn't been looked up yet (you left the page it was for).
   static void lookNoMore() => _lookLine.clear();
+
+  static final hunts = <String, Hunt>{}; // playlist -> how it's going, or how it went
+  static final _hunting = <String>{};
+  static bool huntingAny(Iterable<Song> l) => l.any((s) => _hunting.contains(s.id));
+
+  /// "Retry missing songs": looks for these once more and gets what turns up. It goes on when you leave the page.
+  static Future<void> hunt(String id, List<Song> l) async {
+    if (hunts[id]?.over == false) return;
+    final todo = [for (final s in l) if (!_hunting.contains(s.id)) s], h = hunts[id] = Hunt(todo.length);
+    if (Mu.offline || key.isEmpty || todo.isEmpty) {
+      h.cut = todo.isNotEmpty;
+      h.over = true;
+      return Mu.poke();
+    }
+    _hunting.addAll([for (final s in todo) s.id]);
+    Mu.poke();
+    Future<void> work() async {
+      while (todo.isNotEmpty && !h.cut) {
+        final s = todo.removeAt(0);
+        Mu.setLive(s.id, Stage.looking);
+        try {
+          await _fill();
+          final own = _own(s);
+          if (own != null) {
+            Mu.copies[s.id] = own;
+            Mu.save(['copies']);
+            h.found++;
+            continue;
+          }
+          final (now, later) = await _pick(s, wide: true);
+          Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'));
+          if (now == null && later.isEmpty) continue;
+          h.found++;
+          if (now == null) {
+            // Slow, but it's there: off to the PC, or into this phone's own line.
+            Mu.clearLive(s.id);
+            if (!await toPc([s], rank: 2)) unawaited(get(s).then((_) {}, onError: (_) {}));
+          }
+        } on NoSignal {
+          h.cut = true;
+        } catch (_) {
+        } finally {
+          h.done++;
+          _hunting.remove(s.id);
+          if (Mu.live[s.id]?.$1 == Stage.looking) Mu.clearLive(s.id);
+          Mu.poke();
+        }
+      }
+    }
+
+    await Future.wait([work(), work(), work()]);
+    _hunting.removeAll([for (final s in todo) s.id]);
+    h.over = true;
+    Mu.poke();
+  }
 
   static Future<void> _lookNext() async {
     while (_lookLine.isNotEmpty) {

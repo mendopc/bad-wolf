@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'music.dart';
 import 'music_find.dart';
 import 'music_fresh.dart';
+import 'music_names.dart';
 import 'music_pages.dart';
 import 'music_player.dart';
 import 'music_web.dart';
@@ -522,6 +525,104 @@ class FreshLine extends StatelessWidget {
   }
 }
 
+/// Songs that weren't found: look again, and how that's going.
+class MissingLine extends StatelessWidget {
+  final String id;
+  final List<Song> songs;
+  const MissingLine(this.id, this.songs, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final h = Finder.hunts[id], gone = [for (final s in songs) if (Mu.step(s).$1 == Stage.missing) s];
+    final busy = h != null && !h.over;
+    if (Mu.offline || (!busy && gone.isEmpty && (h == null || h.found == 0))) return const SizedBox.shrink();
+    final words = busy
+        ? 'Looking again: ${h.done} of ${h.of}, ${h.found} found'
+        : h == null
+            ? '${many(gone.length)} not found'
+            : h.cut
+                ? 'It stopped early. Is your PC on?'
+                : h.found == 0
+                    ? 'None of the ${many(h.of)} turned up'
+                    : 'Found ${h.found} of ${h.of}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+        decoration: BoxDecoration(color: const Color(0xB31C232E), borderRadius: BorderRadius.circular(14)),
+        child: Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, runSpacing: 6, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            busy ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2)) : Icon(gone.isEmpty ? Icons.check_circle : Icons.search_off, size: 18, color: gone.isEmpty ? C.accent : C.muted),
+            const SizedBox(width: 10),
+            Flexible(child: Text(words, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.3))),
+          ]),
+          if (!busy && gone.isNotEmpty) PillButton('Retry missing songs', icon: Icons.refresh, height: 40, onTap: () => unawaited(Finder.hunt(id, gone))),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Bands from YouTube that nobody could be sure of: you pick.
+class NamesLine extends StatelessWidget {
+  final List<Song> songs;
+  const NamesLine(this.songs, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final l = Names.unsure(songs);
+    if (l.isEmpty) return const SizedBox.shrink();
+    final n = {for (final s in l) s.artist}.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      child: Material(
+        color: const Color(0xB31C232E),
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => nameSheet(context, l.first),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(children: [
+              const Icon(Icons.help_outline, size: 18, color: C.amber),
+              const SizedBox(width: 10),
+              Expanded(child: Text(n == 1 ? 'Check the band name of "${l.first.title}"' : 'Check the band name: $n to go', style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.3))),
+              const Icon(Icons.chevron_right, color: C.muted, size: 20),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Who is this really? The ones that have a song by that name, or your own words.
+void nameSheet(BuildContext context, Song s) {
+  final typed = TextEditingController();
+  void pick(BuildContext c, String name) {
+    if (name.trim().isEmpty) return;
+    Navigator.pop(c);
+    Names.apply(s.artist, name.trim());
+    say(context, 'Now by ${name.trim()}');
+  }
+
+  sheet(context, (c) => [
+        sheetHead('Who sings "${s.title}"?'),
+        Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: Text('YouTube says "${s.artist}". The right name helps to find the song.', style: dim)),
+        for (final n in Names.choices(s.artist) ?? const <String>[]) ListTile(contentPadding: const EdgeInsets.symmetric(horizontal: 20), leading: const Icon(Icons.person_outline, color: C.accent), title: Text(n), onTap: () => pick(c, n)),
+        Padding(
+          padding: EdgeInsets.fromLTRB(20, 6, 20, 6 + MediaQuery.viewInsetsOf(c).bottom),
+          child: TextField(controller: typed, autocorrect: false, textInputAction: TextInputAction.done, onSubmitted: (t) => pick(c, t), decoration: const InputDecoration(hintText: 'Type another name')),
+        ),
+        ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+            leading: const Icon(Icons.check, color: C.muted),
+            title: Text('"${s.artist}" is right'),
+            onTap: () {
+              Navigator.pop(c);
+              Names.keepAsIs(s.artist);
+            }),
+      ]);
+}
+
 // ---------- long-press menus ----------
 
 void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onSelect}) {
@@ -580,12 +681,8 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
           say(context, '"${s.title}" is next in line');
         }),
         if (st == Stage.missing || st == Stage.slow) _item(c, Icons.swap_horiz, 'Use another version', () => versionSheet(context, s), sub: 'Live, acoustic, or from another album'),
-        if (st == Stage.missing)
-          _item(c, Icons.refresh, 'Look for it again', () {
-            Mu.looks.remove(s.id);
-            Finder.lookAll([s]);
-            Mu.poke();
-          })
+        if (s.id.startsWith('k') && Names.choices(s.artist) != null) _item(c, Icons.help_outline, 'Check the band name', () => nameSheet(context, s), sub: 'YouTube says "${s.artist}"'),
+        if (st == Stage.missing) _item(c, Icons.refresh, 'Look for it again', () => unawaited(Finder.hunt(s.id, [s])))
         else if (st == Stage.ready || st == Stage.saved)
           _item(c, Icons.find_replace, 'Wrong song? Find another copy', () {
             say(context, 'Looking for another copy');
@@ -624,7 +721,7 @@ void listMenu(BuildContext context, Playlist p, {VoidCallback? onSelect, VoidCal
         _item(c, p.keep ? Icons.remove_circle_outline : Icons.arrow_circle_down, p.keep ? 'Stop keeping on this phone' : 'Save to this phone', () => toggleKeep(context, p), sub: p.keep ? 'It streams instead' : 'Plays with no signal, and new songs are saved too'),
         _item(c, Icons.search, 'Add songs', () {
           Mu.lastList = p.id;
-          musicTab.value = 2;
+          musicTab.value = 1;
           musicNav.currentState?.popUntil((r) => r.isFirst);
         }),
         if (onSelect != null && l.isNotEmpty) _item(c, Icons.checklist, 'Select songs', onSelect),

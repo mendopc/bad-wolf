@@ -129,6 +129,7 @@ class MusicWeb {
 
   static final _tried = <String>{};
   static bool _filling = false;
+  static void forgetTried(String id) => _tried.remove(id);
 
   /// Playlists from Spotify and YouTube come without covers: finds Apple's details for the songs that still miss them.
   static Future<void> fillCovers() async {
@@ -399,23 +400,55 @@ class MusicWeb {
   static Future<(String, String, String, List<Song>, String)> _youtube(Uri u) async {
     final list = u.queryParameters['list'];
     if (list == null || list.isEmpty) throw Exception("That YouTube link isn't a playlist");
-    final (name, songs) = readYouTube(await _page('https://www.youtube.com/playlist?list=${Uri.encodeQueryComponent(list)}&hl=en'));
+    final html = await _page('https://www.youtube.com/playlist?list=${Uri.encodeQueryComponent(list)}&hl=en');
+    final (name, songs) = readYouTube(html);
+    // The page has the first 100. The rest comes the way the page itself gets it when you scroll down.
+    var more = moreToken(html), short = false;
+    final version = RegExp(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"').firstMatch(html)?.group(1) ?? '2.20250101.00.00';
+    for (var i = 0; i < 50 && more.isNotEmpty; i++) {
+      try {
+        final r = await Net.client
+            .post(Uri.parse('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false'),
+                headers: {..._desk, 'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'context': {'client': {'clientName': 'WEB', 'clientVersion': version, 'hl': 'en', 'gl': 'US'}},
+                  'continuation': more,
+                }))
+            .timeout(const Duration(seconds: 15));
+        if (r.statusCode >= 400) throw Exception('HTTP ${r.statusCode}');
+        final body = utf8.decode(r.bodyBytes, allowMalformed: true), before = songs.length;
+        _videos(jsonDecode(body), songs);
+        final next = moreToken(body);
+        if (songs.length == before || next == more) break;
+        more = next;
+      } catch (_) {
+        short = true;
+        break;
+      }
+    }
     if (songs.isEmpty) throw Exception("YouTube didn't show any songs for that playlist. It may be private.");
-    return (name.isEmpty ? 'YouTube playlist' : name, '', '', songs, songs.length >= 100 ? 'YouTube only shows the first 100 songs of a playlist.' : '');
+    return (name.isEmpty ? 'YouTube playlist' : name, '', '', songs, short ? 'YouTube only gave the first ${songs.length} songs of this playlist.' : '');
   }
+
+  static String moreToken(String s) => RegExp(r'"continuationCommand":\s*\{\s*"token":\s*"([^"]+)"').firstMatch(s)?.group(1) ?? '';
 
   static (String, List<Song>) readYouTube(String html) {
     final d = RegExp(r'var ytInitialData = (\{[\s\S]*?\});\s*</script>').firstMatch(html);
     final songs = <Song>[];
     var name = Meta.decode(RegExp(r'<title>([\s\S]*?)</title>').firstMatch(html)?.group(1) ?? '').replaceAll(RegExp(r'\s*-\s*YouTube( Music)?\s*$'), '').trim();
-    if (d == null) return (name, songs);
+    if (d != null) _videos(jsonDecode(d.group(1)!), songs);
+    return (name, songs);
+  }
+
+  /// The videos in what YouTube answered, added to [songs].
+  static void _videos(Object? data, List<Song> songs) {
     String run(Object? v) => v is Map ? (v['simpleText'] != null ? '${v['simpleText']}' : [for (final r in (v['runs'] as List? ?? const [])) '${(r as Map)['text']}'].join()) : '';
     void put(String title, String by, int secs) {
       final (t, a) = cleanVideo(title, by);
       if (t.isNotEmpty) songs.add(Song.of(t, a, ms: secs * 1000));
     }
 
-    _walk(jsonDecode(d.group(1)!), (o) {
+    _walk(data, (o) {
       final v = o['playlistVideoRenderer'];
       if (v is Map) put(run(v['title']), run(v['shortBylineText']), int.tryParse('${v['lengthSeconds'] ?? ''}') ?? 0);
       final w = o['lockupViewModel'];
@@ -426,10 +459,13 @@ class MusicWeb {
         _walk(m['metadata'], (x) {
           if (by.isEmpty && x['metadataParts'] is List) by = '${((((x['metadataParts'] as List).firstOrNull as Map?)?['text'] as Map?)?['content']) ?? ''}';
         });
-        put('${(m['title'] as Map?)?['content'] ?? ''}', by, 0);
+        var secs = 0;
+        _walk(w['contentImage'], (x) {
+          if (secs == 0 && x['text'] is String && RegExp(r'^\d+(:\d\d)+$').hasMatch(x['text'] as String)) secs = (x['text'] as String).split(':').fold(0, (n, p) => n * 60 + int.parse(p));
+        });
+        put('${(m['title'] as Map?)?['content'] ?? ''}', by, secs);
       }
     });
-    return (name, songs);
   }
 
   /// "Mariah Carey - All I Want for Christmas Is You (Official Video)" by "MariahCareyVEVO" -> the song and who it's by.
@@ -444,7 +480,9 @@ class MusicWeb {
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     var a = Meta.decode(by).replaceAll(RegExp(r'\s*-\s*Topic$|VEVO$|\s+Official$', caseSensitive: false), '').trim();
-    final dash = RegExp(r'^(.+?)\s+[-\u2013\u2014]\s+(.+)$').firstMatch(t);
+    // A label's channel has "Paramore: Misery Business".
+    final label = RegExp(r'\b(records|ramen|recordings|epitaph|music group|entertainment)\b', caseSensitive: false).hasMatch(a);
+    final dash = RegExp(r'^(.+?)\s+[-\u2013\u2014]\s+(.+)$').firstMatch(t) ?? (label ? RegExp(r'^([^:]+):\s+(.+)$').firstMatch(t) : null);
     if (dash != null) {
       a = dash.group(1)!.trim();
       t = dash.group(2)!.trim();

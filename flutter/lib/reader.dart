@@ -180,26 +180,33 @@ void showChapterSheet(BuildContext context, List<(String, int, int)> list, int p
   );
 }
 
-// Top and bottom bars that slide in when the top or middle of a page is tapped.
+// Top and bottom bars that slide in when the top or middle of a page is tapped. Only what you need while reading: how the page
+// looks is behind Look.
 class ReaderChrome extends StatefulWidget {
   final Ebook book;
   final bool visible;
-  final String pageLabel;
+  final String chapter, place, note;
   final double position; // 0..1
   final ValueChanged<double> onSeek;
   final bool marked;
-  final VoidCallback onMark;
-  final List<List<Widget>> buttonRows;
+  final VoidCallback onMark, onBookmarks, onLook;
+  final VoidCallback? onChapters, onBack, onListen; // null: this book has none, or there's nowhere to go back to
   const ReaderChrome({
     super.key,
     required this.book,
     required this.visible,
-    required this.pageLabel,
+    required this.chapter,
+    required this.place,
+    this.note = '',
     required this.position,
     required this.onSeek,
     required this.marked,
     required this.onMark,
-    required this.buttonRows,
+    required this.onBookmarks,
+    required this.onLook,
+    this.onChapters,
+    this.onBack,
+    this.onListen,
   });
 
   @override
@@ -208,91 +215,211 @@ class ReaderChrome extends StatefulWidget {
 
 class _ReaderChromeState extends State<ReaderChrome> {
   double? dragging;
-  double bright = Store.brightness;
+
+  Widget _tool(IconData icon, String name, VoidCallback? go) => Expanded(
+        child: Semantics(
+          button: true,
+          enabled: go != null,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: go,
+            child: Opacity(
+              opacity: go == null ? 0.35 : 1,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(icon, color: C.text, size: 23),
+                  const SizedBox(height: 4),
+                  FittedBox(fit: BoxFit.scaleDown, child: Text(name, maxLines: 1, style: const TextStyle(color: C.text, fontSize: 12.5, fontWeight: FontWeight.w600))),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
     const barColor = Color(0xF512161D);
     const line = BorderSide(color: C.stroke);
+    final small = [
+      if (Stats.timeLeft(widget.book.id) case final ms?) 'About ${fmtDuration(ms)} left',
+      if (widget.note.isNotEmpty) widget.note,
+    ].join('  \u00b7  ');
     return IgnorePointer(
       ignoring: !widget.visible,
       child: AnimatedOpacity(
         opacity: widget.visible ? 1 : 0,
-        duration: const Duration(milliseconds: 160),
+        duration: Duration(milliseconds: Power.saving ? 0 : 160),
         child: Column(children: [
           Container(
             decoration: const BoxDecoration(color: barColor, border: Border(bottom: line)),
-            padding: EdgeInsets.fromLTRB(4, MediaQuery.of(context).padding.top + 4, 8, 6),
+            padding: EdgeInsets.fromLTRB(4, MediaQuery.of(context).padding.top + 4, 4, 6),
             child: Row(children: [
-              IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.of(context).maybePop()),
+              IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.of(context).maybePop()),
               Expanded(
                   child: Text(widget.book.title,
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+              IconButton(
+                  tooltip: Power.saving ? 'Battery saver is on' : 'Battery saver',
+                  isSelected: Power.saving,
+                  icon: Icon(Power.saving ? Icons.battery_saver : Icons.battery_std, color: Power.saving ? C.accent : Colors.white),
+                  onPressed: () => setState(() {
+                        setBatterySaver(!Power.saving, reading: true);
+                        stayAwake(true);
+                      })),
               IconButton(tooltip: 'Night: warmth and dimming', icon: Icon(Icons.nightlight_round, color: Comfort.warmth > 0 || Comfort.dim > 0 ? const Color(0xFFF0A445) : Colors.white), onPressed: () => showNightSheet(context)),
-              TextButton.icon(
-                onPressed: widget.onMark,
-                icon: Icon(widget.marked ? Icons.bookmark : Icons.bookmark_border, color: widget.marked ? C.accent : Colors.white),
-                label: Text(widget.marked ? 'Bookmarked' : 'Bookmark', style: const TextStyle(color: Colors.white)),
-              ),
+              IconButton(tooltip: widget.marked ? 'Remove the bookmark' : 'Bookmark this page', icon: Icon(widget.marked ? Icons.bookmark : Icons.bookmark_border, color: widget.marked ? C.accent : Colors.white), onPressed: widget.onMark),
             ]),
           ),
           const Spacer(),
           Container(
             decoration: const BoxDecoration(color: barColor, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-            padding: EdgeInsets.fromLTRB(14, 14, 14, MediaQuery.of(context).padding.bottom + 10),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(widget.pageLabel, textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600)),
-              if (Stats.timeLeft(widget.book.id) case final ms?)
-                Padding(padding: const EdgeInsets.only(top: 2), child: Text('About ${fmtDuration(ms)} left at your speed', style: const TextStyle(color: C.muted, fontSize: 12.5))),
-              Slider(
-                value: (dragging ?? widget.position).clamp(0.0, 1.0).toDouble(),
-                onChanged: (v) => setState(() => dragging = v),
-                onChangeEnd: (v) {
-                  setState(() => dragging = null);
-                  widget.onSeek(v);
-                },
+            padding: EdgeInsets.fromLTRB(14, 14, 14, MediaQuery.of(context).padding.bottom + 6),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(children: [
+                  Expanded(child: Text(widget.chapter.isEmpty ? 'Page' : widget.chapter, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, fontWeight: FontWeight.w700))),
+                  const SizedBox(width: 12),
+                  Text(widget.place, style: const TextStyle(color: C.text, fontSize: 14, fontWeight: FontWeight.w600)),
+                ]),
               ),
-              if (bright >= 0.75)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text('Brightness is locked at ${(bright * 100).round()}%. Auto follows your phone and uses less battery.',
-                      style: const TextStyle(color: Color(0xFFE8A33D), fontSize: 12)),
-                ),
-              Row(children: [
-                const SizedBox(width: 80, child: Text('Brightness', style: TextStyle(color: C.muted, fontSize: 13))),
-                Expanded(
-                  child: Slider(
-                    value: bright < 0 ? 0.5 : bright,
-                    min: 0.02,
-                    onChanged: (v) {
-                      setState(() => bright = v);
-                      Store.brightness = v;
-                      applyBrightness(v);
-                    },
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    setState(() => bright = -1);
-                    Store.brightness = -1;
-                    applyBrightness(-1);
+              if (small.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(8, 3, 8, 0), child: Text(small, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5))),
+              Semantics(
+                label: 'Page',
+                child: Slider(
+                  value: (dragging ?? widget.position).clamp(0.0, 1.0).toDouble(),
+                  onChanged: (v) => setState(() => dragging = v),
+                  onChangeEnd: (v) {
+                    setState(() => dragging = null);
+                    widget.onSeek(v);
                   },
-                  child: Text(bright < 0 ? 'Auto ✓' : 'Auto', style: const TextStyle(color: Colors.white)),
                 ),
+              ),
+              if (widget.onListen case final go?)
+                Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 6), child: SizedBox(width: double.infinity, child: PillButton('Listen from here', icon: Icons.headphones, height: 42, onTap: go))),
+              Row(children: [
+                if (widget.onChapters != null) _tool(Icons.format_list_bulleted, 'Chapters', widget.onChapters),
+                _tool(Icons.bookmarks_outlined, 'Bookmarks', widget.onBookmarks),
+                _tool(Icons.undo, 'Go back', widget.onBack),
+                _tool(Icons.text_format, 'Look', widget.onLook),
               ]),
-              for (final row in widget.buttonRows)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Row(children: [
-                    for (final b in row)
-                      Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: b)),
-                  ]),
-                ),
             ]),
           ),
         ]),
       ),
     );
+  }
+}
+
+/// How the page looks, over the lower part of the screen: the page above shows every change right away.
+void showLook(BuildContext context, List<Widget> Function(VoidCallback again) rows) => unawaited(showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      barrierColor: Colors.transparent,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.6),
+          child: SafeArea(
+            child: SingleChildScrollView(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+                sheetHead('Look'),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows(() {
+                    if (c.mounted) set(() {});
+                  })),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+/// A name with its control next to it, or above it when the phone's text is large.
+class LookRow extends StatelessWidget {
+  final String name;
+  final Widget child;
+  const LookRow(this.name, this.child, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final t = Text(name, style: const TextStyle(color: C.muted, fontSize: 14, fontWeight: FontWeight.w600));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: MediaQuery.textScalerOf(context).scale(14) > 17
+          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [t, const SizedBox(height: 6), child])
+          : Row(children: [SizedBox(width: 76, child: t), Expanded(child: child)]),
+    );
+  }
+}
+
+/// Every page colour at once; a tap picks it.
+class ThemeDots extends StatelessWidget {
+  final bool onlyDark;
+  const ThemeDots({super.key, this.onlyDark = false});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Comfort.changed,
+        builder: (_, __) => Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Row(children: [
+            for (final (i, t) in readerThemes.indexed)
+              if (!onlyDark || Store.isDarkTheme(i))
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: i == Comfort.theme,
+                    label: '${t.$1} page',
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => Comfort.pick(i),
+                      child: SizedBox(
+                        height: 46,
+                        child: Center(
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(color: hexColor(t.$2), shape: BoxShape.circle, border: Border.all(color: i == Comfort.theme ? C.accent : const Color(0xFF3A4555), width: i == Comfort.theme ? 3 : 1)),
+                            child: ExcludeSemantics(child: Text('A', textScaler: TextScaler.noScaling, style: TextStyle(color: hexColor(t.$3), fontSize: 16, fontWeight: FontWeight.w700))),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+          ]),
+        ),
+      );
+}
+
+class BrightnessRow extends StatefulWidget {
+  const BrightnessRow({super.key});
+  @override
+  State<BrightnessRow> createState() => _BrightnessRowState();
+}
+
+class _BrightnessRowState extends State<BrightnessRow> {
+  void _set(double v) {
+    setState(() => Store.brightness = v);
+    applyBrightness(v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = Store.brightness;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      LookRow(
+        'Brightness',
+        Row(children: [
+          Expanded(child: Slider(value: (b < 0 ? 0.5 : b).clamp(0.01, 1.0).toDouble(), min: 0.01, onChanged: _set)),
+          TextButton(onPressed: () => _set(-1), child: Text(b < 0 ? 'Auto \u2713' : 'Auto', style: TextStyle(color: b < 0 ? C.accent : C.text))),
+        ]),
+      ),
+      if (b >= 0.75) Text('Brightness is locked at ${(b * 100).round()}%. Auto follows your phone and uses less battery.', style: const TextStyle(color: Color(0xFFE8A33D), fontSize: 12.5)),
+    ]);
   }
 }
 
@@ -426,7 +553,7 @@ class _EpubReaderState extends State<EpubReader> {
       if (widget.showBookmarks && !marksShown && total > 1) {
         marksShown = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) showBookmarks(context, e, total, (f) => web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})'));
+          if (mounted) showBookmarks(context, e, total, (f) => _go((f * (total - 1)).round()));
         });
       }
       final now = DateTime.now();
@@ -499,30 +626,73 @@ class _EpubReaderState extends State<EpubReader> {
     }
   }
 
-  void _fontSheet() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      barrierColor: Colors.transparent, // the page stays visible while you try them
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.55),
-            child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 12), children: [
-              sheetHead('Font for this book'),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: FontList(fontIdx % fonts.length, (i) {
-                  Store.setBookInt(e.id, 'font', i);
-                  set(() {});
-                  _restyle();
-                }),
-              ),
-            ]),
+  Future<void> _fontSheet() => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        barrierColor: Colors.transparent, // the page stays visible while you try them
+        builder: (c) => StatefulBuilder(
+          builder: (c, set) => SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.55),
+              child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 12), children: [
+                sheetHead('Font for this book'),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: FontList(fontIdx % fonts.length, (i) {
+                    Store.setBookInt(e.id, 'font', i);
+                    set(() {});
+                    _restyle();
+                  }),
+                ),
+              ]),
+            ),
           ),
         ),
-      ),
-    );
+      );
+
+  /// How the page looks. The menu makes way, so every change shows on the page behind.
+  void _look() {
+    _setMenu(false);
+    showLook(context, (again) {
+      void put(String key, int v) {
+        Store.setBookInt(e.id, key, v);
+        _restyle();
+        again();
+      }
+
+      final match = pageMode % pageModes.length == 2;
+      return [
+        const ThemeDots(),
+        LookRow(
+          'Font',
+          PillButton(fonts[fontIdx % fonts.length].$1, icon: Icons.font_download_outlined, height: 46, onTap: () => _fontSheet().then((_) => again())),
+        ),
+        LookRow(
+          'Text size',
+          match
+              ? const Text('Match print sets the size', style: TextStyle(color: C.muted, fontSize: 13.5))
+              : Row(children: [
+                  IconBox(Icons.remove, tip: 'Smaller text', onTap: () => put('size', (fontSize - 1).clamp(12, 36).toInt())),
+                  Expanded(child: Text('$fontSize', textAlign: TextAlign.center, style: const TextStyle(color: C.text, fontSize: 18, fontWeight: FontWeight.w700))),
+                  IconBox(Icons.add, tip: 'Bigger text', onTap: () => put('size', (fontSize + 1).clamp(12, 36).toInt())),
+                ]),
+        ),
+        LookRow('Spacing', Segments([for (final x in spacings) x.$1], spacingIdx % spacings.length, (i) => put('spacing', i))),
+        LookRow('Margins', Segments([for (final x in readerMargins) x.$1], marginIdx % readerMargins.length, (i) => put('margin', i))),
+        LookRow('Pages', Segments(const ['Screen', 'Print', 'Match'], pageMode % pageModes.length, (i) {
+          fitted = null;
+          target = 0;
+          put('pagemode', i);
+        })),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+              const ['Counts pages as they fit this screen.', "Shows the printed book's page numbers when the book has them.", 'Sizes the text so pages match the printed book.'][pageMode % pageModes.length],
+              style: const TextStyle(color: C.muted, fontSize: 12.5)),
+        ),
+        const BrightnessRow(),
+      ];
+    });
   }
 
   Future<void> _restyle() async {
@@ -539,30 +709,39 @@ class _EpubReaderState extends State<EpubReader> {
     setState(() {});
   }
 
-  String get _label {
-    final screen = 'Page ${page + 1} of $total';
-    final mode = pageMode;
-    if (mode == 0) return screen;
-    if (printLabel.isNotEmpty) {
-      return 'Page $printLabel${printLast.isNotEmpty ? ' of $printLast' : ''}  ·  screen ${page + 1}/$total';
+  /// What the printed book would say, when that's known.
+  String get _note {
+    if (pageMode == 0) return '';
+    if (printLabel.isNotEmpty) return 'Print page $printLabel${printLast.isNotEmpty ? ' of $printLast' : ''}';
+    if (pageMode == 2 && target > 0) return 'Print page ${(frac * (target - 1)).round() + 1} of $target';
+    return pageMode == 1 ? 'No print page numbers in this book' : '';
+  }
+
+  String get _chapter {
+    var label = '';
+    for (final c in chapterList) {
+      if (c.$3 <= page) label = c.$1;
     }
-    if (mode == 2 && target > 0) return 'Page ${(frac * (target - 1)).round() + 1} of $target  ·  matched to print';
-    return mode == 1 ? '$screen  ·  no print page numbers in this book' : screen;
+    return label;
+  }
+
+  double? _from; // where you were before the last jump
+  void _go(int p) {
+    if (p != page) _from = frac;
+    web.runJavaScript('window.bwGo && window.bwGo($p)');
+  }
+
+  void _goBack() {
+    final f = _from;
+    if (f == null) return;
+    setState(() => _from = null);
+    web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})');
   }
 
   void _showChapters() => showChapterSheet(context, chapterList, page, (p) {
         _setMenu(false);
-        web.runJavaScript('window.bwGo && window.bwGo($p)');
+        _go(p);
       });
-
-  void _size(int d) {
-    if (pageMode == 2) {
-      toast(context, 'Match print sets the text size. Change Pages to pick your own size.');
-      return;
-    }
-    Store.setBookInt(e.id, 'size', (fontSize + d).clamp(12, 36).toInt());
-    _restyle();
-  }
 
   @override
   void dispose() {
@@ -578,7 +757,6 @@ class _EpubReaderState extends State<EpubReader> {
 
   @override
   Widget build(BuildContext context) {
-    final t = readerThemes[Comfort.theme];
     _scr = MediaQuery.of(context).size;
     return Scaffold(
       backgroundColor: hexColor(Comfort.page),
@@ -600,55 +778,18 @@ class _EpubReaderState extends State<EpubReader> {
           child: ReaderChrome(
             book: e,
             visible: menu,
-            pageLabel: _label,
+            chapter: _chapter,
+            place: '${page + 1} of $total',
+            note: _note,
             position: frac,
-            onSeek: (v) => web.runJavaScript('window.bwGo && window.bwGo(${(v * (total - 1)).round()})'),
+            onSeek: (v) => _go((v * (total - 1)).round()),
             marked: isMarked(e, frac, total),
             onMark: () => setState(() => toggleMark(context, e, frac, total)),
-            buttonRows: [
-              [
-                PillButton('A-', onTap: () => _size(-2)),
-                PillButton('A+', onTap: () => _size(2)),
-                PillButton(t.$1, onTap: () {
-                  Comfort.pick((Comfort.theme + 1) % readerThemes.length);
-                }),
-                PillButton(fonts[fontIdx % fonts.length].$1, onTap: _fontSheet),
-              ],
-              [
-                PillButton('Spacing: ${spacings[spacingIdx % spacings.length].$1}', onTap: () {
-                  Store.setBookInt(e.id, 'spacing', (spacingIdx + 1) % spacings.length);
-                  _restyle();
-                }),
-                PillButton('Margins: ${readerMargins[marginIdx % readerMargins.length].$1}', onTap: () {
-                  Store.setBookInt(e.id, 'margin', (marginIdx + 1) % readerMargins.length);
-                  _restyle();
-                }),
-              ],
-              [
-                PillButton('Pages: ${pageModes[pageMode % pageModes.length]}', onTap: () {
-                  Store.setBookInt(e.id, 'pagemode', (pageMode + 1) % pageModes.length);
-                  fitted = null;
-                  target = 0;
-                  _restyle();
-                  toast(context, const ['Showing pages as they fit this screen.', 'Showing the printed book\'s page numbers when the book has them.',
-                    'Sizing the text so pages match the printed book.'][pageMode]);
-                }),
-                PillButton('Bookmarks', onTap: () {
-                  showBookmarks(context, e, total, (f) => web.runJavaScript('window.bwGo && window.bwGo(${(f * (total - 1)).round()})'));
-                }),
-              ],
-              if (chapterList.isNotEmpty) [PillButton('Chapters (${chapterList.length})', onTap: _showChapters)],
-              if (Sync.audioFor(e) != null)
-                [
-                  PillButton('Listen from here', onTap: () {
-                    var label = '';
-                    for (final c in chapterList) {
-                      if (c.$3 <= page) label = c.$1;
-                    }
-                    Sync.listen(context, e, frac, chapterLabel: label);
-                  }),
-                ],
-            ],
+            onChapters: chapterList.isEmpty ? null : _showChapters,
+            onBookmarks: () => showBookmarks(context, e, total, (f) => _go((f * (total - 1)).round())),
+            onBack: _from == null ? null : _goBack,
+            onLook: _look,
+            onListen: Sync.audioFor(e) == null ? null : () => Sync.listen(context, e, frac, chapterLabel: _chapter),
           ),
         ),
       ])),
@@ -739,34 +880,66 @@ mixin PagedReader<T extends StatefulWidget> on State<T> {
             child: ReaderChrome(
               book: book,
               visible: menu,
-              pageLabel: 'Page ${page + 1} of $total',
+              chapter: _chapter,
+              place: '${page + 1} of $total',
               position: frac,
-              onSeek: (v) => goTo((v * (total - 1)).round()),
+              onSeek: (v) => _jump((v * (total - 1)).round()),
               marked: isMarked(book, frac, total),
               onMark: () => setState(() => toggleMark(context, book, frac, total)),
-              buttonRows: [
-                [
-                  if (allowDark)
-                    PillButton(dark ? '${readerThemes[Comfort.theme].$1} pages' : 'Light pages', onTap: () => Comfort.pick(dark ? Store.lastLightTheme : Store.lastDarkTheme)),
-                  PillButton('Bookmarks', onTap: () => showBookmarks(context, book, total, (f) => goTo((f * (total - 1)).round()))),
-                ],
-                [
-                  PillButton(zooms[zoom % zooms.length].$2, onTap: () {
-                    setState(() => zoom = (zoom + 1) % zooms.length);
-                    Store.setBookInt(book.id, 'zoom', zoom);
-                  }),
-                  if (chapters.isNotEmpty)
-                    PillButton('Chapters (${chapters.length})', onTap: () => showChapterSheet(context, chapters, page, (p) {
-                          setState(() => menu = false);
-                          goTo(p);
-                        })),
-                ],
-              ],
+              onChapters: chapters.isEmpty
+                  ? null
+                  : () => showChapterSheet(context, chapters, page, (p) {
+                        setState(() => menu = false);
+                        _jump(p);
+                      }),
+              onBookmarks: () => showBookmarks(context, book, total, (f) => _jump((f * (total - 1)).round())),
+              onBack: _from == null
+                  ? null
+                  : () {
+                      final p = _from!;
+                      setState(() => _from = null);
+                      goTo(p);
+                    },
+              onLook: () => _look(allowDark),
             ),
           ),
         ]),
       )),
     );
+  }
+
+  int? _from; // where you were before the last jump
+  void _jump(int p) {
+    if (p != page) setState(() => _from = page);
+    goTo(p);
+  }
+
+  String get _chapter {
+    var label = '';
+    for (final c in chapters) {
+      if (c.$3 <= page) label = c.$1;
+    }
+    return label;
+  }
+
+  void _look(bool allowDark) {
+    setState(() => menu = false);
+    showLook(
+        context,
+        (again) => [
+              if (allowDark)
+                LookRow('Pages', Segments(const ['Light', 'Dark'], dark ? 1 : 0, (i) {
+                  Comfort.pick(i == 1 ? Store.lastDarkTheme : Store.lastLightTheme);
+                  again();
+                })),
+              if (allowDark && dark) const ThemeDots(onlyDark: true),
+              LookRow('Zoom', Segments(const ['Fit page', 'Trim', 'Zoom in'], zoom % zooms.length, (i) {
+                setState(() => zoom = i);
+                Store.setBookInt(book.id, 'zoom', i);
+                again();
+              })),
+              const BrightnessRow(),
+            ]);
   }
 }
 

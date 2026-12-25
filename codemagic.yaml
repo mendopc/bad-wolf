@@ -1,11 +1,16 @@
 # Codemagic build for the unsigned iPhone app (BadWolf.ipa).
 # Same steps as the "ios" job in .github/workflows/flutter.yml, for when GitHub's Mac machines are busy.
-# Start it by hand in Codemagic (Start new build > workflow "ios-unsigned"), then download BadWolf.ipa
-# from the build page. Install it with SideStore like usual.
+# It starts by itself when something is pushed to the branch "iphone", or by hand in Codemagic (Start new build >
+# workflow "ios-unsigned"). Then download BadWolf.ipa from the build page. Install it with SideStore like usual.
 workflows:
   ios-unsigned:
     name: Bad Wolf iPhone (unsigned)
     max_build_duration: 60
+    triggering:
+      events: [push]
+      branch_patterns:
+        - pattern: iphone
+          include: true
     instance_type: mac_mini_m2
     environment:
       flutter: stable

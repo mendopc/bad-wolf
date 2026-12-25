@@ -2084,13 +2084,19 @@ async function startSong(s) {
       more = 0;
       best = await firstIn(huge, TOO_BIG);
     }
+    // Nothing new that would come soon: rather one that did move before, however slowly.
+    if (best && best.secs > 3600 && small().some(slow)) {
+      const b = await firstIn(small().filter(slow), HUGE);
+      if (b && b.secs < best.secs) { best = b; more = 0; }
+    }
     if (!best) break;
     const c = best.c;
+    const alt = Math.min(1e9, ...small().filter((y) => y !== c && !slow(y) && y.fit !== 'va').map((y) => secsOf(y)));
     try {
       const before = new Set(box.keys());
       const d = await sendCopy(c, false, before);
       line.adds.push(Date.now());
-      s.dls.push({ ...d, key: copyKey(c), fit: isHuge({ fit: c.fit, size: best.size }) ? 'disco' : c.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id), more, secs: Math.round(best.secs), size: best.size, seeds: best.seeds, site: c.indexer });
+      s.dls.push({ ...d, key: copyKey(c), fit: isHuge({ fit: c.fit, size: best.size }) ? 'disco' : c.fit, at: Date.now(), last: 0, moved: Date.now(), mine: !before.has(d.kind + ':' + d.id), more, alt: Math.round(alt), secs: Math.round(best.secs), size: best.size, seeds: best.seeds, site: c.indexer });
       s.state = 'get';
       saveLineNow(); // written down at once: a crash now mustn't start it a second time
       console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'gets', c.kind === 'nzb' ? 'usenet' : best.seeds + ' sharing', c.fit, Math.round((best.size ?? 0) / 1e6) + ' MB', 'about ' + Math.round(best.secs) + ' s:', JSON.stringify(c.title.slice(0, 90)), 'of', JSON.stringify([...all.values()].filter((y) => y !== c).sort((a, b) => secsOf(a) - secsOf(b)).slice(0, 9).map((y) => [y.title.slice(0, 80), y.fit, Math.round((y.size ?? 0) / 1e6) + ' MB', y.kind === 'nzb' ? 'usenet' : (y.seeders ?? 0) + ' sharing', s.bad.includes(copyKey(y)) ? 'bad' : isDead(copyKey(y)) ? 'dead' : slow(y) ? 'slow' : refused(y) ? 'refused' : 'ok'].join(' | '))));
@@ -2149,9 +2155,10 @@ async function lookLine() {
         if (nobody) line.dead.set(d.key, Date.now());
         // With other small copies around there's no waiting for a slow one. (A big one from before this rule always has them.)
         const more = d.more ?? (d.fit === 'disco' ? 1 : 0), age = Date.now() - d.at, left = p > 0 ? age / p * (1 - p) : 0;
-        const crawls = more > 0 && !failed && !nobody && p > 0 && p < 0.7 && age > 2 * START_MS && left > Math.max(6 * START_MS, 4000 * (d.secs ?? 0));
+        // One that moves is only left for a copy that should be in three times as soon as the rest of this one.
+        const crawls = more > 0 && !failed && !nobody && p > 0 && p < 0.7 && age > 2 * START_MS && left > 10 * START_MS && left > 3000 * (d.alt ?? 1e9);
         // At 100% it's being checked and unpacked: that takes longer.
-        const wait = d.last >= 0.99 ? 12 * 60000 : d.kind === 'usenet' ? 360000 : d.last > 0 ? (more ? 150000 : 300000) : more ? START_MS : 180000;
+        const wait = d.last >= 0.99 ? 12 * 60000 : d.kind === 'usenet' ? 360000 : d.last > 0 ? 480000 : more ? START_MS : 180000;
         // And whatever happens, no song waits for one copy longer than three quarters of an hour.
         const stuck = Date.now() - d.moved > wait || (age > 45 * 60000 && !(p > 0.8 && p < 0.99));
         if (failed || nobody || crawls || stuck) {
@@ -2265,7 +2272,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.5',
+  version: '2.4.6',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

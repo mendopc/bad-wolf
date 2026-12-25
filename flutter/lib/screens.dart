@@ -136,8 +136,7 @@ Widget gridCover(BuildContext context, Item i, double w) {
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       coverWithCheck(i, width: w, height: w * 1.5, mark: true),
       const SizedBox(height: 7),
-      Text(i.title, maxLines: along != null ? 1 : 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13, height: 1.25, fontWeight: FontWeight.w600)),
-      if (along != null) Text(readLabel(i), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 11.5)),
+      Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13, height: 1.25, fontWeight: FontWeight.w600)),
     ]),
   );
 }

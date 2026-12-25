@@ -396,6 +396,8 @@ void main() {
       await t.tap(find.text('Enhance'));
       await t.pump(const Duration(milliseconds: 600));
       expect(Fresh.on(p.id), isTrue);
+      Mu.changed.value++; // the note about changes from before the test runs on a real clock
+      await t.pump(const Duration(milliseconds: 100));
       expect(find.text('Enhance is on'), findsOneWidget);
       expect(t.takeException(), isNull);
       await t.pump(const Duration(seconds: 6));

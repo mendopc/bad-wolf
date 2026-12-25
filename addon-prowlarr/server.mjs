@@ -1224,6 +1224,15 @@ function otherArtist(raw, who, title, album) {
   return seen;
 }
 
+// "The Higher" isn't what Michael Buble's "Higher" is by: a band called The and one word needs its The, unless the release
+// starts with the name ("Cure - Disintegration").
+function lacksThe(raw, artist) {
+  const m = /^\s*the\s+([^\s]+)\s*$/i.exec(plainName(artist)), w = m && musicWords(m[1]).join('');
+  if (!w) return false;
+  const l = decodeEntities(raw).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’`´]/g, '').replace(/^\s*(?:[[(][^\])]*[\])]\s*)+/, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return !l.some((x, i) => x === w && l[i - 1] === 'the') && l[0] !== w;
+}
+
 // What a release is for this song: 'song', 'album', 'disco' (a collection by the artist) or '' for something else.
 function musicFit(rel, artist, title, album) {
   // "discography" is only what was searched for, not the name of an album: a collection stays a collection.
@@ -1235,6 +1244,7 @@ function musicFit(rel, artist, title, album) {
   if (video && !musicWords(title + ' ' + album).includes(video[0].toLowerCase())) return '';
   const have = musicWords(n), who = musicWords(artist);
   // A soundtrack or a compilation goes by its own name, without the artist.
+  if (who.length && lacksThe(raw, artist)) return '';
   if (!who.length) {
     const c = musicWords(plainName(album));
     // A DJ's mix has the song cut up between others.
@@ -1345,8 +1355,9 @@ function takes({ nzb, seeds, size, fit, format, site }, sure) {
   if (mb > 300) t *= 1 + (mb - 300) / 250; // a big album only when there's nothing smaller, however fast Usenet is
   // A site's number is often old, and one or two on it usually means nobody is left.
   if (!nzb && !sure) t = t * (seeds < 3 ? 5 : 2) + 60;
-  const [ok, bad] = learned.sites[site] ?? [0, 0];
-  return (t + 60) / Math.max(0.12, oddsOf(speedKey(nzb, seeds))) / Math.max(0.4, (ok + 6) / (ok + bad + 6));
+  // How often this site's copies really came in. One that TorBox itself sees plenty of people on is judged by that instead.
+  const [ok, bad] = learned.sites[site] ?? [0, 0], well = !nzb && sure && seeds > 4;
+  return (t + 60) / Math.max(0.12, oddsOf(speedKey(nzb, seeds))) / (well ? 1 : Math.max(0.12, (ok + 3) / (ok + bad + 3)));
 }
 const HUGE = 2e9, TOO_BIG = 3e9;
 // Everything by an artist, or anything that size: only when there's nothing smaller.
@@ -1635,7 +1646,7 @@ async function streamMusic(artist, title, album, base, fast, write, alive, wide 
 // Is a release by this artist, whatever it's called?
 function byThem(rel, artist) {
   const raw = decodeEntities(rel.title ?? '').trim().replace(/ {2,}/g, ' - ');
-  if (NOT_MUSIC.test(raw.replace(/[_.]+/g, ' ')) || /^\W*(va|various)\b/i.test(raw)) return false;
+  if (NOT_MUSIC.test(raw.replace(/[_.]+/g, ' ')) || /^\W*(va|various)\b/i.test(raw) || lacksThe(raw, artist)) return false;
   const parts = nameParts(raw.replace(/\./g, /\s/.test(raw) ? '.' : '_')), w = parts.map((x) => x[0]), who = musicWords(artist);
   for (let i = 0; i + who.length <= w.length; i++) {
     if (!who.every((x, k) => w[i + k] === x)) continue;
@@ -1647,7 +1658,21 @@ function byThem(rel, artist) {
 
 // Albums by the artist that don't say the song is on them: their list of files does.
 const insideKept = new Map(); // hash -> files
+const lookedIn = new Map(); // song -> { at, out, full }: the same albums aren't gone through again and again
+const quietUntil = new Map(); // hash -> until when TorBox isn't asked about it again: it couldn't tell
 async function lookInside(artist, title, album, rels, base, fast) {
+  const k = musicWords(artist).join(' ') + '|' + musicWords(plainName(title)).join(' '), had = lookedIn.get(k);
+  if (had && (had.full || fast) && Date.now() - had.at < 3 * 3600e3) {
+    const out = await had.out;
+    if (out.every((x) => !isDead(x.infoHash))) return out;
+  }
+  const out = lookInsideNow(artist, title, album, rels, base, fast);
+  lookedIn.set(k, { at: Date.now(), out, full: !fast });
+  out.catch(() => lookedIn.delete(k));
+  while (lookedIn.size > 1000) lookedIn.delete(lookedIn.keys().next().value);
+  return out;
+}
+async function lookInsideNow(artist, title, album, rels, base, fast) {
   const until = Date.now() + (fast ? 10000 : 90000); // somebody waiting for the song doesn't wait for this
   const s = { artist, title, album: album ?? '', ms: 0 }, out = [];
   const l = rels.filter((r) => !r.usenet && r.seeders > 0 && r.size > 5e6 && r.size < 1.5e9 && musicFit(r, artist, title, album) === '' && byThem(r, artist))
@@ -1663,15 +1688,17 @@ async function lookInside(artist, title, album, rels, base, fast) {
   for (let i = 0; i < src.length && out.length < 4 && Date.now() < until; i += 4) {
     await Promise.all(src.slice(i, i + 4).map(async ({ x, r }) => {
       if (!insideKept.has(x.infoHash)) {
+        if ((quietUntil.get(x.infoHash) ?? 0) > Date.now()) { why.silent++; return; }
         const live = await sharedBy(x.infoHash, x.kind === 'magnet' ? x.url : '');
         if (live?.seeds === 0) { why.dead = (why.dead ?? 0) + 1; line.dead.set(x.infoHash, Date.now()); return; }
-        if (!live) { why.silent++; return; }
+        if (!live) { why.silent++; quietUntil.set(x.infoHash, Date.now() + 6 * 3600e3); return; }
         if (!live.files.length) why.nofiles++;
         insideKept.set(x.infoHash, live.files);
       }
       if (hasSong(s, insideKept.get(x.infoHash), r.title ?? '')) out.push({ kind: x.kind, url: x.url, infoHash: x.infoHash, seeders: x.seeders, size: x.size, title: x.title, indexer: x.indexer, files: x.files, fit: 'album', format: musicFormat(r.title ?? ''), score: Math.round(musicScore(r, 'album')) });
     }));
   }
+  while (quietUntil.size > 3000) quietUntil.delete(quietUntil.keys().next().value);
   while (insideKept.size > 1500) insideKept.delete(insideKept.keys().next().value);
   if (l.length) console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), out.length ? 'is inside ' + JSON.stringify(out.map((x) => x.title.slice(0, 80))) : 'is not inside', l.length, 'albums,', src.length, 'readable', JSON.stringify(why), askedWhy.slice(0, 120), JSON.stringify(src.slice(0, 6).map(({ x }) => [x.title.slice(0, 50), (insideKept.get(x.infoHash) ?? []).length])));
   return out;
@@ -1811,7 +1838,7 @@ function changeLine(j) {
 
 const lineStatus = () => ({
   key: !!torboxKey(), paused: line.paused, full: line.fullUntil > Date.now(),
-  songs: Object.fromEntries([...line.songs.values()].map((s) => [s.id, [s.state, Math.max(0, ...s.dls.map((d) => d.last)), s.kind ?? '', s.dl ?? 0, s.got ?? '', s.file ?? null]])),
+  songs: Object.fromEntries([...line.songs.values()].map((s) => [s.id, [s.state, Math.max(0, ...s.dls.map((d) => d.last)), s.kind ?? '', s.dl ?? 0, s.got ?? '', s.file ?? null, s.state === 'none' ? s.why ?? '' : '']])),
 });
 
 // Which file inside a download is the song (the same rules as the app's): 0 is not it, 1 is exactly it.
@@ -2367,6 +2394,9 @@ async function startSong(s) {
   }
   // Only refused copies left: they get another chance later.
   if (Object.values(s.refused ?? {}).some((t) => t > Date.now()) && (s.rounds = (s.rounds ?? 0) + 1) < 4) { s.until = Date.now() + REFUSED_MS; return; }
+  // Why there's nothing: n no site has it, d nobody shares the copies there are, w what came in was something else.
+  const l = [...all.values()], gone = (c) => isDead(copyKey(c)) || (c.kind !== 'nzb' && !(c.seeders > 0));
+  s.why = !l.length ? (s.nobody ? 'd' : 'n') : s.nobody || l.some(gone) ? 'd' : 'w';
   giveUp(s);
 }
 const REFUSED_MS = Number(env('REFUSED_MS', '1800000'));
@@ -2551,7 +2581,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.6.3',
+  version: '2.7.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

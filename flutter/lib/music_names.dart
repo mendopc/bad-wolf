@@ -34,7 +34,7 @@ class Names {
       c = d;
     }
     if (all.isEmpty) return false;
-    if (cores.contains(all)) return true;
+    if (cores.contains(all) || cores.contains('the$all')) return true;
     final first = [for (final w in Meta.decode(artist).toLowerCase().split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))) if (w.isNotEmpty) w[0]].join();
     return sure && first.length > 2 && cores.skip(1).contains(first);
   }

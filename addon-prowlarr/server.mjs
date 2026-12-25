@@ -1404,7 +1404,7 @@ function sameBand(channel, artist, sure) {
   const all = musicWords(artist).join(''), cores = [];
   for (let c = musicWords(channel).join(''); c.length > 2; ) { cores.push(c); const d = c.replace(EXTRAS, ''); if (d === c) break; c = d; }
   if (!all) return false;
-  if (cores.includes(all)) return true;
+  if (cores.includes(all) || cores.includes('the' + all)) return true;
   const first = String(artist).toLowerCase().normalize('NFKD').split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((w) => w[0]).join('');
   return sure && first.length > 2 && cores.slice(1).includes(first); // From First to Last
 }
@@ -1424,10 +1424,12 @@ async function realArtist(artist, title, ms = 0, hurry = false) {
     return null;
   };
   let answered = false;
+  const seen = [];
   const plain = plainName(title), ways = [() => askApple('entity=song&limit=50&term=' + encodeURIComponent(artist + ' ' + plain), hurry), () => askApple('entity=song&limit=200&term=' + encodeURIComponent(plain), hurry), () => askDeezer('track:"' + plain.replace(/"/g, '') + '"'), () => askDeezer(artist + ' ' + plain)];
   for (const way of ways) {
     try {
-      const n = look(await way());
+      const hits = await way(), n = look(hits);
+      for (const x of hits) if (fits(x)) seen.push(x.artistName);
       answered = true;
       if (n) {
         learned.names[k] = n;
@@ -1438,6 +1440,7 @@ async function realArtist(artist, title, ms = 0, hurry = false) {
     } catch (_) {}
   }
   if (answered) nameTries.set(k, tries.add(tk));
+  console.error(new Date().toISOString(), 'music: nobody fits', JSON.stringify(artist), 'by', JSON.stringify(title), 'of', JSON.stringify([...new Set(seen)].slice(0, 12)));
   return artist;
 }
 
@@ -1612,7 +1615,7 @@ async function streamMusic(artist, title, album, base, fast, write, alive, wide 
   // Still nothing small: maybe it's on another album of theirs. TorBox knows what's in a download before it's fetched.
   let inside = 0;
   if ((small < 1 || wide) && alive() && torboxKey()) {
-    for (const x of await lookInside(who, title, album, [...seen.values()].filter((rel) => !sent.has(keyOf(rel)) || wide), base).catch(() => [])) {
+    for (const x of await lookInside(who, title, album, [...seen.values()].filter((rel) => !sent.has(keyOf(rel)) || wide), base).catch((e) => { console.error(new Date().toISOString(), 'music: could not look inside:', e.message); return []; })) {
       inside++;
       good++;
       small++;
@@ -1644,25 +1647,26 @@ async function lookInside(artist, title, album, rels, base) {
     .sort((a, b) => (b.seeders > 2) - (a.seeders > 2) || a.size - b.size).slice(0, 16);
   const src = (await Promise.all(l.map((r) => toSource(r, 'audiobook', base).then((x) => x?.infoHash?.length === 40 && { x, r }).catch(() => null)))).filter(Boolean)
     .filter(({ x }, i, all) => !isDead(x.infoHash) && all.findIndex((y) => y.x.infoHash === x.infoHash) === i);
-  if (!src.length) return out;
   const need = src.filter(({ x }) => !insideKept.has(x.infoHash));
   if (need.length) {
     const got = await torbox('/torrents/checkcached?format=list&list_files=true&hash=' + need.map(({ x }) => x.infoHash).join(',')).catch(() => []);
     for (const g of Array.isArray(got) ? got : Object.values(got ?? {})) if (g?.files?.length) insideKept.set(String(g.hash ?? '').toLowerCase(), g.files);
   }
+  const why = { silent: 0, nofiles: 0 };
   for (let i = 0; i < src.length && out.length < 4; i += 4) {
     await Promise.all(src.slice(i, i + 4).map(async ({ x, r }) => {
       if (!insideKept.has(x.infoHash)) {
         const live = await sharedBy(x.infoHash);
         if (live?.seeds === 0) { line.dead.set(x.infoHash, Date.now()); return; }
-        if (!live) return;
+        if (!live) { why.silent++; return; }
+        if (!live.files.length) why.nofiles++;
         insideKept.set(x.infoHash, live.files);
       }
       if (hasSong(s, insideKept.get(x.infoHash), r.title ?? '')) out.push({ kind: x.kind, url: x.url, infoHash: x.infoHash, seeders: x.seeders, size: x.size, title: x.title, indexer: x.indexer, files: x.files, fit: 'album', format: musicFormat(r.title ?? ''), score: Math.round(musicScore(r, 'album')) });
     }));
   }
   while (insideKept.size > 1500) insideKept.delete(insideKept.keys().next().value);
-  if (out.length) console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), 'is inside', JSON.stringify(out.map((x) => x.title.slice(0, 80))));
+  if (l.length) console.error(new Date().toISOString(), 'music', JSON.stringify(artist + ' - ' + title), out.length ? 'is inside ' + JSON.stringify(out.map((x) => x.title.slice(0, 80))) : 'is not inside', l.length, 'albums,', src.length, 'readable', JSON.stringify(why), JSON.stringify(src.slice(0, 6).map(({ x }) => [x.title.slice(0, 50), (insideKept.get(x.infoHash) ?? []).length])));
   return out;
 }
 
@@ -2531,7 +2535,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.6.0',
+  version: '2.6.1',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

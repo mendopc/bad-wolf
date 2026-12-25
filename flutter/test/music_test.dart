@@ -217,7 +217,7 @@ void main() {
   });
 
   test('the band behind a YouTube channel', () async {
-    for (final (c, a) in const [('takingbacksunday', 'Taking Back Sunday'), ('ReelBigFishVIDEOS', 'Reel Big Fish'), ('THURSDAYNJHC', 'Thursday'), ('PostalServiceBand', 'The Postal Service'), ('EVE6', 'Eve 6'), ('metricmusic', 'Metric'), ('goodcharlotte', 'Good Charlotte')]) {
+    for (final (c, a) in const [('takingbacksunday', 'Taking Back Sunday'), ('ReelBigFishVIDEOS', 'Reel Big Fish'), ('THURSDAYNJHC', 'Thursday'), ('PostalServiceBand', 'The Postal Service'), ('EVE6', 'Eve 6'), ('metricmusic', 'Metric'), ('goodcharlotte', 'Good Charlotte'), ('thewonderyearsband', 'The Wonder Years')]) {
       expect(Names.same(c, a), isTrue, reason: c);
     }
     expect(Names.same('fftlvideos', 'From First to Last'), isFalse);

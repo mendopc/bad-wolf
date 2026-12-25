@@ -1202,8 +1202,30 @@ function plainName(t) {
 
 const NOT_MUSIC = /\b(2160p|1080p|1080i|720p|480p|x26[45]|h ?26[45]|hevc|blu-?ray|bdrip|dvdrip|dvd9|web-?dl|webrip|hdtv|music video|videoclip|audiobook|unabridged|m4b|karaoke|tribute|ringtones?|sheet music|songbook|guitar pro)\b/i;
 
+// "Damien Rice - O" isn't by Damien: another name goes on right behind the artist's. Not when that's the album or the song
+// ("Drake Her Loss"), somebody they made it with ("Future & Juice WRLD"), or only says what it is ("Drake Discography").
+const SAYS_WHAT = /^(\d+|\d+(cd|kbps|bit|khz)|discogra\w*|collection|complete|anthology|all|studio|essentials?|greatest|best|hits|full|albums?|mp3|flac|m4a|aac|alac|web|cds?|lossless|deluxe|very|ultimate|definitive|singles?|eps?|lps?|music|rap|hip|hop|pop|rock|of|by|v0|vbr|cbr|kbps|remaster(ed)?|official|new|ost|soundtrack|live|unreleased|leaks?|mixtapes?|expanded|edition|explicit|retail|vinyl|torrent|feat|ft|featuring|with|x|vs|presents?|s)$/;
+function otherArtist(raw, who, title, album) {
+  const spaced = /\s/.test(raw.trim()), parts = nameParts(raw.replace(/\./g, spaced ? '.' : '_')), w = parts.map((x) => x[0]);
+  const bits = raw.split(/[\s_.]+/), a = musicWords(plainName(album));
+  for (let i = 0; i < bits.length; i++) {
+    if (musicWords(bits[i]).join('') !== who) continue;
+    if (/[,&+/]$/.test(bits[i]) || /^([&+x,/]|and|y|feat|ft|featuring|with|vs|presents)$/i.test(bits[i + 1] ?? '')) return false;
+  }
+  let seen = false;
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] !== who) continue;
+    seen = true;
+    const next = w[i + 1];
+    if (next === undefined || parts[i + 1][1] !== parts[i][1] || SAYS_WHAT.test(next) || next === who || next === a[0] || titleWays(title).some((t) => t[0] === next)) return false;
+  }
+  return seen;
+}
+
 // What a release is for this song: 'song', 'album', 'disco' (a collection by the artist) or '' for something else.
 function musicFit(rel, artist, title, album) {
+  // "discography" is only what was searched for, not the name of an album: a collection stays a collection.
+  if (/^discograph\w*$/i.test((album ?? '').trim())) album = '';
   const raw = decodeEntities(rel.title ?? '');
   const n = raw.replace(/[_.]+/g, ' ');
   const video = NOT_MUSIC.exec(n);
@@ -1238,6 +1260,7 @@ function musicFit(rel, artist, title, album) {
     for (let i = 0; i + who.length <= w.length && !ok; i++) ok = who.every((x, k) => w[i + k] === x) && (fine(i) || who.length > 2);
     if (!ok) return '';
   }
+  if (who.length === 1 && at >= 0 && otherArtist(raw, who[0], title, album)) return '';
   const rest = at < 0 ? have.slice(first) : [...have.slice(0, at), '|', ...have.slice(at + who.length)];
   const ways = titleWays(title), a = musicWords(plainName(album));
   const mb = (rel.size ?? 0) / 1e6;
@@ -1594,6 +1617,12 @@ function changeLine(j) {
   if ((j.rank ?? 9) < 2) usedAt = Date.now();
   if ((j.rank ?? 9) < 2) setTimeout(() => workLine().catch(() => {}), 50); // somebody is waiting for it
   for (const id of Array.isArray(j.remove) ? j.remove : []) line.songs.delete(id); // what TorBox is already fetching still comes in
+  // Taken out by you: what's still on its way for it stops too, unless another song waits for the same download.
+  for (const id of Array.isArray(j.drop) ? j.drop : []) {
+    const s = line.songs.get(id);
+    line.songs.delete(id);
+    for (const d of s?.dls ?? []) dropDownload(d).catch(() => {});
+  }
   if (typeof j.top === 'string' && line.songs.has(j.top)) line.songs.get(j.top).at = 0;
   if (typeof j.paused === 'boolean') line.paused = j.paused;
   saveLine();
@@ -1820,7 +1849,25 @@ async function sendCopy(c, onlyCached, before = null) {
   return { kind: usenet ? 'usenet' : 'torrents', id };
 }
 
+// The song, but another cut of it: a radio edit of 2:45 for the 3:41 you picked. Kept aside while a closer one is looked for.
+const farOff = (s, f) => s.ms > 0 && f?.ms > 0 && Math.abs(f.ms - s.ms) > Math.max(20000, s.ms * 0.1);
+const NEAR_MS = Number(env('NEAR_MS', '900000'));
+function keepNear(s, x, f, facts) {
+  const off = Math.abs(facts.ms - s.ms);
+  if (s.near && s.near.off <= off) return;
+  s.near = { kind: x.kind, id: x.id, file: { id: f.id, name: f.name ?? f.short_name ?? '', size: f.size ?? 0 }, off, at: s.near?.at ?? Date.now() };
+  console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), 'has another cut of', Math.round(facts.ms / 1000) + ' s instead of', Math.round(s.ms / 1000) + ' s, looking for a closer one');
+}
+// Nothing closer turned up: then that one it is.
+function takeNear(s) {
+  const n = s.near, x = n && box.get(n.kind + ':' + n.id);
+  if (!x || !isDone(x)) return false;
+  finish(s, n.kind, n.id, undefined, n.file);
+  return true;
+}
+
 function finish(s, kind, id, key, file) {
+  delete s.near;
   s.state = 'ready';
   s.kind = kind;
   s.dl = id;
@@ -1986,8 +2033,9 @@ async function identify(s, x) {
   let maybe = null;
   for (const { f } of named.slice(0, 4)) {
     const facts = await factsOf(x.kind, x.id, f), v = judge(s, facts, nameOf(f) + ' ' + (x.name ?? ''));
-    if (v > 0) return f;
-    if (v === 0) maybe ??= f;
+    if (v >= 0 && farOff(s, facts)) keepNear(s, x, f, facts);
+    else if (v > 0) return f;
+    else if (v === 0) maybe ??= f;
     else console.error(new Date().toISOString(), 'line', JSON.stringify(s.title), 'is not', JSON.stringify(nameOf(f).slice(-70)), 'which says', JSON.stringify([facts.artist, facts.title, Math.round(facts.ms / 1000) + ' s']));
   }
   if (maybe) return maybe;
@@ -2000,7 +2048,10 @@ async function identify(s, x) {
   for (let i = 0; i < Math.min(blank.length, 60); i += 5) {
     const got = await Promise.all(blank.slice(i, i + 5).map(async (f) => ({ f, facts: await factsOf(x.kind, x.id, f) })));
     for (const { f, facts } of got) {
-      if (judge(s, facts, x.name ?? '') > 0) return f;
+      if (judge(s, facts, x.name ?? '') > 0) {
+        if (!farOff(s, facts)) return f;
+        keepNear(s, x, f, facts);
+      }
       // Nothing written in it: the right number and the right length together are enough.
       if (facts && !facts.title && no && numOf(f) === no[1] && s.ms > 0 && facts.ms > 0 && Math.abs(facts.ms - s.ms) < 5000) byNumber = f;
     }
@@ -2075,6 +2126,8 @@ async function startSong(s) {
       }
     }
   }
+  // Another cut of it is there already: that one, unless the right one can be had soon.
+  if (s.near && (!best || best.secs > (pressing(s) ? 300 : 1800) || Date.now() - s.near.at > NEAR_MS) && takeNear(s)) return;
   // A copy TorBox won't take isn't waited for: on to the next one, and that one again in half an hour.
   for (let turn = 0; turn < 4; turn++) {
     if (!best) best = await firstIn(small().filter((c) => !slow(c)), HUGE);
@@ -2123,6 +2176,7 @@ const REFUSED_MS = Number(env('REFUSED_MS', '1800000'));
 
 // Not found: unless a copy that did come in for a part is still there to go on with.
 function giveUp(s) {
+  if (takeNear(s)) return;
   if ((s.slow ?? []).some((k) => !s.bad.includes(k)) && (s.again = (s.again ?? 0) + 1) <= 6) {
     s.tries = 0;
     s.state = 'wait';
@@ -2148,6 +2202,11 @@ async function lookLine() {
     // Now and then: did something else bring it in meanwhile?
     if (Date.now() - shelfAt > 5 * 60000) { shelfAt = Date.now(); for (const s of get) await inBox(s); }
     for (const s of get) {
+      // Long enough: the other cut of it that's in will do.
+      if (s.near && Date.now() - s.near.at > NEAR_MS && s.dls.every((d) => d.last < 0.5)) {
+        const l = s.dls;
+        if (takeNear(s)) { for (const d of l) await dropDownload(d); continue; }
+      }
       for (const d of [...s.dls]) {
         const x = box.get(d.kind + ':' + d.id);
         const p = x ? (x.progress > 1 ? x.progress / 100 : x.progress ?? 0) : 0;
@@ -2247,7 +2306,7 @@ async function startNext() {
         // TorBox or a site had a hiccup: the same copy again in a bit.
         s.until = Date.now() + (lostTouch(e) ? 30000 : 60000 * Math.min(10, 1 + (s.slips = (s.slips ?? 0) + 1)));
         if (!lostTouch(e) && s.slips % 4 === 0) s.tries++;
-        if (s.tries > 5) { s.state = 'none'; s.at = Date.now(); }
+        if (s.tries > 5 && !takeNear(s)) { s.state = 'none'; s.at = Date.now(); }
         console.error(new Date().toISOString(), 'line', JSON.stringify(s.artist + ' - ' + s.title), e.message);
       }
     } finally {
@@ -2295,7 +2354,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.9',
+  version: '2.5.0',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

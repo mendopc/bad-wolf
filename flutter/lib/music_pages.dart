@@ -12,6 +12,7 @@ import 'menu.dart';
 import 'music.dart';
 import 'music_bits.dart';
 import 'music_find.dart';
+import 'music_fresh.dart';
 import 'music_player.dart';
 import 'music_web.dart';
 import 'player.dart';
@@ -1155,9 +1156,14 @@ class _ListPageState extends State<ListPage> {
                               })
                             : _Tile(Icons.library_add_outlined, 'Add to Library', C.text, () => saveWeb(context, widget.web!, false))),
                     const SizedBox(width: 9),
-                    Expanded(child: _Tile(p != null ? Icons.merge : Icons.playlist_add, p != null ? 'Combine' : 'Add all to\u2026', C.text, () => p != null ? openMusic(context, CombinePage(first: p.id)) : addSheet(context, l))),
+                    Expanded(
+                      child: p != null
+                          ? _Tile(Icons.auto_awesome, Fresh.on(p.id) ? 'Enhance is on' : 'Enhance', Fresh.on(p.id) ? C.amber : C.text, () => toggleFresh(context, p), on: Fresh.on(p.id))
+                          : _Tile(Icons.playlist_add, 'Add all to\u2026', C.text, () => addSheet(context, l)),
+                    ),
                   ]),
                 )),
+                if (p != null) _box(FreshLine(p)),
                 _box(Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 6), child: ListProgress(l, keep: p?.keep ?? false))),
                 if (p?.keep != true) _box(ReadyAll(l, name: name)),
               ],
@@ -1250,10 +1256,12 @@ class _Tile extends StatelessWidget {
   final String name;
   final Color color;
   final VoidCallback onTap;
-  const _Tile(this.icon, this.name, this.color, this.onTap);
+  final bool? on; // for one that's a switch
+  const _Tile(this.icon, this.name, this.color, this.onTap, {this.on});
   @override
-  Widget build(BuildContext context) => Material(
-        color: const Color(0xB31C232E),
+  Widget build(BuildContext context) => Semantics(button: true, toggled: on, child: _body());
+  Widget _body() => Material(
+        color: on == true ? color.withValues(alpha: 0.2) : const Color(0xB31C232E),
         borderRadius: BorderRadius.circular(15),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -1271,6 +1279,48 @@ class _Tile extends StatelessWidget {
           ),
         ),
       );
+}
+
+// ---------- new songs picked for a playlist ----------
+
+class FreshPage extends StatelessWidget {
+  final Playlist list;
+  const FreshPage(this.list, {super.key});
+  @override
+  Widget build(BuildContext context) => MuWatch((c) {
+        final all = Fresh.pool(list.id), l = [...all.where(Tunes.playable), ...all.where((s) => !Tunes.playable(s))];
+        return _Page(art: list.art.isNotEmpty ? list.art : (l.firstOrNull?.art ?? ''), slivers: [
+          _box(Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(left: 8), child: IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back_ios_new, size: 21), onPressed: () => Navigator.of(context).maybePop())))),
+          _box(Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('New for you', style: TextStyle(color: C.text, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
+              Text('Picked to go with "${list.name}". Tap one to hear it, + to add it.', style: dim),
+            ]),
+          )),
+          if (l.isEmpty) _box(const EmptyNote(Icons.auto_awesome, 'Nothing picked yet', 'It looks for new songs while you play the playlist.')),
+          SliverList.builder(
+            itemCount: l.length,
+            itemBuilder: (_, i) {
+              final s = l[i], (st, _) = Mu.step(s);
+              return ListTile(
+                contentPadding: const EdgeInsets.only(left: 20, right: 6),
+                leading: Art(s.art, size: 52),
+                title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
+                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
+                  if (st != Stage.none) Padding(padding: const EdgeInsets.only(top: 4), child: StageBadge(s)),
+                ]),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: 'Add to ${list.name}', icon: const Icon(Icons.add_circle, color: C.accent, size: 27), onPressed: () => addTo(context, list, [s])),
+                  IconButton(tooltip: 'Not for me', icon: const Icon(Icons.close, color: C.muted, size: 21), onPressed: () => Fresh.no(list.id, s)),
+                ]),
+                onTap: () => Tunes.play(l, first: s, name: 'New for ${list.name}', mix: false),
+              );
+            },
+          ),
+        ]);
+      });
 }
 
 // ---------- an album, an artist ----------
@@ -1792,14 +1842,17 @@ class MusicMini extends StatelessWidget {
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                            Row(children: [
+                              if (Tunes.isNew(s)) const Padding(padding: EdgeInsets.only(right: 5), child: newMark),
+                              Flexible(child: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 14.5, fontWeight: FontWeight.w600))),
+                            ]),
                             Text(note ?? (Tunes.starting.value ? 'Finding the best copy\u2026' : s.artist), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: note != null ? C.amber : C.muted, fontSize: 12.5)),
                           ]),
                         ),
                         if (loose)
                           TextButton(
                             style: TextButton.styleFrom(backgroundColor: C.accent, foregroundColor: Colors.black, minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 13), tapTargetSize: MaterialTapTargetSize.padded, shape: const StadiumBorder()),
-                            onPressed: () => addSheet(context, [s]),
+                            onPressed: () => Tunes.isNew(s) ? addTo(context, Mu.list(Tunes.fromId)!, [s]) : addSheet(context, [s]),
                             child: const Text('Add', style: TextStyle(fontWeight: FontWeight.w700)),
                           ),
                         PlayPause(
@@ -1933,14 +1986,15 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                             borderRadius: BorderRadius.circular(16),
                             clipBehavior: Clip.antiAlias,
                             child: InkWell(
-                              onTap: () => addSheet(context, [s]),
+                              onTap: () => Tunes.isNew(s) ? addTo(context, Mu.list(Tunes.fromId)!, [s]) : addSheet(context, [s]),
+                              onLongPress: () => addSheet(context, [s]),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
                                 child: Row(children: [
-                                  Icon(own.isEmpty ? Icons.playlist_add : Icons.playlist_add_check, color: own.isEmpty ? Colors.black : C.text),
+                                  Icon(Tunes.isNew(s) ? Icons.auto_awesome : (own.isEmpty ? Icons.playlist_add : Icons.playlist_add_check), color: own.isEmpty ? Colors.black : C.text),
                                   const SizedBox(width: 12),
                                   Expanded(
-                                    child: Text(own.isEmpty ? 'Add to a playlist' : 'In ${own.first.name}${own.length > 1 ? ' and ${own.length - 1} more' : ''}',
+                                    child: Text(Tunes.isNew(s) ? 'New song. Add it to ${Mu.list(Tunes.fromId)?.name ?? 'the playlist'}' : own.isEmpty ? 'Add to a playlist' : 'In ${own.first.name}${own.length > 1 ? ' and ${own.length - 1} more' : ''}',
                                         maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: own.isEmpty ? Colors.black : C.text, fontWeight: FontWeight.w700, fontSize: 15)),
                                   ),
                                 ]),
@@ -2046,7 +2100,10 @@ class _UpNext extends StatelessWidget {
         child: ListTile(
           contentPadding: const EdgeInsets.only(left: 20, right: 6),
           leading: Art(l[i].art, size: 46),
-          title: Text(l[i].title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+          title: Row(children: [
+            if (Tunes.isNew(l[i])) const Padding(padding: EdgeInsets.only(right: 6), child: newMark),
+            Flexible(child: Text(l[i].title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+          ]),
           subtitle: Row(children: [
             Flexible(child: Text(l[i].artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFD5DBE5), fontSize: 13))),
             const SizedBox(width: 8),

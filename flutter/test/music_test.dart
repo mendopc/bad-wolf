@@ -6,6 +6,8 @@ import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/music.dart';
 import 'package:bad_wolf/music_bits.dart';
 import 'package:bad_wolf/music_check.dart';
+import 'package:bad_wolf/music_find.dart' as mf;
+import 'package:bad_wolf/music_fresh.dart';
 import 'package:bad_wolf/music_gain.dart';
 import 'package:bad_wolf/music_pages.dart';
 import 'package:bad_wolf/music_player.dart';
@@ -13,6 +15,8 @@ import 'package:bad_wolf/music_web.dart';
 import 'package:bad_wolf/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Song s(String t, String a, {String album = '', int ms = 200000, String id = ''}) => Song.of(t, a, album: album, ms: ms, id: id);
@@ -247,6 +251,94 @@ void main() {
     expect(p.songs, ['a5', b.id]);
   });
 
+  test('new songs come after every three of yours, never two together', () {
+    expect(Fresh.spots([0, 0, 0, 0, 0, 0, 0], 0, 2), [3, 6]);
+    expect(Fresh.spots([0, 0, 0, 0], 3, 2), [0, 3]);
+    expect(Fresh.spots([0, 1, 1, 0, 0, 0], 0, 1), [5]); // ones that can't play yet don't count
+    expect(Fresh.spots([0, 2, 0, 0, 0, 0], 2, 2), [5]);
+    expect(Fresh.spots([0, 2, 0, 0, 2, 0], 0, 2), isEmpty); // two are standing there already
+    expect(Fresh.spots([], 3, 2), [0]);
+    expect(Fresh.spots([2, 0], 3, 2), isEmpty);
+  });
+
+  // The way Deezer answers: who goes with whom, and their songs.
+  http.Client web({bool deezer = true}) => MockClient((r) async {
+        final u = r.url;
+        http.Response j(Object o) => http.Response(jsonEncode(o), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+        Map track(String t, String a, [int secs = 200]) => {'id': 1, 'title': t, 'duration': secs, 'artist': {'id': 9, 'name': a}, 'album': {'id': 3, 'title': 'LP', 'cover_big': 'https://x.test/c.jpg'}};
+        const id = {'one': 1, 'two': 2}, name = {11: 'Both Like', 12: 'Only One', 13: 'Only Two'};
+        if (u.host == 'api.deezer.com') {
+          if (!deezer) return http.Response('{"error":{"message":"Quota limit exceeded"}}', 200);
+          final p = u.path.split('/');
+          if (u.path == '/search/artist') {
+            final q = u.queryParameters['q']!.toLowerCase();
+            return j({'data': [{'id': 99, 'name': '$q tribute band'}, if (id[q] != null) {'id': id[q], 'name': q.toUpperCase()}]});
+          }
+          if (p.last == 'related') return j({'data': [{'id': p[2] == '1' ? 12 : 13, 'name': name[p[2] == '1' ? 12 : 13]}, {'id': 11, 'name': name[11]}]});
+          if (p.last == 'radio') return j({'data': [track('Mine Already', 'One'), track('Radio Song', 'Radio Man')]});
+          if (p.last == 'top') {
+            final n = name[int.parse(p[2])]!;
+            return j({'data': [for (var i = 0; i < 5; i++) track('$n Hit $i', n), track('$n Hit (Live)', n), track('$n Skit', n, 20)]});
+          }
+        }
+        if (u.host == 'musicbrainz.org') return j({'artists': [{'id': 'mb-${u.queryParameters['query']!.toLowerCase().contains('one') ? 1 : 2}', 'name': u.queryParameters['query']!.contains('One') ? 'One' : 'Two'}]});
+        if (u.host == 'api.listenbrainz.org') return j({'mb-x': [{'recording_mbid': 'r', 'similar_artist_mbid': 's', 'similar_artist_name': 'Brainy', 'total_listen_count': 4}]});
+        if (u.host == 'itunes.apple.com') return j({'results': [{'kind': 'song', 'trackId': 501, 'trackName': 'Smart Song', 'artistName': 'Brainy', 'collectionName': 'B', 'trackTimeMillis': 200000}]});
+        return http.Response('', 404);
+      });
+
+  test('Enhance: who goes with several of your artists comes first, and nothing you have or sent away', () async {
+    final p = Mu.create('P', [s('Mine Already', 'One'), s('B', 'One'), s('C', 'Two'), s('D', 'Two')]);
+    Net.client = web();
+    {
+      final l = await Fresh.find(p);
+      expect(l.map((x) => x.artist).take(4).toSet(), {'Both Like', 'Only One', 'Only Two', 'Radio Man'});
+      expect(l.any((x) => x.title == 'Mine Already'), isFalse);
+      expect(l.any((x) => x.title.contains('Live') || x.title.contains('Skit')), isFalse);
+      expect(l.where((x) => x.artist == 'Both Like').length, 2);
+      expect(l.first.artist, isNot('Only One'));
+      final less = await Fresh.find(p, not: {l.first.key});
+      expect(less.any((x) => x.key == l.first.key), isFalse);
+      expect(l.first.art, 'https://x.test/c.jpg');
+      expect(l.first.ms, 200000);
+    }
+  });
+
+  test('Enhance: when Deezer doesn\u2019t answer, the other list is used', () async {
+    final p = Mu.create('P', [s('A', 'One'), s('B', 'One'), s('C', 'Two')]);
+    Net.client = web(deezer: false);
+    final l = await Fresh.find(p);
+    expect(l.map((x) => x.title), ['Smart Song']);
+  });
+
+  test('a song that leaves its last playlist leaves the line, unless Undo brings it back', () async {
+    final a = s('Go', 'One'), b = s('Stay', 'One'), p = Mu.create('P', [a, b]);
+    for (final x in [a, b]) {
+      mf.Finder.waits[x.id] = [mf.Wait('torrents', 1, Mu.now, ['k'])];
+    }
+    mf.Finder.restore();
+    final before = List<String>.from(p.songs);
+    Mu.drop(p, [b.id]);
+    p.songs = before; // Undo
+    Mu.drop(p, [a.id]);
+    await Future<void>.delayed(const Duration(milliseconds: 7300));
+    expect(mf.Finder.coming(a), isFalse);
+    expect(mf.Finder.coming(b), isTrue);
+    mf.Finder.waits.clear();
+  });
+
+  test('copies that were sent away for a length of 0:00 may come back', () async {
+    final a = s('1985', 'Bowling For Soup');
+    Mu.create('P', [a]);
+    Mu.looks[a.id] = ('x', Mu.now);
+    mf.Finder.markBad(a, 'k1');
+    Problems.add('Music', 'Bowling For Soup - 1985: a copy of 0:00 instead of 3:13, looking for another');
+    Store.p.remove('mu_zero');
+    mf.Finder.restore();
+    expect(mf.Finder.isBad(a, 'k1'), isFalse);
+    expect(Mu.looks.containsKey(a.id), isFalse);
+  });
+
   void fill() {
     final l = [for (var i = 0; i < 14; i++) s('A Song With Quite a Long Name Number $i', 'An Artist With a Rather Long Name ${i % 4}', album: 'Album $i', id: 'a$i')];
     final p = Mu.create('A Playlist With a Very Long Name Indeed for a Phone', l, keep: true, by: 'Somebody');
@@ -274,11 +366,55 @@ void main() {
       expect(t.takeException(), isNull);
     }
     await done(t);
-    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const MusicStats(), const SmartPage(0), const SmartPage(3), const MusicDownloads(), const CarPage(), const MusicPlayerPage()]) {
+    for (final w in <Widget>[ListPage(Mu.lists.last), const CombinePage(), OrderPage(Mu.lists.last), const MusicSettings(), const MusicStats(), const SmartPage(0), const SmartPage(3), FreshPage(Mu.lists.last), const MusicDownloads(), const CarPage(), const MusicPlayerPage()]) {
       await phone(t, Scaffold(body: w));
       expect(t.takeException(), isNull, reason: '$w');
       await done(t);
     }
+  });
+
+  testWidgets('a message with an Undo button goes away by itself', (t) async {
+    fill();
+    await phone(t, Scaffold(body: ListPage(Mu.lists.last)));
+    say(t.element(find.byType(ListPage)), 'Removed', undo: () {});
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text('Undo'), findsOneWidget);
+    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Undo'), findsNothing);
+    await done(t);
+  });
+
+  testWidgets('the Enhance switch, and taking a song out from the Downloads page', (t) async {
+    fill();
+    final p = Mu.lists.last;
+    Net.client = MockClient((_) async => http.Response('', 404));
+    {
+      await phone(t, Scaffold(body: ListPage(p)));
+      expect(find.text('Combine'), findsNothing);
+      await t.tap(find.text('Enhance'));
+      await t.pump(const Duration(milliseconds: 600));
+      expect(Fresh.on(p.id), isTrue);
+      expect(find.text('Enhance is on'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pump(const Duration(seconds: 6));
+      await t.tap(find.text('Enhance is on'));
+      await t.pump(const Duration(milliseconds: 600));
+      expect(Fresh.on(p.id), isFalse);
+      await done(t);
+    }
+    final x = Mu.of(p)[2];
+    mf.Finder.waits[x.id] = [mf.Wait('torrents', 1, Mu.now, ['k'])];
+    await phone(t, Scaffold(body: Builder(builder: (c) => TextButton(onPressed: () => songMenu(c, x), child: const Text('open')))));
+    await t.tap(find.text('open'));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text('Take out of the line'), findsOneWidget);
+    expect(find.textContaining('Remove from "Gym"', skipOffstage: false), findsOneWidget);
+    await t.tap(find.text('Take out of the line'));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(mf.Finder.coming(x), isFalse);
+    expect(p.songs, contains(x.id));
+    await done(t);
   });
 
   testWidgets('long press on a song and on a playlist, and adding to a new playlist', (t) async {

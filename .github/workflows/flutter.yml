@@ -1,9 +1,9 @@
-name: Build Flutter app (Android + iPhone)
+name: Build the Android app and publish it
 
 on:
   push:
     branches: [main]
-    paths: ['flutter/**', '.github/workflows/flutter.yml', '.github/workflows/ios.yml']
+    paths: ['flutter/**', '.github/workflows/flutter.yml']
   workflow_dispatch:
 
 concurrency:
@@ -68,19 +68,8 @@ jobs:
           name: apk
           path: BadWolf.apk
 
-  ios:
-    # Every kind of Mac at once: GitHub sometimes has none of one kind for hours. A request nobody answers ends itself
-    # after 15 minutes, so the release waits that long at most.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26-intel, macos-15-intel, macos-15, macos-26, xcode-27]
-    uses: ./.github/workflows/ios.yml
-    with:
-      os: ${{ matrix.os }}
-
   # Files are replaced one by one on a release that stays up. (Deleting it first once left nothing to download when
-  # GitHub then refused to make the new one.) Android doesn't wait for the iPhone.
+  # GitHub then refused to make the new one.) The iPhone app is built by Codemagic (codemagic.yaml), not here.
   release:
     needs: android
     runs-on: ubuntu-latest
@@ -98,8 +87,8 @@ jobs:
             gh release upload flutter BadWolf.apk --clobber
           else
             # From the newest main: GitHub refuses an older commit when the workflows changed since.
-            gh release create flutter BadWolf.apk --target main --title "Bad Wolf for Android and iPhone" \
-              --notes "BadWolf.apk installs on Android. BadWolf.ipa is unsigned: install it with SideStore, which signs it with your Apple ID."
+            gh release create flutter BadWolf.apk --target main --title "Bad Wolf for Android" \
+              --notes "BadWolf.apk installs on Android."
           fi
           # GitHub sometimes leaves a new release as a hidden draft. Make sure anyone can see it, or fail loudly.
           for n in 1 2 3 4 5 6; do
@@ -109,26 +98,3 @@ jobs:
           done
           echo "::error::The release is still hidden. Publish it by hand on the Releases page."
           exit 1
-
-  release-iphone:
-    needs: [release, ios]
-    if: always() && needs.release.result == 'success'
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      # Each build lands in its own folder. (Merging them wrote two BadWolf.ipa files over each other and corrupted it.)
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: ipa-*
-      - name: Publish iPhone
-        run: |
-          for f in ipa-*/BadWolf.ipa; do
-            if [ -f "$f" ] && unzip -tq "$f" >/dev/null 2>&1; then
-              cp "$f" BadWolf.ipa
-              gh release upload flutter BadWolf.ipa --clobber
-              exit 0
-            fi
-          done
-          echo "::warning::GitHub had no Mac for the iPhone build this time, so the iPhone file is unchanged."

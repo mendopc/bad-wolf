@@ -3,6 +3,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 
 import 'music.dart';
 import 'music_find.dart';
+import 'music_fresh.dart';
 import 'music_pages.dart';
 import 'music_player.dart';
 import 'music_web.dart';
@@ -254,6 +255,7 @@ void say(BuildContext context, String msg, {VoidCallback? undo, String act = 'Un
     ..showSnackBar(SnackBar(
       content: Text(msg),
       behavior: SnackBarBehavior.floating,
+      persist: false, // one with a button would stay until it's tapped
       duration: Duration(milliseconds: undo == null ? 2600 : 5000),
       action: undo == null ? null : SnackBarAction(label: act, textColor: C.accent, onPressed: undo),
     ));
@@ -455,6 +457,71 @@ Future<void> newList(BuildContext context, List<Song> l, {String name = ''}) asy
   say(context, l.isEmpty ? '"${p.name}" created' : '"${p.name}" created with ${many(p.songs.length)}', act: 'Keep on phone', undo: () => Mu.keepList(p, true));
 }
 
+/// Takes a song out of a playlist, whichever number it has in there.
+void removeFrom(BuildContext context, Playlist p, Song s) {
+  final before = List<String>.from(p.songs);
+  Mu.drop(p, [for (final id in p.songs) if (id == s.id || (Mu.songs[id]?.same(s) ?? false)) id]);
+  say(context, 'Removed from "${p.name}"', undo: () {
+    p.songs = before;
+    Mu.save(['lists']);
+    Mu.onKeep();
+  });
+}
+
+// ---------- new songs that go with a playlist ----------
+
+/// The small star on a song that was picked for the playlist.
+const newMark = Icon(Icons.auto_awesome, size: 15, color: C.amber);
+
+/// Turns "Enhance" on or off for a playlist.
+void toggleFresh(BuildContext context, Playlist p) {
+  final on = !Fresh.on(p.id);
+  if (on && p.songs.length < 3) {
+    say(context, 'Add at least 3 songs first, so there\u2019s something to go by');
+    return;
+  }
+  Fresh.turn(p, on);
+  say(context, on ? 'New songs like these will play in between yours' : 'Only your own songs play now');
+}
+
+/// Under the buttons of a playlist while "Enhance" is on: how it's doing, and the way to the songs.
+class FreshLine extends StatelessWidget {
+  final Playlist list;
+  const FreshLine(this.list, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    if (!Fresh.on(list.id)) return const SizedBox.shrink();
+    final n = Fresh.pool(list.id).length, ready = Fresh.ready(list.id).length, bad = Fresh.trouble(list.id), busy = Fresh.busy(list.id);
+    final words = Mu.offline
+        ? 'Enhance needs a connection'
+        : n == 0
+            ? (busy ? 'Finding songs like these\u2026' : (bad.isNotEmpty ? bad : 'Finds new songs when you play this playlist'))
+            : ready == 0
+                ? '${many(n, 'new song')} picked, getting the first ones ready'
+                : '${many(n, 'new song')} picked, $ready ready. One plays after every ${Fresh.every} of yours.';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 11, 20, 0),
+      child: Material(
+        color: C.amber.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: n == 0 ? null : () => openMusic(context, FreshPage(list)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(children: [
+              busy && ready == 0 ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2, color: C.amber)) : newMark,
+              const SizedBox(width: 11),
+              Expanded(child: Text(words, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.3))),
+              if (n > 0) const Icon(Icons.chevron_right, color: C.muted, size: 20),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ---------- long-press menus ----------
 
 void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onSelect}) {
@@ -486,15 +553,14 @@ void songMenu(BuildContext context, Song s, {Playlist? inList, VoidCallback? onS
         }),
         _item(c, Icons.playlist_add, 'Add to a playlist', () => addSheet(context, [s])),
         if (inList != null)
-          _item(c, Icons.playlist_remove, 'Remove from this playlist', () {
-            final before = List<String>.from(inList.songs);
-            Mu.drop(inList, [s.id]);
-            say(context, 'Removed from "${inList.name}"', undo: () {
-              inList.songs = before;
-              Mu.save(['lists']);
-              Mu.onKeep();
-            });
-          }, color: C.red),
+          _item(c, Icons.playlist_remove, 'Remove from this playlist', () => removeFrom(context, inList, s), color: C.red)
+        else
+          for (final p in Mu.holding(s).take(3)) _item(c, Icons.playlist_remove, 'Remove from "${p.name}"', () => removeFrom(context, p, s), color: C.red),
+        if (Finder.coming(s) && (st == Stage.queued || st == Stage.getting))
+          _item(c, Icons.cancel_outlined, 'Take out of the line', () {
+            Finder.takeOut(s);
+            say(context, '"${s.title}" isn\u2019t being fetched any more');
+          }, sub: Mu.holding(s).isEmpty ? '' : 'It stays in your playlist'),
         if (byList)
           _item(c, Icons.check_circle, 'Kept on this phone', () => say(context, 'It\u2019s saved as part of a playlist, or because you play it a lot'), sub: 'As part of a playlist')
         else

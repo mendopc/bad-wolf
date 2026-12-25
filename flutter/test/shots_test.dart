@@ -21,6 +21,8 @@ import 'package:bad_wolf/music.dart';
 import 'package:bad_wolf/music_pages.dart';
 import 'package:bad_wolf/music_player.dart';
 import 'package:bad_wolf/music_bits.dart';
+import 'package:bad_wolf/music_fresh.dart';
+import 'package:bad_wolf/reader.dart';
 import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -46,6 +48,9 @@ Future<void> fonts() async {
     g.addFont(x.readAsBytes().then((b) => ByteData.sublistView(b)));
   }
   await g.load();
+  for (final n in ['Literata', 'Bitter', 'Merriweather', 'Atkinson', 'OpenDyslexic']) {
+    await (FontLoader(n)..addFont(File('assets/fonts/$n-Regular.${n == 'OpenDyslexic' ? 'otf' : 'ttf'}').readAsBytes().then((b) => ByteData.sublistView(b)))).load();
+  }
   await (FontLoader('MaterialIcons')..addFont(f('MaterialIcons-Regular.otf'))).load();
 }
 
@@ -241,6 +246,15 @@ void main() {
     });
     await shot('mmenu', Scaffold(body: ListPage(drive)), then: () async => songMenu(t.element(find.byType(ListPage)), songs[3], inList: drive));
     await shot('mplayer', const MusicPlayerPage());
+    Store.p.setString('mu_fresh', jsonEncode({drive.id: {'on': true, 'at': DateTime.now().millisecondsSinceEpoch, 'pool': [for (var i = 0; i < 14; i++) {'i': 'afresh$i', 't': ['Paper Lanterns', 'Slow Burn', 'Halfway Home', 'Static'][i % 4], 'a': ['Nova Kid', 'The Overpass', 'Juniper Lane'][i % 3] + (i > 2 ? ' $i' : ''), 'm': 201000}]}}));
+    for (var i = 0; i < 5; i++) {
+      Mu.looks['afresh$i'] = ('c', Mu.now);
+    }
+    Fresh.reload();
+    await shot('menhance', Scaffold(body: ListPage(drive)));
+    await shot('mfresh', Scaffold(body: FreshPage(drive)));
+    await shot('fonts', Scaffold(body: SingleChildScrollView(padding: const EdgeInsets.all(20), child: FontList(2, (_) {}))));
+    await shot('reading', const ReadingSettings());
     await shot('mcar', const CarPage());
     await shot('mcombine', Scaffold(body: CombinePage(first: drive.id)), then: () async => t.tap(find.text('Gym')));
     await shot('mdownloads', const Scaffold(body: MusicDownloads()));

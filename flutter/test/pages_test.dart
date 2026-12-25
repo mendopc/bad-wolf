@@ -616,6 +616,41 @@ void main() {
     await done(t);
   });
 
+  testWidgets('fonts: each book keeps its own look, and the list opens in the reader', (t) async {
+    await prefs();
+    Store.p.remove('bk_locked');
+    Store.p.remove('bk_5_font');
+    Store.p.remove('bk_5_size');
+    const e = Ebook(5, 'Dune', 'Frank Herbert', '', 'https://example.com/x');
+    Store.fontSize = 24;
+    Store.font = 1;
+    WebViewPlatform.instance = FakeWeb();
+    await phone(t, const EpubReader(e));
+    // The general settings change: this book doesn't.
+    Store.fontSize = 14;
+    Store.font = 3;
+    expect(Store.bookInt(5, 'size', Store.fontSize), 24);
+    expect(Store.bookInt(5, 'font', Store.font), 1);
+    expect(Store.bookInt(6, 'font', Store.font), 3);
+    final button = find.text('Sans', skipOffstage: false);
+    if (button.evaluate().isNotEmpty) await t.tap(button.first, warnIfMissed: false);
+    await t.pump(const Duration(milliseconds: 600));
+    expect(t.takeException(), isNull);
+    await done(t);
+    for (final i in [0, 2, 6]) {
+      await phone(t, Scaffold(body: SingleChildScrollView(child: FontList(i, (_) {}))));
+      expect(find.text('Literata'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    }
+    // Books from before this was kept stay as they are too.
+    Store.addEbook(const Ebook(8, 'Old', 'Somebody', '', 'https://example.com/y'));
+    Store.setProgress(8, 0.4);
+    Store.p.remove('bk_locked');
+    Store.lockOpened();
+    expect(Store.bookInt(8, 'font', 0), 3);
+    await done(t);
+  });
+
   testWidgets('mini player hides when nothing is playing', (t) async {
     await prefs();
     await phone(t, const Scaffold(body: MiniPlayer()));

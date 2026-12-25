@@ -1,7 +1,7 @@
 name: bad_wolf
 description: Bad Wolf - audiobooks, ebooks and music.
 publish_to: 'none'
-version: 0.9.6+24
+version: 0.9.7+25
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -35,6 +35,60 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/fonts/
+  # Reading fonts, all free to use (SIL Open Font License, see assets/fonts/LICENSES.txt).
+  fonts:
+    - family: Literata
+      fonts:
+        - asset: assets/fonts/Literata-Regular.ttf
+        - asset: assets/fonts/Literata-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Literata-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Literata-BoldItalic.ttf
+          weight: 700
+          style: italic
+    - family: Bitter
+      fonts:
+        - asset: assets/fonts/Bitter-Regular.ttf
+        - asset: assets/fonts/Bitter-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Bitter-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Bitter-BoldItalic.ttf
+          weight: 700
+          style: italic
+    - family: Merriweather
+      fonts:
+        - asset: assets/fonts/Merriweather-Regular.ttf
+        - asset: assets/fonts/Merriweather-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Merriweather-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Merriweather-BoldItalic.ttf
+          weight: 700
+          style: italic
+    - family: Atkinson
+      fonts:
+        - asset: assets/fonts/Atkinson-Regular.ttf
+        - asset: assets/fonts/Atkinson-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Atkinson-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Atkinson-BoldItalic.ttf
+          weight: 700
+          style: italic
+    - family: OpenDyslexic
+      fonts:
+        - asset: assets/fonts/OpenDyslexic-Regular.otf
+        - asset: assets/fonts/OpenDyslexic-Italic.otf
+          style: italic
+        - asset: assets/fonts/OpenDyslexic-Bold.otf
+          weight: 700
+        - asset: assets/fonts/OpenDyslexic-BoldItalic.otf
+          weight: 700
+          style: italic
 
 # App icon: the build runs `dart run flutter_launcher_icons` to make every size from these.
 flutter_launcher_icons:

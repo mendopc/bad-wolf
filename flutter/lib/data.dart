@@ -96,6 +96,7 @@ class Store {
       _cache = (await getApplicationCacheDirectory()).path;
     } catch (_) {}
     Stats.init();
+    lockOpened();
   }
 
   static String path(String rel) => '$docs/$rel';
@@ -187,6 +188,22 @@ class Store {
   static int bookInt(int id, String key, int fallback) => p.getInt('bk_${id}_$key') ?? fallback;
   static void setBookInt(int id, String key, int v) => p.setInt('bk_${id}_$key', v);
   static bool hasBookSetting(int id, String key) => p.containsKey('bk_${id}_$key');
+
+  /// From here on this book looks the way it does now, whatever happens to the general settings.
+  static void lockBook(int id) {
+    for (final (k, v) in [('size', fontSize), ('font', font), ('spacing', spacing), ('margin', margin), ('pagemode', pageMode)]) {
+      if (!hasBookSetting(id, k)) setBookInt(id, k, v);
+    }
+  }
+
+  /// Books opened before this was kept: they stay as they are too. Once.
+  static void lockOpened() {
+    if (p.getBool('bk_locked') ?? false) return;
+    for (final e in ebooks()) {
+      if (progress(e.id) > 0 || p.containsKey('seen_e${e.id}')) lockBook(e.id);
+    }
+    p.setBool('bk_locked', true);
+  }
 
   static int get fontSize => p.getInt('read_size') ?? 19;
   static set fontSize(int v) => p.setInt('read_size', v);
@@ -1086,7 +1103,7 @@ class AddonSource {
 // ---------- network ----------
 
 class Net {
-  static final client = http.Client();
+  static http.Client client = http.Client();
   static const ua = {'User-Agent': 'BadWolf/0.2'};
 
   static Future<String> text(String url, {String? auth}) async {

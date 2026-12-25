@@ -13,6 +13,7 @@ import 'data.dart';
 import 'music.dart';
 import 'music_check.dart';
 import 'music_find.dart';
+import 'music_fresh.dart';
 import 'music_gain.dart';
 import 'player.dart';
 import 'sync.dart';
@@ -56,7 +57,7 @@ class Tunes {
 
   static void init() {
     Mu.load();
-    Mu.queueIds = () => _songs.map((s) => s.id);
+    Mu.queueIds = () => _songs.map((s) => s.id).followedBy(Fresh.ids());
     Finder.restore();
     Keeper.start();
     Keeper.ready.add((s) {
@@ -83,6 +84,7 @@ class Tunes {
     Store.beforeBackup = Mu.flush;
     Store.afterRestore = () {
       Mu.load(again: true);
+      Fresh.reload();
       Keeper.sync();
     };
     _restore();
@@ -91,6 +93,7 @@ class Tunes {
       final at = _loaded[i];
       if (at < 0) return;
       if (at == _at && now.value?.id == _songs[_order[at]].id) return;
+      _passed();
       _count();
       if (stopAfter) {
         stopAfter = false;
@@ -201,6 +204,75 @@ class Tunes {
 
   static int get count => _songs.length;
 
+  // ---- new songs among your own ("Enhance") ----
+
+  static final _new = <String>{}; // songs in this line that aren't from the playlist
+  static int _from = 0; // where this line started
+
+  /// Is it one that was picked for the playlist, and not (yet) one of its own?
+  static bool isNew(Song s) {
+    if (!_new.contains(s.id)) return false;
+    final p = Mu.list(fromId);
+    return p != null && !Mu.has(p, s);
+  }
+
+  /// Puts new songs that are ready between the ones coming up.
+  static void _sprinkle() {
+    if (!Fresh.on(fromId) || repeat == 2 || Mu.offline) return;
+    final p = Mu.list(fromId);
+    if (p == null) return;
+    final here = {for (final s in _songs) s.id}, keys = {for (final s in _songs) s.key};
+    final can = [for (final s in Fresh.ready(fromId)) if (!here.contains(s.id) && !keys.contains(s.key)) s];
+    if (can.length < 3) unawaited(Fresh.prepare(p));
+    if (can.isEmpty) return;
+    final held = _loaded.fold(_at, math.max) + 1;
+    var since = 0;
+    for (var i = held - 1; i >= _from && i >= 0; i--) {
+      if (i >= _order.length || _skipped.contains(i)) continue;
+      if (_new.contains(_songs[_order[i]].id)) break;
+      since++;
+    }
+    final next = [
+      for (var i = held; i < _order.length; i++) _new.contains(_songs[_order[i]].id) ? 2 : (_playable(_songs[_order[i]]) ? 0 : 1),
+    ];
+    var moved = 0;
+    for (final x in Fresh.spots(next, since, 2)) {
+      if (can.isEmpty) break;
+      final s = Mu.learn(can.removeAt(0)), k = held + x + moved++;
+      _songs.add(s);
+      _order.insert(k, _songs.length - 1);
+      _new.add(s.id);
+      final later = [for (final i in _skipped) if (i >= k) i];
+      _skipped
+        ..removeAll(later)
+        ..addAll([for (final i in later) i + 1]);
+    }
+    if (moved > 0) line.value++;
+  }
+
+  /// The switch was turned, or more of them are ready.
+  static void freshChanged(String list) {
+    if (list != fromId || _songs.isEmpty) return;
+    if (Fresh.on(list)) {
+      if (on.value) unawaited(_fill());
+      return;
+    }
+    var gone = false;
+    for (var i = _order.length - 1; i > _at; i--) {
+      if (!isNew(_songs[_order[i]])) continue;
+      _order.removeAt(i);
+      gone = true;
+    }
+    if (gone) _relay();
+  }
+
+  /// A new song you went past before its half: not that one again.
+  static void _passed() {
+    final s = now.value;
+    if (s == null || !isNew(s) || _began == 0) return;
+    if (Mu.now - _began < math.min(s.ms > 0 ? s.ms ~/ 2 : 90000, 120000)) Fresh.no(fromId, s);
+  }
+
   static Future<void> play(List<Song> l, {Song? first, String name = '', String id = '', bool? mix}) async {
     if (l.isEmpty) return;
     _count();
@@ -211,6 +283,7 @@ class Tunes {
     fromId = id;
     _skipped.clear();
     _late.clear();
+    _new.clear();
     final start = first == null ? -1 : _songs.indexWhere((s) => s.id == first.id || s.key == first.key);
     _order = [for (var i = 0; i < _songs.length; i++) i];
     if (shuffle) {
@@ -234,6 +307,7 @@ class Tunes {
         }
       }
     }
+    _from = _at;
     Mu.save(['songs']);
     await _begin(picked: first != null);
   }
@@ -258,6 +332,7 @@ class Tunes {
     _skipped.removeWhere((i) => i >= held);
   }
 
+  static bool playable(Song s) => _playable(s);
   static bool _playable(Song s) => Mu.files.containsKey(s.id) || Keeper.aheadFile(s) != null || (!Mu.offline && Mu.step(s).$1 == Stage.ready);
 
   static int _began = 0;
@@ -446,6 +521,7 @@ class Tunes {
     final lay = _lay;
     _filling = lay;
     try {
+      _sprinkle();
       for (var tries = _order.length + 4; tries > 0 && repeat != 2 && _loaded.length - 1 - (player.currentIndex ?? 0) < 2; tries--) {
         final i = _after(_loaded.last);
         if (i == null) break;
@@ -544,7 +620,14 @@ class Tunes {
     shuffle = v;
     if (_songs.isEmpty) return;
     final cur = _order[_at];
-    _order = [for (var i = 0; i < _songs.length; i++) i];
+    // Unshuffled, a new song that's playing stays behind the one of yours it came after.
+    final mine = _order.take(_at).where((i) => !_new.contains(_songs[i].id)).lastOrNull;
+    _order = [for (var i = 0; i < _songs.length; i++) if (i == cur || !_new.contains(_songs[i].id)) i];
+    if (_new.contains(_songs[cur].id)) {
+      _order.remove(cur);
+      _order.insert(mine == null ? 0 : _order.indexOf(mine) + 1, cur);
+    }
+    _from = 0;
     if (v) {
       _order
         ..remove(cur)
@@ -552,7 +635,8 @@ class Tunes {
       _shuffleFrom(1);
       _rebase(0);
     } else {
-      _rebase(cur);
+      _rebase(_order.indexOf(cur));
+      _from = _at;
     }
     _relay();
   }
@@ -594,7 +678,10 @@ class Tunes {
   }
 
   static void dropNext(int i) {
-    if (_at + 1 + i < _order.length) _order.removeAt(_at + 1 + i);
+    if (_at + 1 + i < _order.length) {
+      final s = _songs[_order.removeAt(_at + 1 + i)];
+      if (isNew(s)) Fresh.no(fromId, s);
+    }
     _relay();
   }
 
@@ -616,6 +703,7 @@ class Tunes {
     }
     final n = _after(_at);
     if (n == null && _at + 1 >= _order.length) return;
+    _passed();
     _count();
     _run++;
     _at = n ?? _at + 1;
@@ -721,7 +809,13 @@ class Tunes {
   static final _measured = <String>{};
   static void _measure(Duration? d) {
     final s = now.value;
-    if (!on.value || d == null || s == null || s.ms == 0 || starting.value) return;
+    if (!on.value || d == null || s == null || starting.value) return;
+    // Some files don't say how long they are, and play fine all the same.
+    if (d.inMilliseconds < 1000) {
+      _unsaid(s);
+      return;
+    }
+    if (s.ms == 0) return;
     if (_loaded.isEmpty || (player.currentIndex ?? 0) >= _loaded.length || _loaded[player.currentIndex ?? 0] != _at) return;
     final off = (d.inMilliseconds - s.ms).abs();
     if (off < 45000 || off < s.ms * 0.22 || Mu.files.containsKey(s.id) || !_measured.add(s.id)) return;
@@ -729,6 +823,21 @@ class Tunes {
     Finder.broken(s, wrong: true);
     _run++;
     _begin();
+  }
+
+  static final _odd = <String>{};
+
+  /// A copy that says it's 0:00 long: it stays, unless no sound comes out of it.
+  static void _unsaid(Song s) {
+    if (!_odd.add(s.id)) return;
+    Timer(const Duration(seconds: 12), () {
+      _odd.remove(s.id);
+      if (!on.value || now.value?.id != s.id || starting.value || (player.duration?.inMilliseconds ?? 0) >= 1000) return;
+      final kind = (Mu.files[s.id] ?? Mu.copies[s.id]?.name ?? '').split('.').last.toUpperCase();
+      final stands = player.playing && player.processingState == ProcessingState.ready && player.position.inMilliseconds < 500;
+      Problems.add('Music', '${s.artist} - ${s.title}: this $kind doesn\u2019t say how long it is, ${stands ? 'and doesn\u2019t play' : 'but it plays'}');
+      if (stands) _failed();
+    });
   }
 
   /// Finds another copy of the song because this one is wrong.
@@ -751,7 +860,7 @@ class Tunes {
       return;
     }
     final ms = on.value && _src != null ? player.position.inMilliseconds : _startMs;
-    Store.p.setString('mu_queue', jsonEncode({'s': [for (final s in _songs.take(1500)) s.toJson()], 'o': _order, 'at': _at, 'ms': ms, 'f': from, 'fi': fromId, 'sh': shuffle, 'r': repeat}));
+    Store.p.setString('mu_queue', jsonEncode({'s': [for (final s in _songs.take(1500)) s.toJson()], 'o': _order, 'at': _at, 'ms': ms, 'f': from, 'fi': fromId, 'sh': shuffle, 'r': repeat, 'n': _new.toList()}));
     if (on.value) Store.p.setString('mu_last_kind', 'music');
   }
 
@@ -764,6 +873,10 @@ class Tunes {
       _startMs = (j['ms'] as num).toInt();
       from = '${j['f']}';
       fromId = '${j['fi']}';
+      _new
+        ..clear()
+        ..addAll([for (final x in (j['n'] ?? const []) as List) '$x']);
+      _from = _at;
       shuffle = j['sh'] == true;
       repeat = (j['r'] as num?)?.toInt() ?? 0;
       if (_order.isNotEmpty) now.value = _songs[_order[_at]];

@@ -102,7 +102,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.9.6';
+const appVersion = '0.9.7';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -205,18 +205,19 @@ class _ReadingSettingsState extends State<ReadingSettings> {
   @override
   Widget build(BuildContext context) {
     return _page('Reading', [
-      _head('Preview'),
+      _head('Preview', 'How books you haven\u2019t opened yet start out. A book you\u2019ve opened keeps its own look: change that in its menu while you read.'),
       Container(
         padding: EdgeInsets.symmetric(horizontal: readerMargins[Store.margin % readerMargins.length].$2.toDouble(), vertical: 16),
         decoration: BoxDecoration(color: hexColor(Comfort.page), borderRadius: BorderRadius.circular(14), border: Border.all(color: C.stroke)),
         child: Text(
           'It was a bright cold day in April, and the wolf had read three chapters before breakfast. Turn the page and the next one snaps into place.',
-          style: TextStyle(
-            color: hexColor(Comfort.ink),
-            fontSize: Store.fontSize.toDouble() * 0.85,
-            height: double.parse(readerSpacings[Store.spacing % readerSpacings.length].$2),
-            fontFamily: Store.font == 0 ? 'Georgia' : null,
-            fontFamilyFallback: Store.font == 0 ? const ['Times New Roman', 'serif'] : null,
+          style: fontStyle(
+            Store.font,
+            TextStyle(
+              color: hexColor(Comfort.ink),
+              fontSize: Store.fontSize.toDouble() * 0.85,
+              height: double.parse(readerSpacings[Store.spacing % readerSpacings.length].$2),
+            ),
           ),
         ),
       ),
@@ -229,7 +230,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         onChanged: (v) => setState(() => Store.fontSize = v.round()),
       ),
       _head('Font'),
-      _choices([for (final f in readerFonts) f.$1], Store.font % readerFonts.length, (i) => setState(() => Store.font = i)),
+      FontList(Store.font % readerFonts.length, (i) => setState(() => Store.font = i)),
       _head('Line spacing'),
       _choices([for (final f in readerSpacings) f.$1], Store.spacing % readerSpacings.length, (i) => setState(() => Store.spacing = i)),
       _head('Margins'),

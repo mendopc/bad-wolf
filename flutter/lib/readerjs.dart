@@ -178,13 +178,26 @@ const readerJs = r'''
       + '#bw .pagenum,#bw .pageno,#bw [class*=pagenum],#bw [role=doc-pagebreak]{display:inline!important;font-size:0!important;line-height:0!important;}'
       + '#bw *{position:static!important;}';
   }
+  // A font that comes with the app: its file, as text.
+  var fontsDue = [];
+  window.bwFont = function(name, weight, style, file) {
+    try {
+      var t = atob(file), b = new Uint8Array(t.length);
+      for (var i = 0; i < t.length; i++) b[i] = t.charCodeAt(i);
+      var f = new FontFace(name, b.buffer, {weight: weight, style: style});
+      document.fonts.add(f);
+      fontsDue.push(f.load().catch(function() {}));
+    } catch (e) {}
+  };
   window.bwSetup = function(size, bg, fg, frac, lh, fam, margin) {
     cur = {bg: bg, fg: fg, lh: lh, fam: fam, margin: margin || 22};
     css(size);
-    setTimeout(function() {
+    function go() {
       css(size); layout(); laidOut = true; page = Math.round(frac * (total - 1)); show();
       setTimeout(recheck, 700); setTimeout(recheck, 1800); setTimeout(recheck, 4000);
-    }, 300);
+    }
+    // Pages are only counted once the letters are the right ones.
+    setTimeout(function() { if (fontsDue.length) { var l = fontsDue; fontsDue = []; Promise.all(l).then(go); } else go(); }, 300);
   };
   // Picks the text size whose page count is closest to the printed book's.
   window.bwFit = function(target) {

@@ -605,16 +605,21 @@ class Mu {
     return n;
   }
 
+  /// Told which songs left a playlist: nothing has to be fetched for one that's in none any more.
+  static void Function(List<String> ids) onDrop = (_) {};
+
   static void drop(Playlist p, List<String> ids) {
     p.songs.removeWhere(ids.contains);
     save(['lists', 'songs']);
     onKeep();
+    onDrop(ids);
   }
 
   static void delete(Playlist p) {
     lists.removeWhere((x) => x.id == p.id);
     save(['lists', 'songs']);
     onKeep();
+    onDrop([...p.songs]);
   }
 
   static void rename(Playlist p, String name) {

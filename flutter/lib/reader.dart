@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdfx/pdfx.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -19,7 +20,55 @@ import 'ui.dart';
 
 // Reading choices shared by the reader and the Reading settings.
 const readerSpacings = [('Tight', '1.35'), ('Normal', '1.6'), ('Loose', '1.9')];
-const readerFonts = [('Serif', 'Georgia,serif'), ('Sans', 'Roboto,Helvetica,Arial,sans-serif')];
+// The name, what the page asks for, and the lettering inside the app ('' for the phone's own). A book remembers its font by
+// the place in this list: new ones go at the end.
+const readerFonts = [
+  ('Serif', 'Georgia,serif', 'Georgia'),
+  ('Sans', 'Roboto,Helvetica,Arial,sans-serif', ''),
+  ('Literata', 'Literata,Georgia,serif', 'Literata'),
+  ('Bitter', 'Bitter,Georgia,serif', 'Bitter'),
+  ('Merriweather', 'Merriweather,Georgia,serif', 'Merriweather'),
+  ('Atkinson', 'Atkinson,Helvetica,Arial,sans-serif', 'Atkinson'),
+  ('OpenDyslexic', 'OpenDyslexic,Helvetica,Arial,sans-serif', 'OpenDyslexic'),
+];
+const fontWords = ['Classic book lettering', 'Plain, like the rest of the app', 'Made for reading on screens', 'Sturdy, with thicker strokes', 'Wide and a little bold', 'Letters that are hard to mix up', 'Heavier at the bottom, for dyslexia'];
+
+/// Text in one of the reading fonts, for a preview.
+TextStyle fontStyle(int i, TextStyle s) {
+  final f = readerFonts[i % readerFonts.length].$3;
+  return f.isEmpty ? s : s.copyWith(fontFamily: f, fontFamilyFallback: const ['Times New Roman', 'serif']);
+}
+
+/// Every reading font by name, each written in itself.
+class FontList extends StatelessWidget {
+  final int picked;
+  final ValueChanged<int> onPick;
+  const FontList(this.picked, this.onPick, {super.key});
+  @override
+  Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, children: [
+        for (final (i, f) in readerFonts.indexed)
+          Semantics(
+            button: true,
+            selected: i == picked,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => onPick(i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(f.$1, maxLines: 1, overflow: TextOverflow.ellipsis, style: fontStyle(i, TextStyle(color: i == picked ? C.accent : C.text, fontSize: 18, height: 1.3))),
+                      Text(fontWords[i], maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12.5)),
+                    ]),
+                  ),
+                  if (i == picked) const Icon(Icons.check_circle, color: C.accent, size: 22),
+                ]),
+              ),
+            ),
+          ),
+      ]);
+}
 const readerMargins = [('Narrow', 12), ('Normal', 22), ('Wide', 36)];
 const pageModes = ['Screen pages', 'Print pages', 'Match print'];
 Future<void> openReader(BuildContext context, Ebook e, {bool showBookmarks = false}) {
@@ -290,7 +339,7 @@ class _EpubReaderState extends State<EpubReader> {
 
   Ebook get e => widget.book;
 
-  // Each book keeps its own text size, font, spacing, margins and page style.
+  // Each book keeps its own text size, font, spacing, margins and page style, all of them from the first time it's opened.
   int get fontSize => Store.bookInt(e.id, 'size', Store.fontSize);
   int get fontIdx => Store.bookInt(e.id, 'font', Store.font);
   int get spacingIdx => Store.bookInt(e.id, 'spacing', Store.spacing);
@@ -322,6 +371,7 @@ class _EpubReaderState extends State<EpubReader> {
   @override
   void initState() {
     super.initState();
+    Store.lockBook(e.id);
     applyBrightness(Store.brightness);
     stayAwake(true);
     _capT = Timer(const Duration(seconds: 4), _reveal); // never keep the book hidden longer than this
@@ -332,6 +382,7 @@ class _EpubReaderState extends State<EpubReader> {
       ..addJavaScriptChannel('BWC', onMessageReceived: (m) => _onMessage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         onPageFinished: (_) async {
+          _given.clear();
           await web.runJavaScript(readerJs);
           await web.runJavaScript('window.bwBattery && window.bwBattery(${Power.saving});');
           if (_toc.isNotEmpty) await web.runJavaScript('window.bwToc && window.bwToc(${jsonEncode([for (final c in _toc) [c.section, c.frag]])})');
@@ -432,7 +483,54 @@ class _EpubReaderState extends State<EpubReader> {
     web.runJavaScript('window.bwFit && window.bwFit($n)');
   }
 
-  void _restyle() {
+  // Fonts that come with the app are handed to the page the first time they're used in it.
+  final _given = <String>{};
+  Future<void> _giveFont(String family) async {
+    if (family.isEmpty || family == 'Georgia' || !_given.add(family)) return;
+    final ext = family == 'OpenDyslexic' ? 'otf' : 'ttf';
+    for (final (file, weight, style) in const [('Regular', 400, 'normal'), ('Italic', 400, 'italic'), ('Bold', 700, 'normal'), ('BoldItalic', 700, 'italic')]) {
+      try {
+        final d = await rootBundle.load('assets/fonts/$family-$file.$ext');
+        if (!mounted) return;
+        await web.runJavaScript("window.bwFont && window.bwFont('$family','$weight','$style','${base64Encode(d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes))}');");
+      } catch (e) {
+        Problems.add('Reader', 'The font $family $file could not be used: $e');
+      }
+    }
+  }
+
+  void _fontSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      barrierColor: Colors.transparent, // the page stays visible while you try them
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.55),
+            child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 12), children: [
+              sheetHead('Font for this book'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: FontList(fontIdx % fonts.length, (i) {
+                  Store.setBookInt(e.id, 'font', i);
+                  set(() {});
+                  _restyle();
+                }),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restyle() async {
+    final family = fonts[fontIdx % fonts.length].$3;
+    if (family.isNotEmpty && family != 'Georgia' && !_given.contains(family)) {
+      await _giveFont(family);
+      if (!mounted) return;
+    }
     web.setBackgroundColor(hexColor(Comfort.page));
     fitAsked = false;
     web.runJavaScript("${_paint}window.bwSetup && window.bwSetup(${pageMode == 2 && fitted != null ? fitted : fontSize},'${Comfort.page}','${Comfort.ink}',"
@@ -514,10 +612,7 @@ class _EpubReaderState extends State<EpubReader> {
                 PillButton(t.$1, onTap: () {
                   Comfort.pick((Comfort.theme + 1) % readerThemes.length);
                 }),
-                PillButton(fonts[fontIdx % fonts.length].$1, onTap: () {
-                  Store.setBookInt(e.id, 'font', (fontIdx + 1) % fonts.length);
-                  _restyle();
-                }),
+                PillButton(fonts[fontIdx % fonts.length].$1, onTap: _fontSheet),
               ],
               [
                 PillButton('Spacing: ${spacings[spacingIdx % spacings.length].$1}', onTap: () {

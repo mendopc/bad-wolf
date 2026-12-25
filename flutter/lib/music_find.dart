@@ -290,6 +290,8 @@ class Finder {
     _saveBad();
   }
 
+  static void markBad(Song s, String k) => _badCopy(s, k);
+  static bool isBad(Song s, String k) => _bad[s.id]?.contains(k) ?? false;
   static void _saveBad() => Store.p.setString('mu_bad', jsonEncode({for (final e in _bad.entries) e.key: e.value.skip(math.max(0, e.value.length - 40)).toList()}));
 
   static final _from = <String, String>{for (final x in Store.p.getStringList('mu_from') ?? const <String>[]) if (x.contains(' ')) x.substring(0, x.indexOf(' ')): x.substring(x.indexOf(' ') + 1)}; // download -> the copy it came from
@@ -856,6 +858,8 @@ class Finder {
   static void _saveWaits() => Store.p.setString('mu_waits', jsonEncode({for (final e in waits.entries) e.key: [for (final w in e.value) w.toJson()]}));
 
   static void restore() {
+    Mu.onDrop = _dropped;
+    _forgive();
     try {
       final j = jsonDecode(Store.p.getString('mu_waits') ?? '{}') as Map;
       for (final e in j.entries) {
@@ -877,6 +881,49 @@ class Finder {
       Mu.live[id] = (Stage.queued, 0);
     }
     if (waits.isNotEmpty || _queued.isNotEmpty || _pc.isNotEmpty) _tickOn();
+  }
+
+  /// Until 0.9.7 a file that didn't say how long it is was taken for a wrong copy: those copies may be used again. Once.
+  static void _forgive() {
+    if (Store.p.getBool('mu_zero') ?? false) return;
+    Store.p.setBool('mu_zero', true);
+    final said = [for (final x in Problems.all()) if (x.contains(': a copy of 0:00 instead of')) x];
+    if (said.isEmpty) return;
+    for (final s in Mu.songs.values) {
+      if (_bad.containsKey(s.id) && said.any((x) => x.contains('${s.artist} - ${s.title}: a copy of 0:00'))) {
+        _bad.remove(s.id);
+        if (Mu.looks[s.id]?.$1 == 'x') Mu.looks.remove(s.id);
+      }
+    }
+    _saveBad();
+  }
+
+  /// Songs that left a playlist: a little later (there's an Undo) they leave the line too, unless something else has them.
+  static void _dropped(List<String> ids) {
+    Timer(const Duration(seconds: 7), () {
+      final mine = {for (final p in Mu.lists) ...p.songs, ...Mu.singles, ...Mu.liked};
+      for (final id in ids) {
+        final s = Mu.songs[id];
+        if (s == null || mine.contains(id) || Mu.now - (_tappedAt[id] ?? 0) < 30 * 60000 || !coming(s)) continue;
+        takeOut(s);
+      }
+    });
+  }
+
+  /// Is it in line, or being fetched?
+  static bool coming(Song s) => _queued.containsKey(s.id) || waits.containsKey(s.id) || _pc.contains(s.id);
+
+  /// Out of the line, here and on the PC. What was still on its way for it stops, unless another song needs it.
+  static void takeOut(Song s) {
+    _queued.remove(s.id);
+    if (_pc.remove(s.id)) unawaited(_tellPc({'drop': [s.id]}));
+    _unwait(s.id);
+    _tappedAt.remove(s.id);
+    Mu.clearLive(s.id);
+    Mu.look(s.id, 'u');
+    _savePc();
+    _saveLine();
+    Mu.poke();
   }
 
   static void _tickOn() => _tick ??= Timer.periodic(const Duration(seconds: 4), (_) => _tock());

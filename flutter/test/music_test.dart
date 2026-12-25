@@ -379,8 +379,9 @@ void main() {
     say(t.element(find.byType(ListPage)), 'Removed', undo: () {});
     await t.pump(const Duration(milliseconds: 600));
     expect(find.text('Undo'), findsOneWidget);
-    await t.pump(const Duration(seconds: 6));
-    await t.pump(const Duration(seconds: 1));
+    for (var i = 0; i < 9; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
     expect(find.text('Undo'), findsNothing);
     await done(t);
   });

@@ -1073,7 +1073,7 @@ class _AddReadPageState extends State<AddReadPage> {
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Row(children: [
-                Cover(c.e.cover, width: 50, height: 75, radius: 8),
+                coverWithCheck(Item.e(c.e), width: 50, height: 75, radius: 8, mark: true),
                 const SizedBox(width: 13),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

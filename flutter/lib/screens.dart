@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'data.dart';
 import 'find.dart';
 import 'library.dart';
+import 'marks.dart';
 import 'packs.dart';
 import 'pages.dart';
 import 'player.dart';
@@ -58,59 +59,16 @@ String readLabel(Item i) {
   return pr == null ? 'Audiobook' : 'Chapter ${pr.chapter + 1}  ·  ${fmtMs(pr.positionMs)}';
 }
 
-// ---------- "already on this phone" check marks ----------
+// ---------- covers ----------
 
-int _indexAt = -1;
-Set<String> _localIndex = {};
-
-String _bookKey(String title, String author) {
-  final t = (Meta.words(title.split(RegExp(r'[:;(]')).first).toList()..sort()).join(' ');
-  final a = Meta.words(author).where((w) => w.length > 2).toList();
-  return '$t|${a.isEmpty ? '' : a.last}';
-}
-
-/// True when this book is saved on the phone: an imported or downloaded ebook (matched by title and author, so
-/// the same book from Home, Search or a series row counts too), or an audiobook saved for offline.
-bool onDevice(Item i) {
-  if (i.audio != null) return Offline.isComplete(i.audio!.id);
-  final e = i.ebook!;
-  if (e.isLocal) return true;
-  if (_indexAt != appChanged.value) {
-    _indexAt = appChanged.value;
-    _localIndex = {
-      for (final x in Store.ebooks().where((x) => x.isLocal)) ...[_bookKey(x.title, x.author), _bookKey(x.title, '')]
-    };
-  }
-  return _localIndex.contains(_bookKey(e.title, e.author)) || (e.author.isEmpty && _localIndex.contains(_bookKey(e.title, '')));
-}
-
-/// The finish flag: you finished this book. The green check means it's in your library.
-const finishedIcon = Icons.sports_score;
-
-/// A cover with small marks: a flag when you've finished it, a green check when it's in your library ([mark]: only where
-/// books that aren't yours show up too), and a download mark when it's saved on this phone.
+/// A cover with its one symbol: yours, on this phone, being read, coming in or finished (see marks.dart). [mark]: a place
+/// where books that aren't yours show up too, so it also says which way you have it.
 Widget coverWithCheck(Item i, {double width = 110, double height = 160, double radius = 12, bool mark = false}) {
-  final e = i.ebook, b = i.audio;
-  final cover = Cover(i.cover, width: width, height: height, radius: radius, audio: b != null);
   final w = mark ? mineOf(i) : null;
-  final saved = onDevice(i) || (w?.onPhone ?? false), done = Stats.isFinished(e != null ? 'e${e.id}' : 'a${b!.id}') || (w?.finished ?? false);
-  if (!saved && !done && w == null) return cover;
   final size = width < 80 ? 17.0 : 21.0;
-  final both = w != null && w.both ? 'Ebook and audiobook in your library' : (w?.e != null ? 'Ebook in your library' : 'Audiobook in your library');
   return Stack(children: [
-    cover,
-    if (done || w != null)
-      Positioned(
-        top: 5,
-        right: 5,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(color: done ? C.amber : C.accent, shape: BoxShape.circle),
-          child: Icon(done ? finishedIcon : Icons.check, size: size * 0.7, color: Colors.black, semanticLabel: done ? 'Finished' : both),
-        ),
-      ),
-    // Which way you have it, when it's not only the one shown here.
+    Cover(i.cover, width: width, height: height, radius: radius, audio: i.audio != null),
+    Positioned(top: width < 80 ? 3 : 5, right: width < 80 ? 3 : 5, child: MarkDot(() => markOf(i), cover: width)),
     if (w?.b != null)
       Positioned(
         bottom: 5,
@@ -121,19 +79,8 @@ Widget coverWithCheck(Item i, {double width = 110, double height = 160, double r
           decoration: BoxDecoration(color: const Color(0xD90A0D12), borderRadius: BorderRadius.circular(7)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             if (w!.e != null) ...[Icon(Icons.menu_book, size: size * 0.62, color: C.accent), const SizedBox(width: 3)],
-            Icon(Icons.headphones, size: size * 0.62, color: C.accent),
+            Icon(Icons.headphones, size: size * 0.62, color: C.accent, semanticLabel: w.e != null ? 'Ebook and audiobook' : 'Audiobook'),
           ]),
-        ),
-      ),
-    if (saved)
-      Positioned(
-        bottom: 5,
-        right: 5,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(color: const Color(0xD90A0D12), borderRadius: BorderRadius.circular(7)),
-          child: Icon(Icons.download_done, size: size * 0.68, color: C.text),
         ),
       ),
   ]);
@@ -162,7 +109,6 @@ void openCover(BuildContext context, Item i) {
 }
 
 Widget coverCard(BuildContext context, Item i, {String? note, bool mark = true}) {
-  final along = note == null ? null : alongOf(i);
   return Padding(
     padding: const EdgeInsets.symmetric(horizontal: 6),
     child: Pressable(
@@ -173,8 +119,7 @@ Widget coverCard(BuildContext context, Item i, {String? note, bool mark = true})
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           coverWithCheck(i, width: 112, height: 166, mark: mark),
           const SizedBox(height: 8),
-          Text(i.title, maxLines: along == null ? 2 : 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.25, fontWeight: FontWeight.w600)),
-          if (along != null) Padding(padding: const EdgeInsets.only(top: 6, bottom: 4), child: bar(along, C.accent, height: 3.5)),
+          Text(i.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13.5, height: 1.25, fontWeight: FontWeight.w600)),
           Text(note ?? (i.author.isEmpty ? (isAudiobook(i) ? 'Audiobook' : 'Ebook') : i.author),
               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 12)),
         ]),

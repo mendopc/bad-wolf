@@ -8,6 +8,7 @@ import 'package:bad_wolf/find.dart';
 import 'package:bad_wolf/sources.dart';
 import 'package:bad_wolf/library.dart';
 import 'package:bad_wolf/main.dart';
+import 'package:bad_wolf/marks.dart';
 import 'package:bad_wolf/pages.dart';
 import 'package:bad_wolf/player.dart';
 import 'package:bad_wolf/screens.dart';
@@ -313,6 +314,19 @@ void main() {
     await shot('display2', const DisplaySettings(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -560)));
     await shot('listen', const ListeningScreen());
     shellTab.value = 0;
+    await shot('marks', Scaffold(
+        body: SafeArea(
+            child: Wrap(spacing: 12, runSpacing: 12, children: [
+      for (final (i, m) in const [
+        BookMark(MarkKind.mine), BookMark(MarkKind.mine, phone: true), BookMark(MarkKind.reading, part: 0.78), BookMark(MarkKind.reading, part: 0.42, phone: true), //
+        BookMark(MarkKind.downloading, part: 0.65), BookMark(MarkKind.finished), BookMark(MarkKind.finished, phone: true), BookMark(MarkKind.reading, part: 0.05),
+      ].indexed)
+        for (final w in [112.0, if (i < 7) 54.0])
+          Stack(children: [
+            Container(width: w, height: w * 1.5, decoration: BoxDecoration(color: [const Color(0xFFFAECE7), const Color(0xFF26215C), const Color(0xFFC04020)][i % 3], borderRadius: BorderRadius.circular(12))),
+            Positioned(top: 5, right: 5, child: MarkDot(() => m, cover: w)),
+          ]),
+    ]))));
     await shot('home', const Shell());
     await shot('home2', const Shell(), then: () async => t.drag(find.byType(Scrollable).first, const Offset(0, -640)));
     await shot('menu', const Shell(), then: () async => t.tap(find.byIcon(Icons.menu).first));

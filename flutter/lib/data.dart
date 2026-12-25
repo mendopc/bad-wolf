@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'mp4chapters.dart';
 
 import 'covers.dart';
+import 'marks.dart' show Coming;
 import 'packs.dart' show editionCover;
 import 'readlog.dart';
 
@@ -2330,6 +2331,7 @@ class TorBox {
             ))
         .toList();
     list.sort((a, b) => b.created.compareTo(a.created));
+    Coming.take(list);
     return list;
   }
 

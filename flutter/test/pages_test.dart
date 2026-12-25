@@ -7,6 +7,8 @@ import 'package:bad_wolf/comfort.dart';
 import 'package:bad_wolf/data.dart';
 import 'package:bad_wolf/find.dart';
 import 'package:bad_wolf/library.dart';
+import 'package:bad_wolf/marks.dart';
+import 'package:bad_wolf/packs.dart';
 import 'package:bad_wolf/main.dart';
 import 'package:bad_wolf/menu.dart';
 import 'package:bad_wolf/pages.dart';
@@ -719,12 +721,29 @@ void main() {
     expect(mineOf(shop(6, 'It', 'Stephen King')), isNull); // one short word and no writer: not sure enough
     await phone(t, Scaffold(body: Builder(builder: (c) => coverRow(c, [shop(1, 'A Game of Thrones', 'George R.R. Martin'), shop(5, 'A Clash of Kings', 'George R.R. Martin')]))));
     expect(find.byIcon(Icons.check), findsOneWidget);
-    expect(find.byIcon(Icons.download_done), findsOneWidget);
+    expect((markOf(shop(1, 'A Game of Thrones', 'George R.R. Martin')).kind, markOf(shop(1, 'A Game of Thrones', 'George R.R. Martin')).phone), (MarkKind.mine, true));
+    expect(markOf(shop(7, 'Dune: House Atreides', 'Brian Herbert')).kind, MarkKind.none);
+    // Halfway: a ring with the percent.
+    Store.setProgress(901, 0.42);
+    refreshApp();
+    await phone(t, Scaffold(body: Builder(builder: (c) => coverRow(c, [shop(1, 'A Game of Thrones', 'George R.R. Martin')]))));
+    expect(find.text('42%'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    // Finished and deleted, or read on paper: still known everywhere.
+    Log.add(ReadBook('r1', 'Wool', 'Hugh Howey', dates: [1]));
+    expect(markOf(shop(8, 'Wool (Silo Series, #1)', 'Hugh Howey')).kind, MarkKind.finished);
+    expect(markOf(shop(8, 'Wool', 'Hugh Howey')).phone, isFalse);
+    expect(markOf(shop(9, 'Wool', 'Somebody Else')).kind, MarkKind.none);
+    // Something picked for a book is still coming in.
+    Pick.note(const Pick('A Clash of Kings', 'George R.R. Martin', ''), 'torrents', 77);
+    Coming.take(const [TbDownload('torrents', 77, 'x', 0.65, 1, 'downloading', false, '')]);
+    expect((markOf(shop(5, 'A Clash of Kings', 'George R.R. Martin')).kind, markOf(shop(5, 'A Clash of Kings', 'George R.R. Martin')).part), (MarkKind.downloading, 0.65));
+    Coming.take(const []);
     Store.setProgress(901, 1);
     refreshApp();
     await phone(t, Scaffold(body: Builder(builder: (c) => coverRow(c, [shop(1, 'A Game of Thrones', 'George R.R. Martin')]))));
     expect(find.byIcon(Icons.check), findsNothing);
-    expect(find.byIcon(finishedIcon), findsOneWidget);
+    expect(find.byIcon(Icons.done_all), findsOneWidget);
     await done(t);
   });
 

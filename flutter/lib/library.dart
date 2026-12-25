@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'catalog.dart';
 import 'data.dart';
 import 'find.dart';
+import 'marks.dart';
 import 'packs.dart';
 import 'pages.dart';
 import 'player.dart';
@@ -110,10 +111,7 @@ int _ownAt = -1, _ownN = -1;
 Map<String, List<Work>> _ownBy = {};
 Map<String, Work> _ownById = {};
 
-String _bareTitle(String t) => t.replaceFirst(RegExp(r'\s*[:(\[]\s*[^:]*\b(book club|pick|bestseller|bestselling|movie tie-in|tv tie-in|tie-in|edition)\b.*$', caseSensitive: false), '').trim();
-
 /// The book of yours that a cover anywhere in the app stands for: the very same entry, or the same title by the same writer.
-/// When a writer is missing only a title of two words or more is enough: better to miss one than to mark one you don't have.
 Work? mineOf(Item i) {
   final n = (Store.p.getString('ebooks')?.length ?? 0) * 10007 + (Store.p.getString('library')?.length ?? 0);
   if (_ownAt != appChanged.value || _ownN != n) {
@@ -124,22 +122,12 @@ Work? mineOf(Item i) {
     for (final w in shelfWorks(0)) {
       if (w.e != null) _ownById['e${w.e!.id}'] = w;
       if (w.b != null) _ownById['a${w.b!.id}'] = w;
-      for (final k in {titleKey(w.title), titleKey(_bareTitle(w.title)), if (w.both) titleKey(w.b!.title)}) {
+      for (final k in {titleKey(w.title), titleKey(bareTitle(w.title)), if (w.both) titleKey(w.b!.title)}) {
         (_ownBy[k] ??= []).add(w);
       }
     }
   }
-  final same = _ownById[i.audio != null ? 'a${i.audio!.id}' : 'e${i.ebook!.id}'];
-  if (same != null) return same;
-  final who = i.author == 'In your TorBox' ? '' : i.author, kind = adaptationOf(i.title, who, '');
-  for (final k in {titleKey(i.title), titleKey(_bareTitle(i.title))}) {
-    if (k.isEmpty) continue;
-    for (final w in _ownBy[k] ?? const <Work>[]) {
-      if (adaptationOf(w.title, w.author, '') != kind) continue;
-      if (who.trim().isEmpty || w.author.trim().isEmpty ? k.contains(' ') : sameWriter(w.author, who)) return w;
-    }
-  }
-  return null;
+  return _ownById[i.audio != null ? 'a${i.audio!.id}' : 'e${i.ebook!.id}'] ?? matchBook(_ownBy, i.title, i.author, (w) => (w.title, w.author));
 }
 
 /// Opens a book of yours; one you have both ways asks whether to read or listen.
@@ -560,7 +548,7 @@ Future<void> showLibraryView(BuildContext context) => showModalBottomSheet<void>
 
 // ---------- covers ----------
 
-/// A library cover: how far you are along its bottom edge, a check when finished, and small marks for audio and saved.
+/// A library cover with its one symbol, and small marks for what kind of book it is.
 class WorkCover extends StatelessWidget {
   final Work w;
   final double width;
@@ -580,7 +568,6 @@ class WorkCover extends StatelessWidget {
             for (final (i, x) in icons.indexed) ...[if (i > 0) const SizedBox(width: 4), Icon(x, size: small ? 11 : 13, color: color)],
           ]),
         );
-    final bottom = !w.finished && w.along > 0 ? 12.0 : 6.0;
     return Semantics(
       label: [w.title, if (number.isNotEmpty) number, w.status, if (w.both) 'Ebook and audiobook' else if (w.b != null) 'Audiobook', if (w.onPhone) 'On this phone'].join(', '),
       selected: picked != null && on,
@@ -592,7 +579,6 @@ class WorkCover extends StatelessWidget {
             duration: const Duration(milliseconds: 150),
             child: Cover(w.cover, width: width, height: width * 1.5, radius: radius),
           ),
-          if (!w.finished && w.along > 0) Positioned(left: 6, right: 6, bottom: 5, child: bar(w.along, C.accent, height: small ? 3 : 4)),
           if (number.isNotEmpty && picked == null)
             Positioned(
               top: 6,
@@ -614,19 +600,8 @@ class WorkCover extends StatelessWidget {
                 child: on ? const Icon(Icons.check, size: 16, color: Colors.black) : null,
               ),
             ),
-          if (w.finished)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: Container(
-                width: small ? 17 : 21,
-                height: small ? 17 : 21,
-                decoration: const BoxDecoration(color: C.amber, shape: BoxShape.circle),
-                child: Icon(finishedIcon, size: small ? 12 : 15, color: Colors.black),
-              ),
-            ),
-          if (w.b != null) Positioned(left: 6, bottom: bottom, child: mark([if (w.both) Icons.menu_book, Icons.headphones], color: C.accent)),
-          if (w.onPhone && !small) Positioned(right: 6, bottom: bottom, child: mark([Icons.download_done])),
+          Positioned(top: small ? 3 : 5, right: small ? 3 : 5, child: MarkDot(() => markOfWork(w), cover: width)),
+          if (w.b != null) Positioned(left: 6, bottom: 6, child: mark([if (w.both) Icons.menu_book, Icons.headphones], color: C.accent)),
         ]),
       ),
     );
@@ -637,7 +612,7 @@ const _grey = ColorFilter.matrix([0.21, 0.72, 0.07, 0, 0, 0.21, 0.72, 0.07, 0, 0
 
 /// A book of the series you don't have: faded, with a plus.
 Widget missingCover(Slot s, double width, {double radius = 12}) => Semantics(
-      label: '${s.title}, not in your library',
+      label: '${s.title}, ${s.finished ? 'finished, ' : ''}not in your library',
       image: true,
       child: ExcludeSemantics(
         child: Stack(children: [
@@ -652,6 +627,7 @@ Widget missingCover(Slot s, double width, {double radius = 12}) => Semantics(
               ),
             ),
           ),
+          if (s.finished) Positioned(top: width < 80 ? 3 : 5, right: width < 80 ? 3 : 5, child: MarkDot(() => const BookMark(MarkKind.finished), cover: width)),
           if (s.label.isNotEmpty && width >= 80)
             Positioned(
               top: 6,

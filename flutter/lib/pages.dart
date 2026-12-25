@@ -14,6 +14,7 @@ import 'data.dart';
 import 'find.dart';
 import 'importer.dart';
 import 'like.dart';
+import 'marks.dart';
 import 'packs.dart';
 import 'player.dart';
 import 'reader.dart';
@@ -102,7 +103,7 @@ class _AddBooksScreenState extends State<AddBooksScreen> {
 
 // ---------- settings pages (opened from the side menu) ----------
 
-const appVersion = '0.9.9';
+const appVersion = '0.9.10';
 
 /// Starts a new group on a settings page: everything after it, up to the next one, sits together in a card.
 class _Head extends StatelessWidget {
@@ -1212,12 +1213,13 @@ class _EbookDetailState extends State<EbookDetail> {
     if (addonSources == null && !e.url.startsWith('tbx:') && Addons.enabled().any((a) => a.sources)) {
       buttons.add(PillButton('Find the audiobook', icon: Icons.headphones, onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FindAudiobookPage(e)))));
     }
-    final onIt = e.isLocal;
+    final m = markOf(Item.e(e)), onIt = m.phone;
     final audioBook = Addons.typeOf(e) == 'audiobook';
     final year = AppleBooks.released[e.url]?.year;
     final facts = <Widget>[
       tag(audioBook ? 'Audiobook' : 'Ebook', icon: audioBook ? Icons.headphones : Icons.menu_book, fg: audioBook ? C.purple : C.blue),
-      if (onIt) tag('On this phone', icon: Icons.check_circle, bg: C.accentDim, fg: C.accent),
+      if (m.finished) tag('Finished', icon: Icons.done_all, bg: const Color(0xFF3B2F14), fg: C.amber),
+      if (onIt) tag('On this phone', icon: Icons.check_circle, bg: C.accentDim, fg: C.accent) else if (m.work != null) tag('In your library', icon: Icons.check, bg: C.accentDim, fg: C.accent),
       if (e.url.startsWith('tbx:')) tag('In your TorBox', icon: Icons.cloud_done_outlined, bg: C.accentDim, fg: C.accent),
       if (released.isNotEmpty) tag(released) else if (year != null && notOutUntil == null) tag('$year'),
       if (pages > 0 && !audioBook) tag('About $pages pages'),
@@ -1433,6 +1435,7 @@ class _AudioDetailState extends State<AudioDetail> {
             detailTop(context, b.cover, b.title, b.author == 'In your TorBox' ? '' : b.author, [
               tag('Audiobook', icon: Icons.headphones, fg: C.purple),
               if (b.id.startsWith('tbx:')) tag('In your TorBox', icon: Icons.cloud_done_outlined, bg: C.accentDim, fg: C.accent) else if (!b.id.startsWith('addon:')) tag('LibriVox'),
+              if (markOf(Item.a(b)).finished) tag('Finished', icon: Icons.done_all, bg: const Color(0xFF3B2F14), fg: C.amber),
               if (Offline.isComplete(b.id)) tag('On this phone', icon: Icons.check_circle, bg: C.accentDim, fg: C.accent),
               if (chs.length > 1) tag('${chs.length} chapters'),
             ], audio: true),

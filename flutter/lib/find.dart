@@ -6,6 +6,7 @@ import 'catalog.dart';
 import 'covers.dart';
 import 'data.dart';
 import 'library.dart';
+import 'marks.dart';
 import 'pages.dart';
 import 'screens.dart';
 import 'sources.dart';
@@ -58,11 +59,12 @@ class BookRow extends StatelessWidget {
                     if (b.author.isNotEmpty)
                       Padding(padding: const EdgeInsets.only(top: 3), child: Text(b.author, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 14))),
                     if (facts.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(facts, style: const TextStyle(color: C.muted, fontSize: 13))),
-                    if (b.series.isNotEmpty || b.audio != null || b.text)
+                    if (b.series.isNotEmpty || b.audio != null || b.text || markOf(item).kind != MarkKind.none)
                       Padding(
                         padding: const EdgeInsets.only(top: 7),
                         child: Wrap(spacing: 6, runSpacing: 6, children: [
-                          if (ownedWork(b) != null) tag('You have it', bg: C.accentDim, fg: C.accent, icon: Icons.check),
+                          if (markOf(item).finished) tag('Finished', bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.done_all),
+                          if (markOf(item).phone) tag('On this phone', bg: C.accentDim, fg: C.accent, icon: Icons.check_circle) else if (ownedWork(b) != null) tag('You have it', bg: C.accentDim, fg: C.accent, icon: Icons.check),
                           if (b.series.isNotEmpty) tag(place != null ? '${b.series}  #$place' : b.series, bg: const Color(0xFF16243A), fg: C.blue),
                           if (b.kind.isNotEmpty) tag(b.kind, bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.brush_outlined),
                           if (b.text) tag('Ebook', fg: C.teal, icon: Icons.menu_book),
@@ -485,7 +487,7 @@ class TopMatch extends StatelessWidget {
                 onLongPress: () => bookMenu(context, item),
                 child: DecoratedBox(
                     decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), boxShadow: const [BoxShadow(color: Color(0x88000000), blurRadius: 18, offset: Offset(0, 8))]),
-                    child: Cover(item.cover, width: 112, height: 168)),
+                    child: coverWithCheck(item, width: 112, height: 168, mark: true)),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -503,6 +505,7 @@ class TopMatch extends StatelessWidget {
                   Wrap(spacing: 6, runSpacing: 6, children: [
                     if (b.series.isNotEmpty) tag(b.number != null ? '${b.series}  #${b.number}' : b.series, bg: const Color(0xFF16243A), fg: C.blue),
                     if (b.kind.isNotEmpty) tag(b.kind, bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.brush_outlined),
+                    if (markOf(item).finished) tag('Finished', bg: const Color(0xFF3B2F14), fg: C.amber, icon: Icons.done_all),
                     if (mine != null) tag(mine.both ? 'You have both' : (mine.e != null ? 'You have the ebook' : 'You have the audiobook'), bg: C.accentDim, fg: C.accent, icon: Icons.check),
                   ]),
                 ]),
@@ -604,8 +607,7 @@ class SeriesCard extends StatelessWidget {
                             child: Text('#${b.number}', textScaler: TextScaler.noScaling, style: const TextStyle(color: C.text, fontSize: 11.5, fontWeight: FontWeight.w800)),
                           ),
                         ),
-                      if (w != null)
-                        Positioned(top: 5, right: 5, child: DecoratedBox(decoration: BoxDecoration(color: w.finished ? C.amber : C.accent, shape: BoxShape.circle), child: Padding(padding: const EdgeInsets.all(3), child: Icon(w.finished ? finishedIcon : Icons.check, size: 13, color: Colors.black, semanticLabel: w.finished ? 'Finished' : 'In your library')))),
+                      Positioned(top: 5, right: 5, child: MarkDot(() => markOf(Item.e(b.e)), cover: 85)),
                     ]),
                     const SizedBox(height: 6),
                     Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 12, height: 1.2, fontWeight: FontWeight.w600)),
@@ -1099,7 +1101,7 @@ class _FilesPageState extends State<FilesPage> {
                               child: Padding(
                                 padding: const EdgeInsets.all(12),
                                 child: Row(children: [
-                                  Cover(e.cover, width: 42, height: 62, radius: 7),
+                                  coverWithCheck(Item.e(e), width: 42, height: 62, radius: 7, mark: true),
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

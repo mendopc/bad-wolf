@@ -1591,6 +1591,7 @@ function changeLine(j) {
   }
   if (j.rank === 0) for (const x of j.add ?? []) if (line.songs.has(x?.id)) { const s = line.songs.get(x.id); s.at = 0; s.rankAt = Date.now(); s.until = 0; }
   if (j.phone && typeof j.phone === 'object') fs.promises.writeFile(PHONE_FILE, JSON.stringify({ at: new Date().toISOString(), ...j.phone }, null, 1).slice(0, 300000)).catch(() => {});
+  if ((j.rank ?? 9) < 2) usedAt = Date.now();
   if ((j.rank ?? 9) < 2) setTimeout(() => workLine().catch(() => {}), 50); // somebody is waiting for it
   for (const id of Array.isArray(j.remove) ? j.remove : []) line.songs.delete(id); // what TorBox is already fetching still comes in
   if (typeof j.top === 'string' && line.songs.has(j.top)) line.songs.get(j.top).at = 0;
@@ -2224,11 +2225,13 @@ function nextSong() {
   line.adds = line.adds.filter((t) => now - t < 3600e3);
   const mine = new Set([...line.songs.values()].flatMap((x) => x.dls.map((d) => d.kind + d.id))).size + busyWith.size;
   // Six for music, and never TorBox's last spots: books and a song you tap need room too. The same goes for the 60 new
-  // downloads an hour TorBox allows the whole account: a third of them stay free.
+  // downloads an hour TorBox allows the whole account: a third of them stay free while the app is being used.
   if (mine >= 6 || busyBox() + busyWith.size >= 8 || line.fullUntil > now || line.paused) return null;
   // What you're listening to may use some of that room; songs of a band you only look at never use the last of it.
   const n = line.adds.length + busyWith.size;
-  return ready().find((s) => n < [50, 50, 30, 40][rankOf(s)]) ?? null;
+  // Nobody tapping or playing for a while: the long line may use most of it. A tapped song always has a few left.
+  const rest = now - usedAt > IDLE_MS ? 55 : 40;
+  return ready().find((s) => n < [59, 57, 30, rest][rankOf(s)]) ?? null;
 }
 
 async function startNext() {
@@ -2254,6 +2257,8 @@ async function startNext() {
   }
 }
 
+let usedAt = 0; // when the app last asked for something you tapped or are playing
+const IDLE_MS = Number(env('IDLE_MS', '1200000'));
 let starters = 0;
 async function workLine() {
   if (!torboxKey() || line.paused || ![...line.songs.values()].some((s) => s.state === 'wait' || s.state === 'get')) return;
@@ -2290,7 +2295,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.8',
+  version: '2.4.9',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

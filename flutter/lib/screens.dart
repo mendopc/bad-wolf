@@ -130,14 +130,12 @@ Widget coverCard(BuildContext context, Item i, {String? note, bool mark = true})
 
 /// A cover in a grid, as wide as its column.
 Widget gridCover(BuildContext context, Item i, double w) {
-  final along = alongOf(i);
   return Pressable(
     onTap: () => openCover(context, i),
     onLongPress: () => bookMenu(context, mineOf(i)?.item ?? i),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       coverWithCheck(i, width: w, height: w * 1.5, mark: true),
       const SizedBox(height: 7),
-      if (along != null) Padding(padding: const EdgeInsets.only(bottom: 5), child: bar(along, C.accent, height: 3.5)),
       Text(i.title, maxLines: along != null ? 1 : 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 13, height: 1.25, fontWeight: FontWeight.w600)),
       if (along != null) Text(readLabel(i), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.muted, fontSize: 11.5)),
     ]),

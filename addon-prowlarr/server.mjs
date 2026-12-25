@@ -1540,6 +1540,8 @@ try {
     s.tries = 0;
     if (s.state === 'none') s.state = 'wait';
   }
+  // Given up on while a good copy was left.
+  if (!(j.v >= 3)) for (const s of j.songs) if (s.state === 'none' && (s.slow ?? []).length) { s.state = 'wait'; s.tries = 0; s.until = 0; s.at = 0; s.rankAt = Date.now(); s.bad = s.bad.filter((k) => !s.slow.includes(k)); }
   line.adds = j.adds ?? [];
   line.paused = j.paused === true;
   Object.assign(learned.speeds, j.speeds);
@@ -1551,7 +1553,7 @@ try {
   line.dead = new Map((j.dead ?? []).filter(([, t]) => Date.now() - t < DEAD_MS));
 } catch (_) {}
 let lineSave = null;
-const lineText = () => JSON.stringify({ v: 2, songs: [...line.songs.values()], adds: line.adds, paused: line.paused, dead: [...line.dead].slice(-1500), ...learned });
+const lineText = () => JSON.stringify({ v: 3, songs: [...line.songs.values()], adds: line.adds, paused: line.paused, dead: [...line.dead].slice(-1500), ...learned });
 function saveLine() {
   lineSave ??= setTimeout(() => {
     lineSave = null;
@@ -2114,10 +2116,21 @@ async function startSong(s) {
   }
   // Only refused copies left: they get another chance later.
   if (Object.values(s.refused ?? {}).some((t) => t > Date.now()) && (s.rounds = (s.rounds ?? 0) + 1) < 4) { s.until = Date.now() + REFUSED_MS; return; }
+  giveUp(s);
+}
+const REFUSED_MS = Number(env('REFUSED_MS', '1800000'));
+
+// Not found: unless a copy that did come in for a part is still there to go on with.
+function giveUp(s) {
+  if ((s.slow ?? []).some((k) => !s.bad.includes(k)) && (s.again = (s.again ?? 0) + 1) <= 6) {
+    s.tries = 0;
+    s.state = 'wait';
+    s.until = Date.now() + (s.again - 1) * 5 * 60000;
+    return;
+  }
   s.state = 'none';
   s.at = Date.now();
 }
-const REFUSED_MS = Number(env('REFUSED_MS', '1800000'));
 
 let shelfAt = 0, looking = false, workedAt = Date.now();
 // How far everything is: what's in, what's stuck.
@@ -2171,7 +2184,8 @@ async function lookLine() {
           if (d.moved && !failed && !nobody && more) (learned.odds[speedKey(d.kind === 'usenet', d.seeds ?? 1)] ??= [0, 0])[1]++;
           s.dls = s.dls.filter((y) => y !== d);
           await dropDownload(d);
-          if (++s.tries > 8) { s.state = 'none'; s.at = Date.now(); } else s.state = 'wait';
+          s.state = 'wait';
+          if (++s.tries > 8) giveUp(s);
         }
       }
     }
@@ -2276,7 +2290,7 @@ const manifest = {
   id: 'local.badwolf.prowlarr',
   // Same id as before, so phones that installed the Prowlarr-only version keep working.
   name: FEEDS.length ? (PROWLARR_API_KEY ? 'Prowlarr + Torznab' : 'Torznab') : 'Prowlarr',
-  version: '2.4.7',
+  version: '2.4.8',
   description: 'Searches ' + backends().join(', ') + '. Results go to TorBox, then to this phone.',
   catalogs: [],
   search: true,

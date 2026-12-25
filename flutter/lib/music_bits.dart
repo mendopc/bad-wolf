@@ -478,6 +478,91 @@ void removeFrom(BuildContext context, Playlist p, Song s) {
 /// The small star on a song that was picked for the playlist.
 const newMark = Icon(Icons.auto_awesome, size: 15, color: C.amber);
 
+/// Makes a new song one of the playlist's own.
+void keepFresh(BuildContext context, Playlist p, Song s) {
+  final before = List<String>.from(p.songs);
+  HapticFeedback.lightImpact();
+  if (!Fresh.keep(p, s)) {
+    say(context, 'Already in "${p.name}"');
+    return;
+  }
+  say(context, 'Added to "${p.name}"${p.keep ? ' and saving to this phone' : ''}', undo: () {
+    p.songs = before;
+    Mu.save(['lists']);
+    Mu.onKeep();
+  });
+}
+
+/// Not this one.
+void dropFresh(BuildContext context, Playlist p, Song s) {
+  Fresh.no(p.id, s);
+  say(context, '"${s.title}" won\u2019t be picked for this playlist again', undo: () => Fresh.yes(p.id, s));
+}
+
+/// What else you can do with a new song.
+void freshMenu(BuildContext context, Playlist p, Song s) => sheet(context, (c) => [
+      sheetHead(s.title),
+      _item(c, Icons.add_circle_outline, 'Add to "${p.name}"', () => keepFresh(context, p, s)),
+      _item(c, Icons.playlist_add, 'Add to another playlist', () => addSheet(context, [s])),
+      _item(c, Icons.close, 'Not for me', () => dropFresh(context, p, s), sub: 'It isn\u2019t picked for this playlist again'),
+      _item(c, Icons.person_off_outlined, 'Nothing by ${leadArtist(s.artist)}', () {
+        Fresh.noArtist(p.id, s);
+        say(context, 'No more ${leadArtist(s.artist)} for this playlist', undo: () => Fresh.yes(p.id, s));
+      }),
+      _item(c, Icons.person_outline, 'Go to ${leadArtist(s.artist)}', () => openArtist(context, s)),
+    ]);
+
+/// A new song between yours: gold, with a button to keep it and one to send it away.
+class FreshRow extends StatelessWidget {
+  final Playlist list;
+  final Song song;
+  final VoidCallback onTap;
+  const FreshRow(this.list, this.song, {super.key, required this.onTap});
+  @override
+  Widget build(BuildContext context) {
+    final playing = Tunes.now.value?.id == song.id, why = Fresh.why(list.id, song), st = Mu.step(song).$1;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      child: Material(
+        color: C.amber.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: () {
+            HapticFeedback.mediumImpact();
+            freshMenu(context, list, song);
+          },
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 0, 7),
+            child: Row(children: [
+              Stack(alignment: Alignment.center, children: [
+                Art(song.art, size: 52),
+                if (playing) Container(width: 52, height: 52, decoration: BoxDecoration(color: const Color(0xA6000000), borderRadius: BorderRadius.circular(9)), child: const Icon(Icons.graphic_eq, color: C.amber)),
+              ]),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: playing ? C.amber : C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
+                  Text(song.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
+                  const SizedBox(height: 3),
+                  Row(children: [
+                    newMark,
+                    const SizedBox(width: 5),
+                    Flexible(child: Text([if (st != Stage.ready && st != Stage.saved && st != Stage.none) stageLook(st, Mu.step(song).$2).$2, why.isEmpty ? 'New' : 'New, goes with $why'].join('  \u00b7  '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.amber, fontSize: 12.5, fontWeight: FontWeight.w600))),
+                  ]),
+                ]),
+              ),
+              IconButton(tooltip: 'Add to ${list.name}', icon: const Icon(Icons.add_circle, color: C.amber, size: 28), onPressed: () => keepFresh(context, list, song)),
+              SizedBox(width: 42, child: IconButton(padding: EdgeInsets.zero, tooltip: 'Not for me', icon: const Icon(Icons.close, color: C.muted, size: 21), onPressed: () => dropFresh(context, list, song))),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Turns "Enhance" on or off for a playlist.
 void toggleFresh(BuildContext context, Playlist p) {
   final on = !Fresh.on(p.id);
@@ -486,7 +571,7 @@ void toggleFresh(BuildContext context, Playlist p) {
     return;
   }
   Fresh.turn(p, on);
-  say(context, on ? 'New songs like these will play in between yours' : 'Only your own songs play now');
+  say(context, on ? 'New songs show up in gold between yours. Tap + to keep one.' : 'Only your own songs play now');
 }
 
 /// Under the buttons of a playlist while "Enhance" is on: how it's doing, and the way to the songs.
@@ -503,7 +588,7 @@ class FreshLine extends StatelessWidget {
             ? (busy ? 'Finding songs like these\u2026' : (bad.isNotEmpty ? bad : 'Finds new songs when you play this playlist'))
             : ready == 0
                 ? '${many(n, 'new song')} picked, getting the first ones ready'
-                : '${many(n, 'new song')} picked, $ready ready. One plays after every ${Fresh.every} of yours.';
+                : '${many(n, 'new song')} picked, $ready ready. One after every ${Fresh.everyOf(list.id)} of yours, in gold below.';
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 11, 20, 0),
       child: Material(

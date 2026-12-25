@@ -1096,6 +1096,9 @@ class _ListPageState extends State<ListPage> {
           return const _Page(slivers: [SliverToBoxAdapter(child: EmptyNote(Icons.queue_music, 'This playlist is gone', 'It was deleted.'))]);
         }
         final l = _list(), v = _view(l), name = p?.name ?? _name, by = p?.by ?? _by, art = p?.art.isNotEmpty == true ? p!.art : _art;
+        // With Enhance on, new songs stand between yours. Not while you filter, sort or pick.
+        final rows = p != null && !_tools && _sel == null && Fresh.on(p.id) ? Fresh.mixed(p) : [for (final s in v) (s, false)];
+        final fresh = {for (final (s, isNew) in rows) if (isNew) s.id}, all = fresh.isEmpty ? v : [for (final (s, _) in rows) s];
         final saved = l.where((s) => Mu.files.containsKey(s.id)).length;
         final saving = saved < l.where((s) => Mu.step(s).$1 != Stage.missing).length;
         final mins = l.fold<int>(0, (n, s) => n + s.ms) ~/ 60000;
@@ -1150,7 +1153,7 @@ class _ListPageState extends State<ListPage> {
                 _box(Padding(
                   padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
                   child: Row(children: [
-                    Expanded(child: PillButton('Play', primary: true, icon: Icons.play_arrow, onTap: () => Tunes.play(l, name: name, id: p?.id ?? '', mix: false))),
+                    Expanded(child: PillButton('Play', primary: true, icon: Icons.play_arrow, onTap: () => Tunes.play(fresh.isEmpty ? l : all, name: name, id: p?.id ?? '', mix: false, fresh: fresh))),
                     const SizedBox(width: 11),
                     Expanded(child: PillButton('Shuffle', icon: Icons.shuffle, onTap: () => Tunes.play(l, name: name, id: p?.id ?? '', mix: true))),
                   ]),
@@ -1208,8 +1211,12 @@ class _ListPageState extends State<ListPage> {
                   musicTab.value = 1;
                 }))),
               SliverList.builder(
-                itemCount: v.length,
-                itemBuilder: (_, i) => SongRow(v[i], inList: p, picked: _sel?.contains(v[i].id), onPick: () => _pickOne(v[i]), onTap: () => Tunes.play(v, first: v[i], name: name, id: p?.id ?? '', mix: false)),
+                itemCount: rows.length,
+                itemBuilder: (_, i) {
+                  final (s, isNew) = rows[i];
+                  void go() => Tunes.play(all, first: s, name: name, id: p?.id ?? '', mix: false, fresh: fresh);
+                  return isNew ? FreshRow(p!, s, key: ValueKey('new ${s.id}'), onTap: go) : SongRow(s, inList: p, picked: _sel?.contains(s.id), onPick: () => _pickOne(s), onTap: go);
+                },
               ),
               if (_sel != null) _box(const SizedBox(height: 70)),
             ]),
@@ -1312,30 +1319,21 @@ class FreshPage extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               const Text('New for you', style: TextStyle(color: C.text, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
-              Text('Picked to go with "${list.name}". Tap one to hear it, + to add it.', style: dim),
+              Text('Picked to go with "${list.name}". Tap one to hear it, + to keep it. Hold one for more.', style: dim),
+              const SizedBox(height: 14),
+              const Text('How often in the playlist', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+              const SizedBox(height: 8),
+              Segments(const ['Every 2', 'Every 3', 'Every 5', 'Every 10'], math.max(0, const [2, 3, 5, 10].indexOf(Fresh.everyOf(list.id))), (i) => Fresh.setEvery(list, const [2, 3, 5, 10][i])),
+              const SizedBox(height: 12),
+              Wrap(spacing: 10, runSpacing: 10, children: [
+                if (l.where(Tunes.playable).length case final n when n > 1)
+                  PillButton('Add all $n that are ready', icon: Icons.playlist_add, height: 44, onTap: () => addTo(context, list, l.where(Tunes.playable).toList())),
+                if (Fresh.on(list.id)) PillButton(Fresh.busy(list.id) ? 'Looking\u2026' : 'Pick other songs', icon: Icons.refresh, height: 44, onTap: () => unawaited(Fresh.others(list))),
+              ]),
             ]),
           )),
           if (l.isEmpty) _box(const EmptyNote(Icons.auto_awesome, 'Nothing picked yet', 'It looks for new songs while you play the playlist.')),
-          SliverList.builder(
-            itemCount: l.length,
-            itemBuilder: (_, i) {
-              final s = l[i], st = Mu.step(s).$1;
-              return ListTile(
-                contentPadding: const EdgeInsets.only(left: 20, right: 6),
-                leading: Art(s.art, size: 52),
-                title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.text, fontSize: 15.5, fontWeight: FontWeight.w600)),
-                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
-                  if (st != Stage.none) Padding(padding: const EdgeInsets.only(top: 4), child: StageBadge(s)),
-                ]),
-                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(tooltip: 'Add to ${list.name}', icon: const Icon(Icons.add_circle, color: C.accent, size: 27), onPressed: () => addTo(context, list, [s])),
-                  IconButton(tooltip: 'Not for me', icon: const Icon(Icons.close, color: C.muted, size: 21), onPressed: () => Fresh.no(list.id, s)),
-                ]),
-                onTap: () => Tunes.play(l, first: s, name: 'New for ${list.name}', mix: false),
-              );
-            },
-          ),
+          SliverList.builder(itemCount: l.length, itemBuilder: (_, i) => FreshRow(list, l[i], onTap: () => Tunes.play(l, first: l[i], name: 'New for ${list.name}', mix: false))),
         ]);
       });
 }
@@ -1893,7 +1891,7 @@ class MusicMini extends StatelessWidget {
                         if (loose)
                           TextButton(
                             style: TextButton.styleFrom(backgroundColor: C.accent, foregroundColor: Colors.black, minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 13), tapTargetSize: MaterialTapTargetSize.padded, shape: const StadiumBorder()),
-                            onPressed: () => Tunes.isNew(s) ? addTo(context, Mu.list(Tunes.fromId)!, [s]) : addSheet(context, [s]),
+                            onPressed: () => Tunes.isNew(s) ? keepFresh(context, Mu.list(Tunes.fromId)!, s) : addSheet(context, [s]),
                             child: const Text('Add', style: TextStyle(fontWeight: FontWeight.w700)),
                           ),
                         PlayPause(
@@ -2027,7 +2025,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                             borderRadius: BorderRadius.circular(16),
                             clipBehavior: Clip.antiAlias,
                             child: InkWell(
-                              onTap: () => Tunes.isNew(s) ? addTo(context, Mu.list(Tunes.fromId)!, [s]) : addSheet(context, [s]),
+                              onTap: () => Tunes.isNew(s) ? keepFresh(context, Mu.list(Tunes.fromId)!, s) : addSheet(context, [s]),
                               onLongPress: () => addSheet(context, [s]),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
@@ -2038,6 +2036,15 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                                     child: Text(Tunes.isNew(s) ? 'New song. Add it to ${Mu.list(Tunes.fromId)?.name ?? 'the playlist'}' : own.isEmpty ? 'Add to a playlist' : 'In ${own.first.name}${own.length > 1 ? ' and ${own.length - 1} more' : ''}',
                                         maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: own.isEmpty ? Colors.black : C.text, fontWeight: FontWeight.w700, fontSize: 15)),
                                   ),
+                                  if (Tunes.isNew(s))
+                                    InkResponse(
+                                      onTap: () {
+                                        final p = Mu.list(Tunes.fromId)!;
+                                        Tunes.skip();
+                                        dropFresh(context, p, s);
+                                      },
+                                      child: const Tooltip(message: 'Not for me', child: Icon(Icons.close, color: Colors.black, size: 23)),
+                                    ),
                                 ]),
                               ),
                             ),

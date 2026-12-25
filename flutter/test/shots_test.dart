@@ -253,6 +253,7 @@ void main() {
     }
     Fresh.reload();
     await shot('menhance', Scaffold(body: ListPage(drive)));
+    await shot('menhance2', Scaffold(body: ListPage(drive)), then: () async => t.drag(find.byType(CustomScrollView).last, const Offset(0, -520)));
     await shot('mfresh', Scaffold(body: FreshPage(drive)));
     await shot('fonts', Scaffold(body: SingleChildScrollView(padding: const EdgeInsets.all(20), child: FontList(2, (_) {}))));
     await shot('reading', const ReadingSettings());

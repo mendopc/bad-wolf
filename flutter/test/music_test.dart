@@ -258,6 +258,42 @@ void main() {
     expect(p.songs.last, 'a55');
   });
 
+  test('Enhance: new songs between yours, and one you keep becomes a normal one', () {
+    final mine = [for (var i = 0; i < 10; i++) s('Mine $i', 'Me', id: 'a$i')], news = [for (var i = 0; i < 5; i++) s('Fresh $i', 'Newcomer $i', id: 'n$i')];
+    final p = Mu.create('Mix', mine);
+    void pool() {
+      Store.p.setString('mu_fresh', jsonEncode({p.id: {'on': true, 'at': Mu.now, 'pool': [for (final x in news) x.toJson()], 'w': {news[0].key: 'Me'}}}));
+      Fresh.reload();
+    }
+
+    pool();
+    for (final x in news.take(4)) {
+      Mu.looks[x.id] = ('c', Mu.now);
+    }
+    List<String> ids() => [for (final (x, _) in Fresh.mixed(p)) x.id];
+    expect(ids(), ['a0', 'a1', 'a2', 'n0', 'a3', 'a4', 'a5', 'n1', 'a6', 'a7', 'a8', 'n2', 'a9']);
+    expect(Fresh.why(p.id, news[0]), 'Me');
+    expect(p.songs.length, 10);
+    // Kept: it stays where it was, as a song of the playlist, and isn't a new one any more.
+    expect(Fresh.keep(p, news[1]), isTrue);
+    expect(p.songs, ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'n1', 'a6', 'a7', 'a8', 'a9']);
+    expect([for (final (x, isNew) in Fresh.mixed(p)) if (isNew) x.id], ['n0', 'n2']);
+    expect(Fresh.pool(p.id).any((x) => x.id == 'n1'), isFalse);
+    // Sent away, and back.
+    Fresh.no(p.id, news[0]);
+    expect(ids(), isNot(contains('n0')));
+    Fresh.yes(p.id, news[0]);
+    expect(ids(), contains('n0'));
+    Fresh.noArtist(p.id, news[2]);
+    expect(ids(), isNot(contains('n2')));
+    Fresh.setEvery(p, 5);
+    expect(ids().indexWhere((x) => x.startsWith('n') && x != 'n1'), 5);
+    // Off: only yours.
+    Fresh.turn(p, false);
+    expect(Fresh.mixed(p).any((x) => x.$2), isFalse);
+    expect(p.songs.length, 11);
+  });
+
   test('the same song under another number is recognized', () async {
     final mine = s('Ruby Soho', 'Rancid', album: 'And Out Come the Wolves', id: 'a1', ms: 157000);
     Mu.create('Punk', [mine]);

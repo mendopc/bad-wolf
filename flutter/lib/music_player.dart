@@ -236,7 +236,7 @@ class Tunes {
       for (var i = held; i < _order.length; i++) _new.contains(_songs[_order[i]].id) ? 2 : (_playable(_songs[_order[i]]) ? 0 : 1),
     ];
     var moved = 0;
-    for (final x in Fresh.spots(next, since, 2)) {
+    for (final x in Fresh.spots(next, since, 2, Fresh.everyOf(fromId))) {
       if (can.isEmpty) break;
       final s = Mu.learn(can.removeAt(0)), k = held + x + moved++;
       _songs.add(s);
@@ -266,6 +266,32 @@ class Tunes {
     if (gone) _relay();
   }
 
+  /// A new song became one of the playlist's own.
+  static void kept(Song s) {
+    if (_new.remove(s.id)) {
+      line.value++;
+      _save();
+    }
+  }
+
+  /// A new song nobody wants: out of what comes up.
+  static void away(String list, Song s) {
+    if (list != fromId || !_new.contains(s.id)) return;
+    final k = _order.lastIndexWhere((i) => _songs[i].id == s.id);
+    if (k <= _at) return;
+    _order.removeAt(k);
+    _relay();
+  }
+
+  /// The song of the playlist itself that a new one in the line comes after.
+  static String? before(String list, Song s) {
+    if (list != fromId || shuffle) return null;
+    for (var i = _order.indexWhere((i) => _songs[i].id == s.id) - 1; i >= 0; i--) {
+      if (!_new.contains(_songs[_order[i]].id)) return _songs[_order[i]].id;
+    }
+    return null;
+  }
+
   /// A new song you went past before its half: not that one again.
   static void _passed() {
     final s = now.value;
@@ -273,7 +299,7 @@ class Tunes {
     if (Mu.now - _began < math.min(s.ms > 0 ? s.ms ~/ 2 : 90000, 120000)) Fresh.no(fromId, s);
   }
 
-  static Future<void> play(List<Song> l, {Song? first, String name = '', String id = '', bool? mix}) async {
+  static Future<void> play(List<Song> l, {Song? first, String name = '', String id = '', bool? mix, Set<String> fresh = const {}}) async {
     if (l.isEmpty) return;
     _count();
     _run++;
@@ -283,7 +309,9 @@ class Tunes {
     fromId = id;
     _skipped.clear();
     _late.clear();
-    _new.clear();
+    _new
+      ..clear()
+      ..addAll(fresh);
     final start = first == null ? -1 : _songs.indexWhere((s) => s.id == first.id || s.key == first.key);
     _order = [for (var i = 0; i < _songs.length; i++) i];
     if (shuffle) {

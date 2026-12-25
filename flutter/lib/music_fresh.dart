@@ -20,9 +20,12 @@ class _Mix {
   final Set<String> no; // songs you skipped or sent away (their keys)
   List<Song> pool;
   int at; // when the pool was made
-  _Mix({this.on = false, Set<String>? no, List<Song>? pool, this.at = 0})
+  int every; // one new song after so many of yours
+  final Map<String, String> why; // song key -> the artist of yours it goes with
+  _Mix({this.on = false, Set<String>? no, List<Song>? pool, this.at = 0, this.every = 3, Map<String, String>? why})
       : no = no ?? {},
-        pool = pool ?? [];
+        pool = pool ?? [],
+        why = why ?? {};
 }
 
 class Fresh {
@@ -38,6 +41,8 @@ class Fresh {
               no: {for (final x in (v['no'] ?? const []) as List) '$x'},
               pool: [for (final x in (v['pool'] ?? const []) as List) Song.fromJson(x as Map)],
               at: ((v['at'] ?? 0) as num).toInt(),
+              every: ((v['ev'] ?? 3) as num).toInt().clamp(1, 20),
+              why: {for (final x in ((v['w'] ?? const {}) as Map).entries) '${x.key}': '${x.value}'},
             );
           }
         } catch (_) {}
@@ -45,7 +50,10 @@ class Fresh {
       }();
 
   /// Reads it all again (after a backup was put back).
-  static void reload() => _all = null;
+  static void reload() {
+    _all = null;
+    _slots.clear();
+  }
 
   static void _save() {
     _mixes.removeWhere((id, m) => Mu.list(id) == null);
@@ -56,6 +64,8 @@ class Fresh {
           'no': e.value.no.toList().reversed.take(600).toList().reversed.toList(),
           'pool': [for (final s in e.value.pool) s.toJson()],
           'at': e.value.at,
+          'ev': e.value.every,
+          'w': {for (final s in e.value.pool) if (e.value.why[s.key] != null) s.key: e.value.why[s.key]},
         }
     }));
     Mu.poke();
@@ -68,7 +78,8 @@ class Fresh {
   static bool busy(String list) => _busy.contains(list);
   static String trouble(String list) => _trouble[list] ?? '';
 
-  static bool _fits(Playlist p, _Mix m, Song s) => !m.no.contains(s.key) && !Mu.has(p, s);
+  static bool _fits(Playlist p, _Mix m, Song s) => !m.no.contains(s.key) && !m.no.contains(_who(s)) && !Mu.has(p, s);
+  static String _who(Song s) => 'artist:${_name(s.artist)}';
 
   /// The songs picked for a playlist that aren't in it, best ones first.
   static List<Song> pool(String list) {
@@ -80,6 +91,99 @@ class Fresh {
 
   /// Songs that have to be remembered though they're in no playlist.
   static Iterable<String> ids() => [for (final m in _mixes.values) if (m.on) for (final s in m.pool) s.id];
+
+  // ---- mixed into the playlist ----
+
+  static final _slots = <String, Map<String, String>>{}; // playlist -> new song -> the song of yours it stands behind
+
+  static int everyOf(String list) => _mixes[list]?.every ?? 3;
+  static void setEvery(Playlist p, int n) {
+    (_mixes[p.id] ??= _Mix()).every = n;
+    _slots.remove(p.id);
+    _save();
+  }
+
+  /// The playlist as it's shown while Enhance is on: your songs, with the new ones that are ready in between. A new one keeps
+  /// its place, so nothing jumps while you look at it.
+  static List<(Song, bool)> mixed(Playlist p) {
+    final mine = Mu.of(p);
+    if (!on(p.id)) return [for (final s in mine) (s, false)];
+    final n = everyOf(p.id), l = {for (final s in ready(p.id)) s.id: s}, at = _slots[p.id] ??= {}, ids = {for (final s in mine) s.id};
+    at.removeWhere((id, after) => !l.containsKey(id) || !ids.contains(after));
+    final behind = {for (final e in at.entries) e.value: e.key}, free = [for (final id in l.keys) if (!at.containsKey(id)) id];
+    final out = <(Song, bool)>[];
+    var since = 0;
+    for (final s in mine) {
+      out.add((s, false));
+      since++;
+      var x = behind[s.id];
+      if (x == null && since >= n && free.isNotEmpty) at[x = free.removeAt(0)] = s.id;
+      if (x == null) continue;
+      out.add((l[x]!, true));
+      since = 0;
+    }
+    return out;
+  }
+
+  /// Yours from now on: a song of the playlist like any other, in the place where it stood.
+  static bool keep(Playlist p, Song s) {
+    final after = _slots[p.id]?[s.id] ?? Tunes.before(p.id, s);
+    if (Mu.add(p, [s]) == 0) return false;
+    final i = after == null ? -1 : p.songs.indexOf(after);
+    if (i >= 0) {
+      p.songs.insert(i + 1, p.songs.removeLast());
+      Mu.save(['lists']);
+    }
+    Tunes.kept(s);
+    if (Mu.live[s.id] == null) Mu.poke();
+    final m = _mixes[p.id];
+    if (m != null && m.on) unawaited(prepare(p));
+    return true;
+  }
+
+  /// Why it was picked: the artist of yours it goes with.
+  static String why(String list, Song s) => _mixes[list]?.why[s.key] ?? '';
+
+  /// Takes back "Not for me".
+  static void yes(String list, Song s) {
+    final m = _mixes[list];
+    if (m == null) return;
+    m.no
+      ..remove(s.key)
+      ..remove(_who(s));
+    if (!m.pool.any((x) => x.id == s.id)) m.pool.insert(0, s);
+    _save();
+  }
+
+  /// Nothing by this artist any more, in this playlist.
+  static void noArtist(String list, Song s) {
+    final m = _mixes[list];
+    if (m == null) return;
+    m.no.add(_who(s));
+    for (final x in m.pool.where((x) => _who(x) == _who(s))) {
+      Tunes.away(list, x);
+    }
+    no(list, s);
+  }
+
+  /// Other songs than the ones picked now.
+  static Future<void> others(Playlist p) async {
+    final m = _mixes[p.id];
+    if (m == null || !m.on || Mu.offline || busy(p.id)) return;
+    final had = m.pool;
+    _seen[p.id] = {for (final s in had) s.key};
+    m.pool = [];
+    _triedAt.remove(p.id);
+    for (final s in had) {
+      Tunes.away(p.id, s);
+    }
+    await prepare(p, soon: true);
+    _seen.remove(p.id);
+    if (m.pool.isEmpty) m.pool = had; // nothing else to be found: these again
+    _save();
+  }
+
+  static final _seen = <String, Set<String>>{};
 
   static void turn(Playlist p, bool v) {
     final m = _mixes[p.id] ??= _Mix();
@@ -99,17 +203,17 @@ class Fresh {
     if (m == null) return;
     m.no.add(s.key);
     m.pool.removeWhere((x) => x.id == s.id || x.key == s.key);
+    Tunes.away(list, s);
     _save();
     final p = Mu.list(list);
     if (p != null && m.on) unawaited(prepare(p));
   }
 
-  static const every = 3; // one new song after so many of yours
-  static const _ahead = 5; // so many are kept ready
+  static const _ahead = 8; // so many are kept ready
 
   /// Where new songs go among the ones coming up. [next]: 0 one of yours that can play, 1 one that can't yet, 2 a new one.
   /// [since]: how many of yours played since the last new one. [most]: how many new ones may stand in line at once.
-  static List<int> spots(List<int> next, int since, int most) {
+  static List<int> spots(List<int> next, int since, int most, [int every = 3]) {
     final out = <int>[];
     var n = since, there = next.where((x) => x == 2).length;
     for (var i = 0; i <= next.length && there < most; i++) {
@@ -139,10 +243,11 @@ class Fresh {
       if ((m.pool.isEmpty || low || Mu.now - m.at > 14 * 86400000) && !wait) {
         _triedAt[p.id] = Mu.now;
         try {
-          final l = await find(p, not: m.no);
+          final why = <String, String>{}, l = await find(p, not: {...m.no, ...?_seen[p.id]}, why: why);
           if (l.isNotEmpty) {
             final had = {for (final s in m.pool) s.key};
             m.pool = [...pool(p.id), for (final s in l) if (!had.contains(s.key)) s].take(60).toList();
+            m.why.addAll(why);
             m.at = Mu.now;
             _trouble.remove(p.id);
           } else if (m.pool.isEmpty) {
@@ -169,6 +274,7 @@ class Fresh {
             m.pool.removeAt(i);
             continue;
           }
+          if (m.why[s.key] case final w?) m.why[x.key] = w;
           m.pool[i] = Mu.learn(x);
           Finder.lookAll([m.pool[i]]);
         }
@@ -250,7 +356,7 @@ class Fresh {
 
   /// New songs for a playlist, best first. The whole playlist counts: who is in it more, or is played more, weighs more, and
   /// an artist or a song that goes with several of them comes out on top.
-  static Future<List<Song>> find(Playlist p, {Set<String> not = const {}, math.Random? random}) async {
+  static Future<List<Song>> find(Playlist p, {Set<String> not = const {}, math.Random? random, Map<String, String>? why}) async {
     final rnd = random ?? math.Random(), mine = Mu.of(p);
     final weight = <String, double>{}, name = <String, String>{};
     for (final s in mine) {
@@ -263,7 +369,11 @@ class Fresh {
     // The ones it has most of, and a few of the others so every round is a bit different.
     final seeds = [...by.take(10), ...(by.skip(10).toList()..shuffle(rnd)).take(5)];
     final likes = <String, double>{}, ids = <String, String>{}; // artist -> how well they go with it all
-    final songs = <String, (Song, double)>{};
+    final songs = <String, (Song, double)>{}, from = <String, (String, double)>{}; // from: artist -> who of yours leads to them
+    void leads(String o, String k, double v) {
+      if (v > (from[o]?.$2 ?? 0)) from[o] = (name[k]!, v);
+    }
+
     void song(Song? s, double v) {
       if (s == null || v <= 0) return;
       final had = songs[s.key];
@@ -284,10 +394,13 @@ class Fresh {
           ids[o] = '${x['id']}';
           name[o] ??= '${x['name']}';
           likes[o] = (likes[o] ?? 0) + w * (1 - i / 28);
+          leads(o, k, w * (1 - i / 28));
         }
         if (n < 6) {
           for (final x in await _deezer('/artist/${hit['id']}/radio', {'limit': '40'})) {
-            song(_track(x), w * 0.5);
+            final t = _track(x);
+            song(t, w * 0.5);
+            if (t != null) leads(_name(t.artist), k, w * 0.3);
           }
         }
       } catch (e) {
@@ -305,6 +418,7 @@ class Fresh {
             final o = _name(x);
             name[o] ??= x;
             likes[o] = (likes[o] ?? 0) + math.sqrt(weight[k]!) * (1 - math.min(i, 20) / 28);
+            leads(o, k, math.sqrt(weight[k]!) * (1 - math.min(i, 20) / 28));
           }
         } catch (e) {
           bad = e;
@@ -341,7 +455,7 @@ class Fresh {
     final odd = mine.where((s) => mWords(s.title).any(songVersions.contains)).length * 3 > mine.length;
     final l = [
       for (final (s, v) in songs.values)
-        if (!not.contains(s.key) && !Mu.has(p, s) && (s.ms == 0 || (s.ms > 75000 && s.ms < 600000)) && (odd || !mWords(s.title).any(songVersions.contains))) (s, v * (0.9 + rnd.nextDouble() * 0.2)),
+        if (!not.contains(s.key) && !not.contains(_who(s)) && !Mu.has(p, s) && (s.ms == 0 || (s.ms > 75000 && s.ms < 600000)) && (odd || !mWords(s.title).any(songVersions.contains))) (s, v * (0.9 + rnd.nextDouble() * 0.2)),
     ]..sort((a, b) => b.$2.compareTo(a.$2));
     // No more than two by one artist, and never two in a row.
     final n = <String, int>{}, first = <Song>[], second = <Song>[];
@@ -350,6 +464,11 @@ class Fresh {
       if (c == 1) first.add(s);
       if (c == 2) second.add(s);
     }
-    return [...first, ...second].take(48).toList();
+    final out = [...first, ...second].take(48).toList();
+    for (final s in out) {
+      final k = _name(s.artist), w = weight.containsKey(k) ? '' : from[k]?.$1 ?? '';
+      if (w.isNotEmpty) why?[s.key] = w;
+    }
+    return out;
   }
 }

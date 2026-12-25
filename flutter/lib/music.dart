@@ -319,6 +319,7 @@ class Mu {
   /// phone goes before TorBox. A live or acoustic version is another song.
   static String? had(Song s) {
     if (files.containsKey(s.id)) return s.id;
+    if (_apart.contains(s.id)) return copies.containsKey(s.id) ? s.id : null;
     final by = _byKey ??= () {
       final m = <String, List<Song>>{};
       for (final id in {...files.keys, ...copies.keys}) {
@@ -336,6 +337,12 @@ class Mu {
       if (copies.containsKey(x.id)) return x.id;
     }
     return null;
+  }
+
+  /// Songs whose shared file turned out wrong: those look for one of their own.
+  static final _apart = <String>{};
+  static void setApart(String id) {
+    if (_apart.add(id)) Store.p.setStringList('mu_apart', _apart.toList());
   }
 
   /// How many of these are yours: in a playlist, kept, or playable already.
@@ -493,6 +500,9 @@ class Mu {
     liked
       ..clear()
       ..addAll(Store.p.getStringList('mu_liked') ?? const []);
+    _apart
+      ..clear()
+      ..addAll(Store.p.getStringList('mu_apart') ?? const []);
     own
       ..clear()
       ..addAll(Store.p.getStringList('mu_own') ?? const []);

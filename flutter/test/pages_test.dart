@@ -702,6 +702,32 @@ void main() {
     await done(t);
   });
 
+  testWidgets('covers know which books are yours', (t) async {
+    await prefs();
+    Item shop(int id, String title, String who) => Item.e(Ebook(id, title, who, '', 'apple:$id'));
+    Store.addEbook(const Ebook(901, 'A Game of Thrones', 'George R. R. Martin', '', 'local:got.html'));
+    Store.addEbook(const Ebook(902, 'Dune', 'Frank Herbert', '', 'apple:902'));
+    Store.addBook(const Book('addon:x:9', 'Dune', 'Frank Herbert'));
+    Store.addEbook(const Ebook(903, 'It', '', '', 'local:it.html'));
+    refreshApp();
+    expect(mineOf(shop(1, 'A Game of Thrones', 'George R.R. Martin'))?.e?.id, 901);
+    expect(mineOf(shop(2, 'A Game of Thrones (A Song of Ice and Fire, Book 1)', 'George R.R. Martin'))?.e?.id, 901);
+    expect(mineOf(shop(3, 'Dune: Movie Tie-In Edition', 'Frank Herbert'))?.both, isTrue);
+    expect(mineOf(shop(902, 'Dune', 'Frank Herbert'))?.both, isTrue);
+    expect(mineOf(shop(4, 'Dune Messiah', 'Frank Herbert')), isNull);
+    expect(mineOf(shop(5, 'A Clash of Kings', 'George R.R. Martin')), isNull);
+    expect(mineOf(shop(6, 'It', 'Stephen King')), isNull); // one short word and no writer: not sure enough
+    await phone(t, Scaffold(body: Builder(builder: (c) => coverRow(c, [shop(1, 'A Game of Thrones', 'George R.R. Martin'), shop(5, 'A Clash of Kings', 'George R.R. Martin')]))));
+    expect(find.byIcon(Icons.check), findsOneWidget);
+    expect(find.byIcon(Icons.download_done), findsOneWidget);
+    Store.setProgress(901, 1);
+    refreshApp();
+    await phone(t, Scaffold(body: Builder(builder: (c) => coverRow(c, [shop(1, 'A Game of Thrones', 'George R.R. Martin')]))));
+    expect(find.byIcon(Icons.check), findsNothing);
+    expect(find.byIcon(finishedIcon), findsOneWidget);
+    await done(t);
+  });
+
   testWidgets('mini player hides when nothing is playing', (t) async {
     await prefs();
     await phone(t, const Scaffold(body: MiniPlayer()));

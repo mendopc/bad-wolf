@@ -455,7 +455,8 @@ class Finder {
             h.found++;
             continue;
           }
-          final seen = <Cand>[], (now, later) = await _pick(s, wide: true, into: seen);
+          final seen = <Cand>[];
+          final (now, later) = await _pick(s, wide: true, into: seen);
           Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'), _whyNot(seen));
           if (now == null && later.isEmpty) continue;
           h.found++;
@@ -495,7 +496,8 @@ class Finder {
           Mu.save(['copies']);
           continue;
         }
-        final seen = <Cand>[], (now, later) = await _pick(s, into: seen);
+        final seen = <Cand>[];
+        final (now, later) = await _pick(s, into: seen);
         Mu.look(s.id, now != null ? 'c' : (later.isNotEmpty ? 'u' : 'x'), _whyNot(seen));
       } on NoSignal {
         _lookLine.clear();
@@ -739,6 +741,7 @@ class Finder {
   /// Forgets a copy that didn't play, so another one is found.
   static void broken(Song s, {bool wrong = false}) {
     final c = Mu.copies.remove(s.id);
+    Mu.setApart(s.id);
     if (c == null) return;
     _badCopy(s, c.hash);
     _badCopy(s, _from['${c.kind}:${c.dl}'] ?? '');

@@ -583,8 +583,8 @@ class SeriesCard extends StatelessWidget {
             itemBuilder: (context, i) {
               final b = books[i], w = own[b.key];
               return Pressable(
-                onTap: () => w != null && w.item.ebook != null
-                    ? openItem(context, w.item)
+                onTap: () => w != null
+                    ? openWork(context, w)
                     : Navigator.of(context).push(MaterialPageRoute(builder: (_) => EbookDetail(b.e, series: s.name, number: b.number?.toDouble()))),
                 child: SizedBox(
                   width: 85,

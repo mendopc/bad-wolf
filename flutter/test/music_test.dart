@@ -258,6 +258,52 @@ void main() {
     expect(p.songs.last, 'a55');
   });
 
+  test('the same song under another number is recognized', () async {
+    final mine = s('Ruby Soho', 'Rancid', album: 'And Out Come the Wolves', id: 'a1', ms: 157000);
+    Mu.create('Punk', [mine]);
+    Mu.copies['a1'] = const Copy('torrents', 5, 2, 'x/09 Ruby Soho.mp3');
+    Mu.poke();
+    final other = s('Ruby Soho', 'Rancid', album: 'Essentials', id: 'a2', ms: 158000), live = s('Ruby Soho (Live)', 'Rancid', id: 'a3', ms: 158000), long = s('Ruby Soho', 'Rancid', id: 'a4', ms: 250000);
+    expect(Mu.step(other).$1, Stage.ready);
+    expect(Mu.step(live).$1, Stage.none);
+    expect(Mu.step(long).$1, Stage.none);
+    expect((await mf.Finder.get(other))?.file, 2); // nothing is asked for or fetched
+    expect(Mu.yours([mine, other, live]), 2);
+    final f = File(Store.path('music/a1.mp3'))..createSync(recursive: true);
+    Mu.files['a1'] = 'music/a1.mp3';
+    Mu.poke();
+    expect(Mu.step(other).$1, Stage.saved);
+    expect(Mu.path(other), f.path);
+    // It turned out to be the wrong song for this one: it looks for its own from now on.
+    mf.Finder.broken(other);
+    expect(Mu.step(other).$1, Stage.none);
+  });
+
+  test('your own file takes a missing song\u2019s place', () async {
+    final x = s('Rare One', 'Tiny Band', id: 'k9');
+    Mu.create('Rare', [x]);
+    Mu.look('k9', 'x', 'n');
+    expect((Mu.step(x).$1, Mu.why(x)), (Stage.missing, 'On no site'));
+    expect(await mf.Keeper.takeOwn(x, 'rare one.mp3', Stream.value(List.filled(5000, 7)), sure: true), isNull);
+    expect(Mu.step(x).$1, Stage.saved);
+    mf.Keeper.sync();
+    expect(File(Mu.path(x)!).existsSync(), isTrue);
+    await expectLater(mf.Keeper.takeOwn(x, 'notes.pdf', const Stream.empty()), throwsException);
+    mf.Keeper.dropOwn(x);
+    expect(Mu.path(x), isNull);
+  });
+
+  test('a playlist from a file', () {
+    final l = MusicWeb.readListFile('\ufeff"Track URI","Track Name","Album Name","Artist Name(s)","Track Duration (ms)"\r\n"spotify:1","Hey, ""You""","Album A","One Band;Two Band","201000"\r\n"spotify:2","Plain","B","Solo","180000"\r\n');
+    expect([for (final x in l) (x.title, x.artist, x.album, x.ms)], [('Hey, "You"', 'One Band, Two Band', 'Album A', 201000), ('Plain', 'Solo', 'B', 180000)]);
+    final t = MusicWeb.readListFile('Title\tArtist\tDuration\nSong X\tBand X\t3:20\n');
+    expect((t.single.title, t.single.artist, t.single.ms), ('Song X', 'Band X', 200000));
+    final m = MusicWeb.readListFile('#EXTM3U\n#EXTINF:210,Rancid - Time Bomb\nx.mp3\n');
+    expect((m.single.title, m.single.artist, m.single.ms), ('Time Bomb', 'Rancid', 210000));
+    expect([for (final x in MusicWeb.readListFile('1. Rancid - Time Bomb\nEve 6 - Inside Out\n')) x.artist], ['Rancid', 'Eve 6']);
+    expect(MusicWeb.readListFile('nothing here'), isEmpty);
+  });
+
   test('a YouTube playlist of more than 100 songs', () async {
     Map v(int i) => {'playlistVideoRenderer': {'title': {'runs': [{'text': 'Band $i - Song $i'}]}, 'shortBylineText': {'runs': [{'text': 'x'}]}, 'lengthSeconds': '200'}};
     Map next(String t) => {'continuationItemRenderer': {'continuationEndpoint': {'continuationCommand': {'token': t}}}};

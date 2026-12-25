@@ -115,7 +115,7 @@ String _bareTitle(String t) => t.replaceFirst(RegExp(r'\s*[:(\[]\s*[^:]*\b(book 
 /// The book of yours that a cover anywhere in the app stands for: the very same entry, or the same title by the same writer.
 /// When a writer is missing only a title of two words or more is enough: better to miss one than to mark one you don't have.
 Work? mineOf(Item i) {
-  final n = Store.ebooks().length * 10007 + Store.library().length;
+  final n = (Store.p.getString('ebooks')?.length ?? 0) * 10007 + (Store.p.getString('library')?.length ?? 0);
   if (_ownAt != appChanged.value || _ownN != n) {
     _ownAt = appChanged.value;
     _ownN = n;

@@ -278,6 +278,9 @@ void main() {
     });
     await shot('mcar', const CarPage());
     await shot('mcombine', Scaffold(body: CombinePage(first: drive.id)), then: () async => t.tap(find.text('Gym')));
+    Mu.look('a9', 'x', 'd');
+    Mu.look(songs[5].id, 'x', 'n');
+    await shot('mmissing', const Scaffold(body: SmartPage(3)));
     await shot('mdownloads', const Scaffold(body: MusicDownloads()));
     await shot('msettings', const Scaffold(body: MusicSettings()));
     for (var i = 0; i < 9; i++) {

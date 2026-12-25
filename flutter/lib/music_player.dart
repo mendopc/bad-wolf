@@ -495,9 +495,9 @@ class Tunes {
   static final _phoned = <String>{}; // tried from the phone after the stream wouldn't open
 
   static void _dropFile(Song s) {
-    final h = Mu.had(s) ?? s.id;
-    Mu.own.remove(h);
-    final f = Mu.files.remove(h);
+    Mu.own.remove(s.id);
+    Mu.setApart(s.id);
+    final f = Mu.files.remove(s.id);
     if (f != null) {
       try {
         File(Store.path(f)).deleteSync();
